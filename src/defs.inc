@@ -5,7 +5,7 @@
 .equ SYS_open, 2
 .equ SYS_fstat, 5
 .equ SYS_mmap, 9
-.equ SYS_exit, 60
+.equ SYS_exit, 231          # exit_group: ends all threads
 
 # Tensor table entry (64 bytes)
 .equ T_NAME, 0          # pointer to the name bytes inside the mapped file
@@ -16,6 +16,10 @@
 .equ T_DATA, 56         # pointer to the tensor data
 .equ T_SHIFT, 6
 .equ MAX_TENSORS, 4096
+.equ MAX_CTX, 98304      # tokens of context
+.equ SEL_MAX, 2056       # cache cells one token attends to: 512 pools of 4, and the tail
+.equ ATT_CH, 128         # cells per row of the attention score job
+.equ ATT_NCH, 17         # such rows per token: SEL_MAX / ATT_CH, rounded up
 
 # Metadata table entry (32 bytes)
 .equ K_KEY, 0           # pointer to the key bytes
@@ -34,3 +38,44 @@
 .equ GT_Q6_K, 14
 .equ GT_IQ4_NL, 20
 .equ GT_BF16, 30
+.equ GT_Q8R, 31         # private: Q8_0 rows rearranged in memory, see model_localize
+.equ GT_N6, 32          # private, lossy, off by default: Q8_0 rows stored with 6, 5 or 4 bits
+.equ GT_N5, 33          # per value (option -q), see model_localize and kern_n*
+.equ GT_N4, 34
+
+# Section timer: cycles per category in `prof` (8 bytes each).  Clobbers rax, rdx.
+.macro PROF_ON i
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    sub [rip+prof+8*\i], rax
+.endm
+# The section of the forward pass that the job times of pool_rows are booked to.
+.macro SEC i
+    mov qword ptr [rip+prof_sec], \i
+.endm
+.macro PROF_OFF i
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    add [rip+prof+8*\i], rax
+.endm
+.equ P_HC, 0
+.equ P_LIN, 1
+.equ P_ATT, 2
+.equ P_FFN, 3
+.equ P_HEAD, 4
+.equ P_PLE, 5
+.equ P_MATVEC, 6
+.equ P_TOTAL, 7
+.equ P_N, 8
+.equ P_JOBS, 8
+.equ P_WAIT, 9
+
+# View a kernel or a post-op gets of one segment / activation pair of a product
+.equ SEG_W, 0                       # kernel view of one segment / activation pair
+.equ SEG_ROWS, 8
+.equ SEG_Y, 16                      # result, one f32 per row
+.equ SEG_Q, 24                      # activation: int8 (float kernel: the f32 vector)
+.equ SEG_D, 32                      # activation scales
+.equ SEG_BS, 40                     # activation sums per 16 (K-quant kernels)

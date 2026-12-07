@@ -1,0 +1,2000 @@
+# OpenAI-style chat completion on top of the engine: renders the chat template of the
+# model (fixed in code, see chat_template in the model file), tokenizes, reuses the cached
+# prefix of the sequence, samples, and writes the answer as one JSON document or as
+# server-sent events.  Tool calls of the model are turned into tool_calls objects.
+.include "defs.inc"
+
+# Sizes.  A request body is at most 16 MiB (REQ_MAX in http.s); rendering stops adding to
+# the prompt beyond PB_SOFT, and one piece written after that check is at most six times
+# the body (js_copy), so PB_SIZE holds it.  Generation stops when the content or the tool
+# calls pass OUT_MAX; the other buffers are sized for what that allows after escaping.
+.equ BUF_BIG, 16 << 20
+.equ BUF_SMALL, 1 << 20
+.equ IDS_MAX, 1 << 20
+.equ PB_SOFT, 4 << 20
+.equ PB_SIZE, 128 << 20
+.equ TMP_SIZE, 32 << 20
+.equ TC_SIZE, 64 << 20
+.equ RB_SIZE, 128 << 20
+.equ OUT_MAX, 8 << 20
+
+.bss
+.balign 64
+.globl cfd, client_gone, rbuf, rb_p
+.lcomm cfd, 8                       # socket of the current client
+.lcomm client_gone, 8
+.lcomm pbuf, 8                      # rendered prompt: text, and 0xff + u32 for a special token
+.lcomm ids, 8                       # its token ids
+.lcomm n_ids, 8
+.lcomm rbuf, 8                      # response under construction
+.lcomm rb_p, 8
+.lcomm content, 8                   # all content text of the answer
+.lcomm ct_p, 8
+.lcomm ct_sent, 8                   # start of the content not sent yet (stream)
+.lcomm cap, 8                       # text of the tool call being generated
+.lcomm cap_p, 8
+.lcomm tcall, 8                     # tool_calls objects of the answer
+.lcomm tc_p, 8
+.lcomm n_tc, 8
+.lcomm argj, 8                      # arguments object of one tool call
+.lcomm tmp, 8                       # scratch text
+.lcomm body, 8                      # the request document
+.lcomm in_tool, 8
+.lcomm f_stream, 8
+.lcomm f_usage, 8
+.lcomm max_new, 8
+.lcomm n_new, 8
+.lcomm n_cached, 8
+.lcomm pe_logits, 8                # logits after the prompt of the last request
+.lcomm pe_pos, 8                   # length of that prompt; 0 = none
+.lcomm t_start, 8
+.lcomm t_prompt, 8
+.lcomm created, 8
+.lcomm finish, 8                    # finish_reason text
+.lcomm id_im_start, 4
+.lcomm id_im_end, 4
+.lcomm id_eot, 4
+.lcomm id_think, 4
+.lcomm id_ethink, 4
+.lcomm id_tc, 4
+.lcomm id_etc, 4
+.lcomm keybuf, 256
+.lcomm call_ctr, 8
+.lcomm pb_over, 8                   # the rendered prompt passed PB_SOFT
+.lcomm last_calls, 8                # tool_calls array of the last assistant message, or 0
+.lcomm call_ids, 256*8              # the ids of its calls that have one, see tool_place
+.lcomm call_n, 8                    # their number; -1 = not listed yet, -2 = more than 256
+.lcomm run_msg, 64*8                # a run of tool messages
+.lcomm run_pos, 64*8                # and which call of last_calls each one answers
+.lcomm ty_mask, 4                   # JSON types the schema allows for the current parameter
+
+.data
+.balign 4
+def_temp:   .float 1.0
+def_top_p:  .float 0.95
+def_min_p:  .float 0.0
+def_top_k:  .long 20
+
+.text
+.globl chat_render, chat_toolcall
+.globl chat_init, chat_complete, rb_cstr, rb_mem, rb_u64, rb_reset, fmt_u64, now_ms, mem_find
+
+# Milliseconds of the monotonic clock -> rax.  Clobbers rcx, rdx, rsi, rdi, r11.
+now_ms:
+    sub rsp, 16
+    mov eax, 228                    # clock_gettime
+    mov edi, 1                      # CLOCK_MONOTONIC
+    mov rsi, rsp
+    syscall
+    mov rax, [rsp]
+    imul rax, rax, 1000
+    mov rcx, rax
+    mov rax, [rsp+8]
+    xor edx, edx
+    mov esi, 1000000
+    div rsi
+    add rax, rcx
+    add rsp, 16
+    ret
+
+# rax in decimal at rdi -> rdi = end.  Clobbers rax, rcx, rdx, rsi.
+fmt_u64:
+    sub rsp, 24
+    lea rsi, [rsp+24]
+    mov ecx, 10
+1:  xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz 1b
+    lea rcx, [rsp+24]
+    sub rcx, rsi
+    rep movsb
+    add rsp, 24
+    ret
+
+# First occurrence of a zero-terminated needle in rsi .. rdx -> rax, or 0.
+# rdi = needle.  Clobbers rcx, rsi, r8.
+mem_find:
+1:  cmp rsi, rdx
+    jae 4f
+    xor ecx, ecx
+2:  mov r8b, [rdi+rcx]
+    test r8b, r8b
+    jz 3f
+    lea rax, [rsi+rcx]
+    cmp rax, rdx
+    jae 5f
+    cmp r8b, [rsi+rcx]
+    jne 5f
+    inc rcx
+    jmp 2b
+3:  mov rax, rsi
+    ret
+5:  inc rsi
+    jmp 1b
+4:  xor eax, eax
+    ret
+
+rb_reset:
+    mov rax, [rip+rbuf]
+    mov [rip+rb_p], rax
+    ret
+
+# Append to the response: a zero-terminated string (rsi).  Clobbers rax, rsi, rdi.
+rb_cstr:
+    mov rdi, [rip+rb_p]
+1:  mov al, [rsi]
+    test al, al
+    jz 2f
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp 1b
+2:  mov [rip+rb_p], rdi
+    ret
+
+# Append rdx bytes at rsi.  Clobbers rcx, rsi, rdi.
+rb_mem:
+    mov rdi, [rip+rb_p]
+    mov rcx, rdx
+    rep movsb
+    mov [rip+rb_p], rdi
+    ret
+
+# Append rax in decimal.  Clobbers rax, rcx, rdx, rsi, rdi.
+rb_u64:
+    mov rdi, [rip+rb_p]
+    call fmt_u64
+    mov [rip+rb_p], rdi
+    ret
+
+# Append rdx bytes at rsi as the inside of a JSON string.
+rb_esc:
+    mov rdi, [rip+rb_p]
+    call js_esc
+    mov [rip+rb_p], rdi
+    ret
+
+# Send the response buffer to the client and empty it.
+rb_send:
+    mov rsi, [rip+rbuf]
+    mov rdx, [rip+rb_p]
+    sub rdx, rsi
+    call sock_send
+    jmp rb_reset
+
+# Allocate the buffers and look up the special tokens.  Call once, after tok_init.
+chat_init:
+    push rbx
+    mov edi, PB_SIZE
+    call alloc
+    mov [rip+pbuf], rax
+    mov edi, IDS_MAX*4
+    call alloc
+    mov [rip+ids], rax
+    mov edi, RB_SIZE
+    call alloc
+    mov [rip+rbuf], rax
+    mov edi, BUF_BIG
+    call alloc
+    mov [rip+content], rax
+    mov edi, BUF_SMALL
+    call alloc
+    mov [rip+cap], rax
+    mov edi, TC_SIZE
+    call alloc
+    mov [rip+tcall], rax
+    mov edi, BUF_BIG
+    call alloc
+    mov [rip+argj], rax
+    mov edi, TMP_SIZE
+    call alloc
+    mov [rip+tmp], rax
+    lea rax, [rip+client_check]     # a prompt is not processed for a client that left
+    mov [rip+feed_hook], rax
+    mov rdi, [rip+n_vocab]
+    shl rdi, 2
+    call alloc
+    mov [rip+pe_logits], rax
+    .irp name, im_start, im_end, eot, think, ethink, tc, etc
+    lea rsi, [rip+sp_\name]
+    call cstr_len
+    call tok_find
+    cmp rax, -1
+    je 9f
+    mov [rip+id_\name], eax
+    .endr
+    pop rbx
+    ret
+9:  lea rsi, [rip+e_special]
+    jmp die
+
+# rsi = zero-terminated string -> rdx = length.
+cstr_len:
+    xor edx, edx
+1:  cmp byte ptr [rsi+rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  ret
+
+# ---- prompt rendering: r15 = write cursor in pbuf ----
+
+# Past PB_SOFT the prompt is too long whatever follows: note it and write from the start
+# again, so that no piece is written beyond the buffer.  Clobbers rcx.
+pb_guard:
+    mov rcx, r15
+    sub rcx, [rip+pbuf]
+    cmp rcx, PB_SOFT
+    jbe 1f
+    mov r15, [rip+pbuf]
+    mov qword ptr [rip+pb_over], 1
+1:  ret
+
+# Append a zero-terminated string (rsi) to the prompt.  Clobbers rax, rcx, rsi.
+pb_cstr:
+    call pb_guard
+1:  mov al, [rsi]
+    test al, al
+    jz 2f
+    mov [r15], al
+    inc rsi
+    inc r15
+    jmp 1b
+2:  ret
+
+# Append a special token (eax = id) to the prompt.  Clobbers rcx.
+pb_special:
+    call pb_guard
+    mov byte ptr [r15], 0xff
+    mov [r15+1], eax
+    add r15, 5
+    ret
+
+# Append the text of the JSON string at rsi.  Clobbers rax, rcx, rdx, rsi, rdi, r8.
+pb_str:
+    call pb_guard
+    mov rdi, r15
+    call js_str
+    mov r15, rdi
+    ret
+
+# Append the JSON value at rsi as JSON.  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
+pb_json:
+    call pb_guard
+    mov rdi, r15
+    call js_copy
+    mov r15, rdi
+    ret
+
+# Append the content of a message (rsi = value or 0): a string, or the text parts of an
+# array; other parts are left out; null is nothing; anything else is written as JSON.
+# Clobbers all caller-saved registers.
+pb_content:
+    test rsi, rsi
+    jz 9f
+    mov al, [rsi]
+    cmp al, '"'
+    je pb_str
+    cmp al, '['
+    jne 5f
+    push rbx
+    call js_first
+2:  mov rbx, rax
+    test rbx, rbx
+    jz 4f
+    mov rsi, rbx
+    cmp byte ptr [rsi], '"'
+    je 3f
+    lea rdi, [rip+k_type]           # a part of another type than "text" is left out
+    call js_get
+    test rax, rax
+    jz 21f
+    mov rsi, rax
+    lea rdi, [rip+k_text]
+    call js_is_str
+    jne 31f
+21: mov rsi, rbx
+    lea rdi, [rip+k_text]
+    call js_get
+    mov rsi, rax
+    test rsi, rsi
+    jz 31f
+    cmp byte ptr [rsi], '"'
+    jne 31f
+3:  call pb_str
+31: mov rsi, rbx
+    call js_next
+    jmp 2b
+4:  pop rbx
+    ret
+5:  cmp al, 'n'                     # null
+    jne pb_json
+9:  ret
+
+# Append the value of a tool-call argument (rsi = value or 0): the text of a string,
+# anything else as JSON, as the template does.  Clobbers all caller-saved registers.
+pb_argval:
+    test rsi, rsi
+    jz 1f
+    cmp byte ptr [rsi], '"'
+    je pb_str
+    jmp pb_json
+1:  ret
+
+# Trim white space at both ends of the prompt text from rdi to r15 (r15 moves).
+pb_trim:
+1:  cmp r15, rdi
+    jbe 2f
+    mov al, [r15-1]
+    call 6f
+    jne 2f
+    dec r15
+    jmp 1b
+2:  mov rsi, rdi
+3:  cmp rsi, r15
+    jae 4f
+    mov al, [rsi]
+    call 6f
+    jne 4f
+    inc rsi
+    jmp 3b
+6:  cmp al, ' '                     # ZF set for the white space of C: blank, 9 .. 13
+    je 7f
+    sub al, 9
+    cmp al, 4
+    ja 7f
+    cmp al, al
+7:  ret
+4:  cmp rsi, rdi
+    je 5f
+    mov rcx, r15
+    sub rcx, rsi
+    rep movsb
+    mov r15, rdi
+5:  ret
+
+# Render the whole prompt of the request in `body` into pbuf.  Returns r15 = end.
+# Clobbers all caller-saved registers.
+render_prompt:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r15, [rip+pbuf]
+    mov qword ptr [rip+pb_over], 0
+    mov qword ptr [rip+last_calls], 0
+    mov qword ptr [rip+call_n], -1
+    mov eax, [rip+id_im_start]
+    call pb_special
+    lea rsi, [rip+lit0]
+    call pb_cstr
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    mov rsi, rax
+    call js_first
+    mov rbx, rax
+    test rbx, rbx
+    jz 3f
+    lea rsi, [rip+lit1]
+    call pb_cstr
+1:  cmp byte ptr [rbx], '{'         # one tool: {"type": "function", "function": {...}}
+    jne 21f                         # (anything that is not an object is left out)
+    mov rsi, rbx
+    lea rdi, [rip+k_function]
+    call js_get
+    mov r12, rax
+    test r12, r12
+    jz 11f
+    mov rsi, rbx
+    lea rdi, [rip+k_type]
+    call js_get
+    test rax, rax
+    jz 12f
+    mov rsi, rax
+    lea rdi, [rip+k_function]
+    call js_is_str
+    jne 12f
+    mov rsi, rbx                    # complete as sent
+    call pb_json
+    jmp 2f
+11: mov r12, rbx                    # a bare function schema
+12: lea rsi, [rip+lit2]
+    call pb_cstr
+    mov rsi, r12
+    call pb_json
+    lea rsi, [rip+lit3]
+    call pb_cstr
+2:  lea rsi, [rip+lit4]
+    call pb_cstr
+21: mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    test rbx, rbx
+    jnz 1b
+    lea rsi, [rip+lit5]
+    call pb_cstr
+    mov eax, [rip+id_tc]
+    call pb_special
+    lea rsi, [rip+lit6]
+    call pb_cstr
+    mov eax, [rip+id_etc]
+    call pb_special
+3:  mov eax, [rip+id_im_end]
+    call pb_special
+    lea rsi, [rip+lit7]
+    call pb_cstr
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_messages]
+    call js_get
+    mov rsi, rax
+    call js_first
+    mov rbx, rax                    # current message
+4:  test rbx, rbx
+    jz 20f
+    mov rsi, rbx
+    lea rdi, [rip+k_role]
+    call js_get
+    mov r12, rax                    # role value
+    test r12, r12
+    jz 19f
+    mov rsi, rbx
+    lea rdi, [rip+k_content]
+    call js_get
+    mov r13, rax                    # content value or 0
+    mov rsi, r12
+    lea rdi, [rip+r_tool]
+    call js_is_str
+    jne 41f
+    call tool_run                   # this and the tool messages after it
+    jmp 19f
+41: mov eax, [rip+id_im_start]
+    call pb_special
+    mov rsi, r12
+    lea rdi, [rip+r_assistant]
+    call js_is_str
+    je 8f
+    mov rsi, r12
+    lea rdi, [rip+r_user]
+    call js_is_str
+    je 5f
+    lea rsi, [rip+lit8]
+    call pb_cstr
+    jmp 6f
+5:  lea rsi, [rip+lit9]
+    call pb_cstr
+6:  mov rsi, r13
+    call pb_content
+    jmp 18f
+8:  lea rsi, [rip+lit12]
+    call pb_cstr
+    mov eax, [rip+id_think]
+    call pb_special
+    mov r14, r15
+    mov rsi, rbx
+    lea rdi, [rip+k_reasoning_content]
+    call js_get
+    test rax, rax
+    jnz 81f
+    mov rsi, rbx
+    lea rdi, [rip+k_reasoning]
+    call js_get
+81: mov rsi, rax
+    call pb_content
+    mov rdi, r14
+    call pb_trim
+    mov eax, [rip+id_ethink]
+    call pb_special
+    mov r14, r15
+    mov rsi, r13
+    call pb_content
+    mov rdi, r14
+    call pb_trim
+    mov rsi, rbx                    # tool calls of the message
+    lea rdi, [rip+k_tool_calls]
+    call js_get
+    mov [rip+last_calls], rax
+    mov qword ptr [rip+call_n], -1
+    mov rsi, rax
+    call js_first
+    mov r12, rax
+9:  test r12, r12
+    jz 18f
+    mov rsi, r12
+    lea rdi, [rip+k_function]
+    call js_get
+    mov r13, rax
+    test r13, r13
+    jnz 10f
+    mov r13, r12
+10: mov eax, [rip+id_tc]
+    call pb_special
+    lea rsi, [rip+lit13]
+    call pb_cstr
+    mov rsi, r13
+    lea rdi, [rip+k_name]
+    call js_get
+    mov rsi, rax
+    call pb_content
+    lea rsi, [rip+lit14]
+    call pb_cstr
+    mov rsi, r13
+    lea rdi, [rip+k_arguments]
+    call js_get
+    mov rsi, rax
+    test rsi, rsi
+    jz 17f
+    cmp byte ptr [rsi], '"'         # OpenAI sends the arguments object as a string
+    jne 13f
+    mov rdi, [rip+tmp]
+    call js_str
+    mov byte ptr [rdi], 0
+    mov rsi, [rip+tmp]
+    call js_ws
+13: cmp byte ptr [rsi], '{'
+    jne 17f
+    call js_obj_first
+    mov r14, rax                    # key of the current argument
+14: test r14, r14
+    jz 17f
+    lea rsi, [rip+lit15]
+    call pb_cstr
+    mov rsi, r14
+    call pb_str
+    lea rsi, [rip+lit16]
+    call pb_cstr
+    mov rsi, r14
+    call js_obj_val
+    mov r14, rax
+    mov rsi, rax
+    call pb_argval
+    lea rsi, [rip+lit17]
+    call pb_cstr
+    mov rsi, r14
+    call js_obj_next
+    mov r14, rax
+    jmp 14b
+17: lea rsi, [rip+lit18]
+    call pb_cstr
+    mov eax, [rip+id_etc]
+    call pb_special
+    mov rsi, r12
+    call js_next
+    mov r12, rax
+    jmp 9b
+18: mov eax, [rip+id_im_end]
+    call pb_special
+    lea rsi, [rip+lit19]
+    call pb_cstr
+19: mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    jmp 4b
+20: mov eax, [rip+id_im_start]      # generation prompt, thinking off
+    call pb_special
+    lea rsi, [rip+lit20]
+    call pb_cstr
+    mov eax, [rip+id_think]
+    call pb_special
+    mov eax, [rip+id_ethink]
+    call pb_special
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# One tool message (rsi) of the prompt.  Clobbers all caller-saved registers.
+tool_msg:
+    push rbx
+    mov rbx, rsi
+    mov eax, [rip+id_im_start]
+    call pb_special
+    lea rsi, [rip+lit10]
+    call pb_cstr
+    mov rsi, rbx
+    lea rdi, [rip+k_content]
+    call js_get
+    mov rsi, rax
+    call pb_content
+    lea rsi, [rip+lit11]
+    call pb_cstr
+    mov eax, [rip+id_im_end]
+    call pb_special
+    lea rsi, [rip+lit19]
+    call pb_cstr
+    pop rbx
+    ret
+
+# The tool message rbx and the tool messages that follow it (at most 64 at a time).  The
+# template gives a tool result no label: the model tells results apart by their order.
+# So, as the template does, the run is put into the order of the calls of the last
+# assistant message when every result is text and names one of those calls by
+# tool_call_id; else it stays as sent.  Returns rbx = the last message of the run.
+# Clobbers all caller-saved registers.
+tool_run:
+    push r12
+    push r13
+    push r14
+    xor r12d, r12d                  # messages in the run
+    xor r13d, r13d                  # 1 = keep the order as sent
+    mov r14, rbx
+1:  mov rsi, r14
+    lea rdi, [rip+k_role]
+    call js_get
+    test rax, rax
+    jz 2f
+    mov rsi, rax
+    lea rdi, [rip+r_tool]
+    call js_is_str
+    jne 2f
+    lea rcx, [rip+run_msg]
+    mov [rcx+r12*8], r14
+    mov rbx, r14
+    mov rsi, r14
+    call tool_place
+    lea rcx, [rip+run_pos]
+    mov [rcx+r12*8], rax
+    cmp rax, -1
+    jne 11f
+    mov r13d, 1
+11: inc r12
+    cmp r12, 64
+    jae 2f
+    mov rsi, r14
+    call js_next
+    mov r14, rax
+    test r14, r14
+    jnz 1b
+2:  xor r14d, r14d                  # messages written
+    test r13, r13
+    jz 5f
+3:  cmp r14, r12                    # as sent
+    jae 9f
+    lea rcx, [rip+run_msg]
+    mov rsi, [rcx+r14*8]
+    call tool_msg
+    inc r14
+    jmp 3b
+5:  cmp r14, r12                    # by call, results of the same call as sent
+    jae 9f
+    mov rax, 0x7fffffffffffffff
+    mov rcx, -1
+    xor edx, edx
+    lea r8, [rip+run_pos]
+6:  cmp rdx, r12
+    jae 7f
+    mov r9, [r8+rdx*8]
+    cmp r9, rax
+    jge 61f
+    mov rax, r9
+    mov rcx, rdx
+61: inc rdx
+    jmp 6b
+7:  mov rax, 0x7fffffffffffffff
+    mov [r8+rcx*8], rax
+    lea r8, [rip+run_msg]
+    mov rsi, [r8+rcx*8]
+    call tool_msg
+    inc r14
+    jmp 5b
+9:  pop r14
+    pop r13
+    pop r12
+    ret
+
+# Which call of last_calls does the tool message rsi answer?  -> rax = its index among
+# the calls that have an id, or -1 when the message has content that is not text, no
+# tool_call_id, or one that no call has.  The ids are listed once per assistant message
+# (call_ids); with more than 256 of them no result is placed.
+# Clobbers all caller-saved registers.
+tool_place:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    lea rdi, [rip+k_content]
+    call js_get
+    test rax, rax
+    jz 3f
+    mov cl, [rax]
+    cmp cl, '"'
+    je 3f
+    cmp cl, 'n'
+    je 3f
+    cmp cl, '['
+    jne 8f
+    mov rsi, rax                    # parts: strings and {"type": "text"} only
+    call js_first
+1:  mov r12, rax
+    test r12, r12
+    jz 3f
+    cmp byte ptr [r12], '"'
+    je 2f
+    mov rsi, r12
+    lea rdi, [rip+k_type]
+    call js_get
+    test rax, rax
+    jz 8f
+    mov rsi, rax
+    lea rdi, [rip+k_text]
+    call js_is_str
+    jne 8f
+2:  mov rsi, r12
+    call js_next
+    jmp 1b
+3:  mov rsi, rbx
+    lea rdi, [rip+k_tool_call_id]
+    call js_get
+    test rax, rax
+    jz 8f
+    cmp byte ptr [rax], 'n'
+    je 8f
+    mov rbx, rax                    # the id to find
+    cmp qword ptr [rip+call_n], -1
+    jne 5f
+    mov rsi, [rip+last_calls]       # list the ids
+    call js_first
+    mov r12, rax
+    xor r13d, r13d
+4:  test r12, r12
+    jz 41f
+    mov rsi, r12
+    lea rdi, [rip+k_id]
+    call js_get                     # 0 for a call that is not an object
+    test rax, rax
+    jz 6f
+    cmp byte ptr [rax], 'n'
+    je 6f
+    cmp r13, 256
+    jae 42f
+    lea rcx, [rip+call_ids]
+    mov [rcx+r13*8], rax
+    inc r13
+6:  mov rsi, r12
+    call js_next
+    mov r12, rax
+    jmp 4b
+42: mov r13, -2
+41: mov [rip+call_n], r13
+5:  xor r13d, r13d
+51: cmp r13, [rip+call_n]           # (signed: -2 ends at once)
+    jge 8f
+    lea rcx, [rip+call_ids]
+    mov rsi, [rcx+r13*8]
+    mov rdi, rbx
+    call val_same
+    je 7f
+    inc r13
+    jmp 51b
+7:  mov rax, r13
+    jmp 9f
+8:  mov rax, -1
+9:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# ZF set when the JSON values rsi and rdi read the same as text: the inside of a string,
+# or the characters of another value.  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
+val_same:
+    push rdi
+    call 5f
+    mov r8, rsi
+    mov r9, rdx
+    pop rsi
+    call 5f
+    cmp rdx, r9
+    jne 2f
+    xor ecx, ecx
+1:  cmp rcx, rdx
+    je 2f                           # ZF set: all the same
+    mov al, [rsi+rcx]
+    cmp al, [r8+rcx]
+    jne 2f
+    inc rcx
+    jmp 1b
+2:  ret
+5:  push rsi                        # rsi = value -> rsi = its text, rdx = the length
+    call js_skip
+    pop rsi
+    mov rdx, rax
+    sub rdx, rsi
+    cmp byte ptr [rsi], '"'
+    jne 6f
+    inc rsi
+    sub rdx, 2
+    jns 6f
+    xor edx, edx
+6:  ret
+
+# Tokenize pbuf (ending at r15) into ids.  Returns n_ids.  Clobbers all caller-saved.
+prompt_tokens:
+    push rbx
+    push r12
+    push r13
+    mov r12, [rip+pbuf]
+    mov r13, [rip+ids]
+    mov rbx, MAX_CTX+8              # more ids than the context holds are not needed
+1:  cmp r12, r15
+    jae 9f
+    mov rsi, r12                    # text up to the next special token
+2:  cmp rsi, r15
+    jae 3f
+    cmp byte ptr [rsi], 0xff
+    je 3f
+    inc rsi
+    jmp 2b
+3:  mov rdx, rsi
+    sub rdx, r12
+    jz 4f
+    push rsi
+    mov rsi, r12
+    mov rdi, r13
+    mov rcx, rbx
+    call tok_encode
+    lea r13, [r13+rax*4]
+    sub rbx, rax
+    pop rsi
+4:  mov r12, rsi
+    cmp r12, r15
+    jae 9f
+    test rbx, rbx
+    jz 5f
+    mov eax, [r12+1]
+    cmp rax, [rip+n_vocab]
+    jae 5f
+    mov [r13], eax
+    add r13, 4
+    dec rbx
+5:  add r12, 5
+    jmp 1b
+9:  mov rax, r13
+    sub rax, [rip+ids]
+    shr rax, 2
+    mov [rip+n_ids], rax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# ---- answer ----
+
+# Start of a stream chunk, up to the opening of "delta".
+sse_begin:
+    lea rsi, [rip+lit21]
+    call rb_cstr
+    mov rax, [rip+created]
+    call rb_u64
+    lea rsi, [rip+lit22]
+    call rb_cstr
+    ret
+
+# End of a stream chunk and send.  rsi = finish reason (zero-terminated) or 0.
+sse_end:
+    push rsi
+    lea rsi, [rip+lit23]
+    call rb_cstr
+    pop rsi
+    test rsi, rsi
+    jnz 1f
+    lea rsi, [rip+lit24]
+    call rb_cstr
+    jmp 2f
+1:  push rsi
+    lea rsi, [rip+lit25]
+    call rb_cstr
+    pop rsi
+    call rb_cstr
+    lea rsi, [rip+lit26]
+    call rb_cstr
+2:  lea rsi, [rip+lit27]
+    call rb_cstr
+    jmp rb_send
+
+# rsi = start, rdx = end of UTF-8 text -> rdx = its end without a character whose last
+# bytes are missing.  Clobbers rax, rcx, r8.
+utf8_cut:
+    mov ecx, 1
+1:  mov rax, rdx
+    sub rax, rcx
+    cmp rax, rsi
+    jb 3f
+    movzx eax, byte ptr [rax]
+    cmp al, 0x80
+    jb 3f                           # ASCII: complete
+    cmp al, 0xc0
+    jae 2f
+    inc ecx                         # continuation byte: look further back
+    cmp ecx, 4
+    jbe 1b
+    jmp 3f
+2:  mov r8d, 2                      # lead byte: bytes its character needs
+    cmp al, 0xe0
+    jb 21f
+    inc r8d
+    cmp al, 0xf0
+    jb 21f
+    inc r8d
+21: cmp r8d, ecx
+    jbe 3f
+    sub rdx, rcx
+3:  ret
+
+# Send the content that is complete UTF-8 and not sent yet (stream only).
+flush_content:
+    cmp qword ptr [rip+f_stream], 0
+    je 9f
+    mov rdx, [rip+ct_p]
+    mov rsi, [rip+ct_sent]
+    call utf8_cut                   # hold back an unfinished character at the end
+cmp rdx, rsi
+    jbe 9f
+    push rsi
+    push rdx
+    call sse_begin
+    lea rsi, [rip+lit28]
+    call rb_cstr
+    pop rdx
+    pop rsi
+    mov [rip+ct_sent], rdx
+    sub rdx, rsi
+    call rb_esc
+    lea rsi, [rip+lit29]
+    call rb_cstr
+    xor esi, esi
+    call sse_end
+9:  ret
+
+# JSON types the tool list of the request allows for a parameter -> eax = bits: 2 object,
+# 4 array, 8 number or integer, 16 boolean, 32 null, 64 string (bit = 1 << the kind
+# js_valid returns).  All of them when the tool, the parameter or its "type" is not
+# there or names no type known here.  r12 = tool name, r13 = its length,
+# keybuf = parameter name.  Clobbers all caller-saved registers.
+schema_type:
+    push rbx
+    push r14
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    mov rsi, rax
+    call js_first
+    mov rbx, rax
+1:  test rbx, rbx
+    jz 8f
+    mov rsi, rbx
+    lea rdi, [rip+k_function]
+    call js_get
+    test rax, rax
+    jnz 2f
+    mov rax, rbx
+2:  push rax
+    mov rsi, rax
+    lea rdi, [rip+k_name]
+    call js_get
+    pop r9
+    test rax, rax
+    jz 7f
+    cmp byte ptr [rax], '"'
+    jne 7f
+    xor ecx, ecx
+3:  cmp rcx, r13
+    jae 4f
+    mov dl, [rax+rcx+1]
+    cmp dl, [r12+rcx]
+    jne 7f
+    inc rcx
+    jmp 3b
+4:  cmp byte ptr [rax+rcx+1], '"'
+    jne 7f
+    mov rsi, r9                     # the tool: parameters.properties.<key>.type
+    lea rdi, [rip+k_parameters]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+k_properties]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+keybuf]
+    call js_get
+    mov r14, rax                    # the schema of the parameter, or 0
+    mov rsi, rax
+    lea rdi, [rip+k_type]
+    call js_get
+    test rax, rax
+    jz 61f
+    mov rsi, rax
+    cmp byte ptr [rsi], '['
+    je 5f
+    call type_bit                   # one type name
+    jmp 6f
+61: mov rsi, r14                    # no "type": the types of the values of "enum", or of
+    lea rdi, [rip+k_enum]           # "const"
+    call js_get
+    mov rsi, rax
+    call js_first
+    mov dword ptr [rip+ty_mask], 0
+62: mov rbx, rax
+    test rbx, rbx
+    jz 63f
+    mov rsi, rbx
+    call kind_bit
+    or [rip+ty_mask], eax
+    mov rsi, rbx
+    call js_next
+    jmp 62b
+63: mov eax, [rip+ty_mask]
+    test eax, eax
+    jnz 9f
+    mov rsi, r14
+    lea rdi, [rip+k_const]
+    call js_get
+    test rax, rax
+    jz 8f
+    mov rsi, rax
+    call kind_bit
+    jmp 9f
+5:  call js_first                   # a list of type names
+    xor r14d, r14d
+51: mov rbx, rax
+    test rbx, rbx
+    jz 52f
+    mov rsi, rbx
+    call type_bit
+    or r14d, eax
+    mov rsi, rbx
+    call js_next
+    jmp 51b
+52: mov eax, r14d
+6:  test eax, eax
+    jnz 9f
+    jmp 8f
+7:  mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    jmp 1b
+8:  mov eax, 0x7e
+9:  pop r14
+    pop rbx
+    ret
+
+# Bit (see schema_type) of the type of the JSON value at rsi.  Clobbers nothing else.
+kind_bit:
+    mov al, [rsi]
+    cmp al, '"'
+    jne 1f
+    mov eax, 64
+    ret
+1:  cmp al, '{'
+    jne 2f
+    mov eax, 2
+    ret
+2:  cmp al, '['
+    jne 3f
+    mov eax, 4
+    ret
+3:  cmp al, 't'
+    je 4f
+    cmp al, 'f'
+    jne 5f
+4:  mov eax, 16
+    ret
+5:  cmp al, 'n'
+    jne 6f
+    mov eax, 32
+    ret
+6:  mov eax, 8
+    ret
+
+# Bit of the type name in the JSON string at rsi (see schema_type), 0 for another value.
+# Clobbers rax, rcx, rdx, rdi.
+type_bit:
+    lea rdx, [rip+ty_names]
+1:  movzx eax, byte ptr [rdx]       # entries: bit, zero-terminated name
+    test eax, eax
+    jz 3f
+    lea rdi, [rdx+1]
+    push rax
+    call js_is_str
+    pop rax
+    je 3f
+2:  inc rdx                         # next entry
+    cmp byte ptr [rdx], 0
+    jne 2b
+    inc rdx
+    jmp 1b
+3:  ret
+
+# The model closed a tool call: parse the captured text
+#   <function=NAME> <parameter=KEY> VALUE </parameter> ... </function>
+# into a tool_calls object, send it (stream) and keep it for the final document.
+tool_finish:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rsi, [rip+cap]
+    mov rdx, [rip+cap_p]
+    mov byte ptr [rdx], 0
+    lea rdi, [rip+m_function]
+    call mem_find
+    test rax, rax
+    jz 90f
+    lea r12, [rax+10]               # name
+    mov rbx, r12
+1:  mov al, [rbx]
+    test al, al
+    jz 90f
+    cmp al, '>'
+    je 2f
+    inc rbx
+    jmp 1b
+2:  mov r13, rbx
+    sub r13, r12                    # name length
+    inc rbx                         # cursor in the captured text
+    mov r14, [rip+argj]
+    mov byte ptr [r14], '{'
+    inc r14
+    xor r15d, r15d                  # parameters so far
+3:  mov rsi, rbx
+    mov rdx, [rip+cap_p]
+    lea rdi, [rip+m_parameter]
+    call mem_find
+    test rax, rax
+    jz 20f
+    lea rsi, [rax+11]               # key
+    lea rdi, [rip+keybuf]
+    xor ecx, ecx
+4:  mov al, [rsi]
+    test al, al
+    jz 20f
+    cmp al, '>'
+    je 5f
+    cmp ecx, 250
+    jae 41f
+    mov [rdi+rcx], al
+    inc ecx
+41: inc rsi
+    jmp 4b
+5:  mov byte ptr [rdi+rcx], 0
+    lea rbx, [rsi+1]                # value
+    cmp byte ptr [rbx], 10
+    jne 6f
+    inc rbx
+6:  mov rsi, rbx
+    mov rdx, [rip+cap_p]
+    lea rdi, [rip+m_eparameter]
+    call mem_find
+    test rax, rax
+    jnz 7f
+    mov rax, [rip+cap_p]
+7:  push rax                        # where the scan continues
+    cmp rax, rbx
+    jbe 8f
+    cmp byte ptr [rax-1], 10
+    jne 8f
+    dec rax
+8:  push rax                        # end of the value
+    movzx ecx, byte ptr [rax]
+    push rcx
+    mov byte ptr [rax], 0
+    test r15, r15
+    jz 9f
+    mov byte ptr [r14], ','
+    inc r14
+9:  inc r15
+    mov byte ptr [r14], '"'
+    inc r14
+    lea rsi, [rip+keybuf]
+    call cstr_len
+    mov rdi, r14
+    call js_esc
+    mov r14, rdi
+    mov word ptr [r14], 0x3a22      # '":'
+    add r14, 2
+    call schema_type                # the value is sent as JSON when it is a JSON value
+    mov [rip+ty_mask], eax          # of a type the schema allows, else as a string
+    cmp eax, 64
+    je 11f                          # the schema allows strings only
+    mov rsi, rbx
+    call js_valid
+    test eax, eax
+    jz 11f                          # not JSON
+    mov edx, [rip+ty_mask]
+    test edx, 64
+    jz 100f                         # the schema allows no string: any JSON as it is
+    cmp eax, 6
+    je 11f                          # quoted text for a parameter that may be a string
+    bt edx, eax
+    jnc 11f
+100:mov rsi, rbx
+10: mov al, [rsi]
+    test al, al
+    jz 12f
+    mov [r14], al
+    inc rsi
+    inc r14
+    jmp 10b
+11: mov byte ptr [r14], '"'
+    inc r14
+    mov rsi, rbx
+    mov rdx, [rsp+8]
+    sub rdx, rbx
+    mov rdi, r14
+    call js_esc
+    mov r14, rdi
+    mov byte ptr [r14], '"'
+    inc r14
+12: pop rcx
+    pop rax
+    mov [rax], cl
+    pop rbx
+    add rbx, 12                     # after "</parameter>" (or past the end)
+    cmp rbx, [rip+cap_p]
+    jb 3b
+20: mov byte ptr [r14], '}'
+    inc r14
+    mov rbx, [rip+tmp]              # the object without its braces, in tmp
+    mov rdi, rbx
+    lea rsi, [rip+j_tc_id]
+    call cpy_cstr
+    mov rax, [rip+call_ctr]
+    inc rax
+    mov [rip+call_ctr], rax
+    add rax, [rip+created]
+    call fmt_u64
+    lea rsi, [rip+j_tc_fn]
+    call cpy_cstr
+    mov rsi, r12
+    mov rdx, r13
+    call js_esc
+    lea rsi, [rip+j_tc_args]
+    call cpy_cstr
+    mov rsi, [rip+argj]
+    mov rdx, r14
+    sub rdx, rsi
+    call js_esc
+    mov word ptr [rdi], 0x7d22      # '"}'
+    add rdi, 2
+    mov r14, rdi                    # end of the text in tmp
+    cmp qword ptr [rip+f_stream], 0
+    je 21f
+    call sse_begin
+    lea rsi, [rip+lit30]
+    call rb_cstr
+    mov rax, [rip+n_tc]
+    call rb_u64
+    lea rsi, [rip+lit31]
+    call rb_cstr
+    mov rsi, rbx
+    mov rdx, r14
+    sub rdx, rbx
+    call rb_mem
+    lea rsi, [rip+lit32]
+    call rb_cstr
+    xor esi, esi
+    call sse_end
+21: mov rdi, [rip+tc_p]
+    cmp qword ptr [rip+n_tc], 0
+    je 22f
+    mov byte ptr [rdi], ','
+    inc rdi
+22: mov byte ptr [rdi], '{'
+    inc rdi
+    mov rsi, rbx
+    mov rcx, r14
+    sub rcx, rbx
+    rep movsb
+    mov byte ptr [rdi], '}'
+    inc rdi
+    mov [rip+tc_p], rdi
+    inc qword ptr [rip+n_tc]
+    jmp 99f
+90: mov rsi, [rip+cap]              # not a call after all: plain content
+    mov rcx, [rip+cap_p]
+    sub rcx, rsi
+    mov rdi, [rip+ct_p]
+    rep movsb
+    mov [rip+ct_p], rdi
+99: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# Copy a zero-terminated string from rsi to rdi (rdi advances).
+cpy_cstr:
+1:  mov al, [rsi]
+    test al, al
+    jz 2f
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp 1b
+2:  ret
+
+# One generated token (eax): content, tool-call text, or a tag that is left out.
+take_token:
+    cmp eax, [rip+id_tc]
+    jne 1f
+    call flush_content
+    mov qword ptr [rip+in_tool], 1
+    mov rax, [rip+cap]
+    mov [rip+cap_p], rax
+    ret
+1:  cmp eax, [rip+id_etc]
+    jne 2f
+    cmp qword ptr [rip+in_tool], 0
+    je 9f
+    mov qword ptr [rip+in_tool], 0
+    jmp tool_finish
+2:  cmp eax, [rip+id_think]
+    je 9f
+    cmp eax, [rip+id_ethink]
+    je 9f
+    mov edi, eax
+    call tok_piece
+    mov rsi, rax
+    mov rcx, rdx
+    cmp qword ptr [rip+in_tool], 0
+    je 3f
+    mov rdi, [rip+cap_p]
+    mov rax, rdi
+    sub rax, [rip+cap]
+    add rax, rcx
+    cmp rax, BUF_SMALL-16
+    jae 9f
+    rep movsb
+    mov [rip+cap_p], rdi
+    ret
+3:  cmp qword ptr [rip+n_tc], 0     # white space between tool calls is not content
+    je 5f
+    xor eax, eax
+4:  cmp rax, rcx
+    jae 9f
+    cmp byte ptr [rsi+rax], ' '
+    ja 5f
+    inc rax
+    jmp 4b
+5:  mov rdi, [rip+ct_p]
+    mov rax, rdi
+    sub rax, [rip+content]
+    add rax, rcx
+    cmp rax, BUF_BIG-16
+    jae 9f
+    rep movsb
+    mov [rip+ct_p], rdi
+    jmp flush_content
+9:  ret
+
+# For tests: render the prompt of the request document at rdi -> rax = start, rdx = end
+# of the rendered prompt (text, and 0xff + u32 for a special token); empty when it is too
+# long.  Clobbers all caller-saved registers.
+chat_render:
+    push r15
+    mov [rip+body], rdi
+    call render_prompt
+    mov rax, [rip+pbuf]
+    mov rdx, r15
+    cmp qword ptr [rip+pb_over], 0
+    je 1f
+    mov rdx, rax
+1:  pop r15
+    ret
+
+# For tests: the tool_calls element for the text the model wrote between <tool_call> and
+# </tool_call>.  rdi = request document (its tools give the types), rsi = text,
+# rdx = its length -> rax = start, rdx = end of the element; empty when the text is not a
+# call.  Clobbers all caller-saved registers.
+chat_toolcall:
+    mov [rip+body], rdi
+    mov rdi, [rip+cap]
+    mov rcx, rdx
+    cmp rcx, BUF_SMALL-16
+    jb 1f
+    mov ecx, BUF_SMALL-16
+1:  rep movsb
+    mov [rip+cap_p], rdi
+    xor eax, eax
+    mov [rip+n_tc], rax
+    mov [rip+f_stream], rax
+    mov [rip+call_ctr], rax
+    mov [rip+created], rax
+    mov rax, [rip+tcall]
+    mov [rip+tc_p], rax
+    mov rax, [rip+content]
+    mov [rip+ct_p], rax
+    call tool_finish
+    mov rax, [rip+tcall]
+    mov rdx, [rip+tc_p]
+    ret
+
+# Read one sampling number of the request.  rdi = key -> CF clear and xmm0 (float) when
+# the request has it as a number.
+req_num:
+    mov rsi, [rip+body]
+    call js_get
+    test rax, rax
+    jz 1f
+    mov rsi, rax
+    mov al, [rsi]
+    cmp al, '-'
+    je 2f
+    sub al, '0'
+    cmp al, 9
+    ja 1f
+2:  call js_num
+    vcvtsd2ss xmm0, xmm0, xmm0
+    clc
+    ret
+1:  stc
+    ret
+
+# Answer a chat completion request.  rdi = the request document ('{', zero-terminated).
+# Sends everything to the client socket.  Clobbers all caller-saved registers.
+chat_complete:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip+body], rdi
+    call now_ms
+    mov [rip+t_start], rax
+    mov eax, 201                    # time
+    xor edi, edi
+    syscall
+    mov [rip+created], rax
+    xor eax, eax
+    mov [rip+in_tool], rax
+    mov [rip+n_tc], rax
+    mov [rip+n_new], rax
+    mov [rip+client_gone], rax
+    mov rax, [rip+content]
+    mov [rip+ct_p], rax
+    mov [rip+ct_sent], rax
+    mov rax, [rip+tcall]
+    mov [rip+tc_p], rax
+    call rb_reset
+    # sampling settings: defaults, then the request
+    vmovss xmm0, [rip+def_temp]
+    vmovss [rip+smp_temp], xmm0
+    vmovss xmm0, [rip+def_top_p]
+    vmovss [rip+smp_top_p], xmm0
+    vmovss xmm0, [rip+def_min_p]
+    vmovss [rip+smp_min_p], xmm0
+    mov eax, [rip+def_top_k]
+    mov [rip+smp_top_k], eax
+    lea rdi, [rip+k_temperature]
+    call req_num
+    jc 1f
+    vmovss [rip+smp_temp], xmm0
+1:  lea rdi, [rip+k_top_p]
+    call req_num
+    jc 2f
+    vmovss [rip+smp_top_p], xmm0
+2:  lea rdi, [rip+k_min_p]
+    call req_num
+    jc 3f
+    vmovss [rip+smp_min_p], xmm0
+3:  lea rdi, [rip+k_top_k]
+    call req_num
+    jc 4f
+    vcvttss2si eax, xmm0
+    mov [rip+smp_top_k], eax
+4:  mov rsi, [rip+body]             # the seed as an integer, all of its digits
+    lea rdi, [rip+k_seed]
+    call js_get
+    test rax, rax
+    jz 5f
+    mov rsi, rax
+    mov al, [rsi]
+    cmp al, '-'
+    je 41f
+    sub al, '0'
+    cmp al, 9
+    ja 5f
+41: call js_num
+    vcvttsd2si rax, xmm0
+    mov rcx, 0x9e3779b97f4a7c15
+    imul rax, rcx
+    or rax, 1
+    mov [rip+rng], rax
+5:  mov qword ptr [rip+max_new], MAX_CTX
+    lea rdi, [rip+k_max_tokens]
+    call req_num
+    jnc 6f
+    lea rdi, [rip+k_max_completion_tokens]
+    call req_num
+    jc 7f
+6:  vcvttss2si rax, xmm0
+    test rax, rax
+    jle 7f
+    mov [rip+max_new], rax
+7:  mov qword ptr [rip+f_stream], 0
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_stream]
+    call js_get
+    test rax, rax
+    jz 8f
+    cmp byte ptr [rax], 't'
+    jne 8f
+    mov qword ptr [rip+f_stream], 1
+8:  mov qword ptr [rip+f_usage], 0
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_stream_options]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+k_include_usage]
+    call js_get
+    test rax, rax
+    jz 9f
+    cmp byte ptr [rax], 't'
+    jne 9f
+    mov qword ptr [rip+f_usage], 1
+9:  # the prompt
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_messages]
+    call js_get
+    test rax, rax
+    jz .Lnomsg
+    cmp byte ptr [rax], '['
+    jne .Lnomsg
+    call render_prompt
+    cmp qword ptr [rip+pb_over], 0
+    jne .Ltoolong
+    call prompt_tokens
+    mov rax, [rip+n_ids]
+    cmp rax, MAX_CTX-1
+    jae .Ltoolong
+    mov rsi, [rip+ids]              # tokens the sequence already holds
+    lea rdi, [rip+seq]
+    mov rcx, [rip+seq_n]
+    cmp rcx, rax
+    cmova rcx, rax
+    xor ebx, ebx
+10: cmp rbx, rcx
+    jae 11f
+    mov edx, [rsi+rbx*4]
+    cmp edx, [rdi+rbx*4]
+    jne 11f
+    inc rbx
+    jmp 10b
+11: cmp rbx, [rip+seq_n]            # the cache must be a prefix of the prompt ...
+    jne 12f
+    cmp rbx, [rip+n_ids]            # ... and when it is all of it, its logits must be there
+    jb 13f
+    cmp qword ptr [rip+cur_logits], 0
+    jne 13f
+12: mov rdi, rbx                    # else back to a checkpoint inside the common part,
+    mov rax, [rip+n_ids]            # leaving at least one token to process ...
+    cmp rbx, rax
+    jne 121f
+    cmp rbx, [rip+pe_pos]           # ... unless this is the prompt of the last request
+    je 122f                         # again: the logits of its end were kept
+121:dec rax
+    cmp rdi, rax
+    cmova rdi, rax
+122:call gen_rewind
+    mov rbx, rax
+    cmp rbx, [rip+n_ids]
+    jne 13f
+    mov rax, [rip+pe_logits]
+    mov [rip+cur_logits], rax
+13: mov [rip+n_cached], rbx
+    mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence as it was
+    mov rsi, [rip+ids]
+    lea rsi, [rsi+rbx*4]
+    mov rdx, [rip+n_ids]
+    sub rdx, rbx
+    jz 14f
+    call gen_feed
+    cmp rax, 1
+    je .Lgone                       # the client left while the prompt was processed
+14: call ck_take                    # the end of the prompt: where the next request most likely continues or parts
+    mov rsi, [rip+cur_logits]       # and its logits, for the same prompt asked again
+    mov rdi, [rip+pe_logits]
+    cmp rsi, rdi
+    je 141f
+    mov rcx, [rip+n_vocab]
+    rep movsd
+141:mov rax, [rip+n_ids]
+    mov [rip+pe_pos], rax
+    call now_ms
+    mov [rip+t_prompt], rax
+    cmp qword ptr [rip+f_stream], 0
+    je 15f
+    lea rsi, [rip+lit33]
+    call rb_cstr
+    call sse_begin
+    lea rsi, [rip+lit34]
+    call rb_cstr
+    xor esi, esi
+    call sse_end
+15: lea rax, [rip+fr_length]
+    mov [rip+finish], rax
+    call gen_begin
+16: mov rax, [rip+n_new]            # generation
+    cmp rax, [rip+max_new]
+    jae 19f
+    mov rax, [rip+ct_p]             # the answer buffers have an end too
+    sub rax, [rip+content]
+    cmp rax, OUT_MAX
+    jae 19f
+    mov rax, [rip+tc_p]
+    sub rax, [rip+tcall]
+    cmp rax, OUT_MAX
+    jae 19f
+    mov edi, [rip+id_im_end]
+    mov esi, [rip+id_eot]
+    call gen_next
+    cmp rax, -1
+    je 19f                          # context full
+    cmp eax, [rip+id_im_end]
+    je 18f
+    cmp eax, [rip+id_eot]
+    je 18f
+    inc qword ptr [rip+n_new]
+    call take_token
+    call client_check               # nobody to answer: stop
+    test rax, rax
+    jz 16b
+    jmp 19f
+18: lea rax, [rip+fr_stop]
+    mov [rip+finish], rax
+19: cmp qword ptr [rip+in_tool], 0  # an unclosed tool call is closed here
+    je 20f
+    mov qword ptr [rip+in_tool], 0
+    call tool_finish
+20: cmp qword ptr [rip+n_tc], 0
+    je 21f
+    lea rax, [rip+fr_tool_calls]
+    mov [rip+finish], rax
+21: cmp qword ptr [rip+f_stream], 0
+    je 30f
+    call flush_content
+    call sse_begin
+    mov rsi, [rip+finish]
+    call sse_end
+    cmp qword ptr [rip+f_usage], 0
+    je 22f
+    lea rsi, [rip+lit35]
+    call rb_cstr
+    mov rax, [rip+created]
+    call rb_u64
+    lea rsi, [rip+lit36]
+    call rb_cstr
+    call rb_usage
+    lea rsi, [rip+lit37]
+    call rb_cstr
+22: lea rsi, [rip+lit38]
+    call rb_cstr
+    call rb_send
+    jmp .Ldone
+30: lea rsi, [rip+lit39]
+    call rb_cstr
+    mov rax, [rip+created]
+    call rb_u64
+    lea rsi, [rip+lit40]
+    call rb_cstr
+    mov rsi, [rip+content]
+    mov rdx, [rip+ct_p]
+    call utf8_cut                   # an answer cut inside a character ends before it
+    sub rdx, rsi
+    jnz 31f
+    cmp qword ptr [rip+n_tc], 0
+    je 31f
+    lea rsi, [rip+lit41]
+    call rb_cstr
+    jmp 32f
+31: push rsi
+    push rdx
+    lea rsi, [rip+lit42]
+    call rb_cstr
+    pop rdx
+    pop rsi
+    call rb_esc
+    lea rsi, [rip+lit43]
+    call rb_cstr
+32: cmp qword ptr [rip+n_tc], 0
+    je 33f
+    lea rsi, [rip+lit44]
+    call rb_cstr
+    mov rsi, [rip+tcall]
+    mov rdx, [rip+tc_p]
+    sub rdx, rsi
+    call rb_mem
+    lea rsi, [rip+lit45]
+    call rb_cstr
+33: lea rsi, [rip+lit46]
+    call rb_cstr
+    mov rsi, [rip+finish]
+    call rb_cstr
+    lea rsi, [rip+lit47]
+    call rb_cstr
+    call rb_usage
+    lea rsi, [rip+lit48]
+    call rb_cstr
+    lea rdi, [rip+st_200]
+    call http_reply
+    jmp .Ldone
+.Lgone:
+    call now_ms
+    mov [rip+t_prompt], rax
+.Ldone:
+    call log_request
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.Lnomsg:
+    call rb_reset
+    lea rsi, [rip+lit63]
+    call rb_cstr
+    jmp 1f
+.Ltoolong:
+    call rb_reset
+    lea rsi, [rip+lit49]
+    call rb_cstr
+1:
+    lea rdi, [rip+st_400]
+    call http_reply
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# "usage":{...} of the current request.
+rb_usage:
+    lea rsi, [rip+lit50]
+    call rb_cstr
+    mov rax, [rip+n_ids]
+    call rb_u64
+    lea rsi, [rip+lit51]
+    call rb_cstr
+    mov rax, [rip+n_new]
+    call rb_u64
+    lea rsi, [rip+lit52]
+    call rb_cstr
+    mov rax, [rip+n_ids]
+    add rax, [rip+n_new]
+    call rb_u64
+    lea rsi, [rip+lit53]
+    call rb_cstr
+    mov rax, [rip+n_cached]
+    call rb_u64
+    lea rsi, [rip+lit54]
+    call rb_cstr
+    ret
+
+# One line per request on stderr: token counts and times.
+log_request:
+    call now_ms
+    mov r8, rax
+    sub r8, [rip+t_prompt]          # generation ms
+    push r8
+    call rb_reset
+    lea rsi, [rip+lit55]
+    call rb_cstr
+    mov rax, [rip+n_ids]
+    call rb_u64
+    lea rsi, [rip+lit56]
+    call rb_cstr
+    mov rax, [rip+n_cached]
+    call rb_u64
+    lea rsi, [rip+lit57]
+    call rb_cstr
+    mov rax, [rip+t_prompt]
+    sub rax, [rip+t_start]
+    call rb_u64
+    lea rsi, [rip+lit58]
+    call rb_cstr
+    mov rax, [rip+n_new]
+    call rb_u64
+    lea rsi, [rip+lit59]
+    call rb_cstr
+    mov rax, [rsp]
+    call rb_u64
+    lea rsi, [rip+lit60]
+    call rb_cstr
+    pop rcx
+    mov rax, [rip+n_new]
+    imul rax, rax, 10000
+    xor edx, edx
+    test rcx, rcx
+    jz 1f
+    div rcx
+1:  xor edx, edx                    # tenths of a token per second
+    mov ecx, 10
+    div rcx
+    push rdx
+    call rb_u64
+    lea rsi, [rip+lit61]
+    call rb_cstr
+    pop rax
+    call rb_u64
+    lea rsi, [rip+lit62]
+    call rb_cstr
+    lea rsi, [rip+lg_drafts]
+    call rb_cstr
+    mov rax, [rip+sp_accepts]
+    call rb_u64
+    lea rsi, [rip+lg_of]
+    call rb_cstr
+    mov rax, [rip+sp_drafts]
+    call rb_u64
+    lea rsi, [rip+lg_nl]
+    call rb_cstr
+    mov eax, SYS_write
+    mov edi, 2
+    mov rsi, [rip+rbuf]
+    mov rdx, [rip+rb_p]
+    sub rdx, rsi
+    syscall
+    jmp rb_reset
+
+.section .rodata
+sp_im_start: .asciz "<|im_start|>"
+sp_im_end:  .asciz "<|im_end|>"
+sp_eot:     .asciz "<|endoftext|>"
+sp_think:   .asciz "<think>"
+sp_ethink:  .asciz "</think>"
+sp_tc:      .asciz "<tool_call>"
+sp_etc:     .asciz "</tool_call>"
+e_special:  .asciz "q4asm: the vocabulary lacks a chat control token\n"
+k_tools:    .asciz "tools"
+k_function: .asciz "function"
+k_type:     .asciz "type"
+k_text:     .asciz "text"
+k_messages: .asciz "messages"
+k_role:     .asciz "role"
+k_content:  .asciz "content"
+k_name:     .asciz "name"
+k_arguments: .asciz "arguments"
+k_tool_calls: .asciz "tool_calls"
+k_reasoning_content: .asciz "reasoning_content"
+k_parameters: .asciz "parameters"
+k_properties: .asciz "properties"
+k_temperature: .asciz "temperature"
+k_top_p:    .asciz "top_p"
+k_min_p:    .asciz "min_p"
+k_top_k:    .asciz "top_k"
+k_seed:     .asciz "seed"
+k_max_tokens: .asciz "max_tokens"
+k_max_completion_tokens: .asciz "max_completion_tokens"
+k_stream:   .asciz "stream"
+k_stream_options: .asciz "stream_options"
+k_include_usage: .asciz "include_usage"
+r_assistant: .asciz "assistant"
+r_tool:     .asciz "tool"
+r_user:     .asciz "user"
+k_reasoning: .asciz "reasoning"
+k_enum:     .asciz "enum"
+k_const:    .asciz "const"
+k_tool_call_id: .asciz "tool_call_id"
+k_id:       .asciz "id"
+ty_names:   .byte 64
+            .asciz "string"
+            .byte 2
+            .asciz "object"
+            .byte 4
+            .asciz "array"
+            .byte 8
+            .asciz "number"
+            .byte 8
+            .asciz "integer"
+            .byte 16
+            .asciz "boolean"
+            .byte 32
+            .asciz "null"
+            .byte 0
+m_function: .asciz "<function="
+m_parameter: .asciz "<parameter="
+m_eparameter: .asciz "</parameter>"
+j_tc_id:    .asciz "\"id\":\"call_"
+j_tc_fn:    .asciz "\",\"type\":\"function\",\"function\":{\"name\":\""
+j_tc_args:  .asciz "\",\"arguments\":\""
+lg_drafts:  .asciz "       drafts accepted so far: "
+lg_of:      .asciz " of "
+lg_nl:      .asciz "\n"
+fr_stop:    .asciz "stop"
+fr_length:  .asciz "length"
+fr_tool_calls: .asciz "tool_calls"
+.globl st_200, st_400
+st_200:     .asciz "200 OK"
+st_400:     .asciz "400 Bad Request"
+
+# literals of the responses and of the prompt template
+lit0: .asciz "system\nReasoning effort is set to off."
+lit1: .asciz "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n"
+lit2: .asciz "{\"type\": \"function\", \"function\": "
+lit3: .asciz "}"
+lit4: .asciz "\n"
+lit5: .asciz "</tools>\n\nIf you choose to call a function, use exactly this format:\n"
+lit6: .asciz "\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n"
+lit7: .asciz "\n"
+lit8: .asciz "system\n"
+lit9: .asciz "user\n"
+lit10: .asciz "tool\n"
+lit11: .asciz "\n"
+lit12: .asciz "assistant\n"
+lit13: .asciz "\n<function="
+lit14: .asciz ">\n"
+lit15: .asciz "<parameter="
+lit16: .asciz ">\n"
+lit17: .asciz "\n</parameter>\n"
+lit18: .asciz "</function>\n"
+lit19: .asciz "\n"
+lit20: .asciz "assistant\n"
+lit21: .asciz "data: {\"id\":\"chatcmpl-q4asm\",\"object\":\"chat.completion.chunk\",\"created\":"
+lit22: .asciz ",\"model\":\"qwen4-35b-a3b\",\"choices\":[{\"index\":0,\"delta\":{"
+lit23: .asciz "},\"finish_reason\":"
+lit24: .asciz "null"
+lit25: .asciz "\""
+lit26: .asciz "\""
+lit27: .asciz "}]}\n\n"
+lit28: .asciz "\"content\":\""
+lit29: .asciz "\""
+lit30: .asciz "\"tool_calls\":[{\"index\":"
+lit31: .asciz ","
+lit32: .asciz "}]"
+lit33: .asciz "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+lit34: .asciz "\"role\":\"assistant\",\"content\":\"\""
+lit35: .asciz "data: {\"id\":\"chatcmpl-q4asm\",\"object\":\"chat.completion.chunk\",\"created\":"
+lit36: .asciz ",\"model\":\"qwen4-35b-a3b\",\"choices\":[],"
+lit37: .asciz "}\n\n"
+lit38: .asciz "data: [DONE]\n\n"
+lit39: .asciz "{\"id\":\"chatcmpl-q4asm\",\"object\":\"chat.completion\",\"created\":"
+lit40: .asciz ",\"model\":\"qwen4-35b-a3b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":"
+lit41: .asciz "null"
+lit42: .asciz "\""
+lit43: .asciz "\""
+lit44: .asciz ",\"tool_calls\":["
+lit45: .asciz "]"
+lit46: .asciz "},\"finish_reason\":\""
+lit47: .asciz "\"}],"
+lit48: .asciz "}"
+lit49: .asciz "{\"error\":{\"message\":\"the prompt does not fit the context of this engine\",\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\"}}"
+lit63: .asciz "{\"error\":{\"message\":\"the request has no messages array\",\"type\":\"invalid_request_error\"}}"
+lit50: .asciz "\"usage\":{\"prompt_tokens\":"
+lit51: .asciz ",\"completion_tokens\":"
+lit52: .asciz ",\"total_tokens\":"
+lit53: .asciz ",\"prompt_tokens_details\":{\"cached_tokens\":"
+lit54: .asciz "}}"
+lit55: .asciz "q4asm: prompt "
+lit56: .asciz " tokens ("
+lit57: .asciz " cached) in "
+lit58: .asciz " ms; generated "
+lit59: .asciz " tokens in "
+lit60: .asciz " ms = "
+lit61: .asciz "."
+lit62: .asciz " tokens/s\n"

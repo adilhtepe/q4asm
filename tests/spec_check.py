@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""T-SPEC: speculative decoding must not change the tokens.
+
+    spec_check.py <q4asm> <split 1> <split 2>
+
+Greedy generation after a few raw prompts, without drafts (-s 0) and with up to 1, 2 and 3
+drafts per round: the token ids must be the same, and drafts must have been accepted (a
+run that drafted nothing would pass without testing anything).  `gen` ends with a checksum
+of the logits of one further token, which depend on all state the generation left; it must
+be the same too.  The last prompt is longer than 2051 tokens, where the block-sparse
+attention selects from pooled keys.
+"""
+import os
+import re
+import subprocess
+import sys
+
+exe, files = sys.argv[1], sys.argv[2:4]
+N = 96
+PROMPTS = [
+    "The capital of France is",
+    "def fibonacci(n):\n    \"\"\"Return the n-th Fibonacci number.\"\"\"\n",
+    "Türkiye'nin en kalabalık şehri İstanbul'dur. İkinci en kalabalık şehir",
+    "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,",
+    # text that comes again: copy drafts, up to 15 a round, with rounds that fail in the middle
+    "".join("%s\nalpha beta %d gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron\n" % (h, i)
+            for i, h in enumerate(["one", "two", "three", "four", "five", "six"])) + "seven\nalpha beta",
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SPEC.md")).read()[:9000],
+]
+
+
+def run(depth, text):
+    out = subprocess.run([exe, "-s", str(depth), "gen", str(N), text] + files,
+                         capture_output=True, text=True, timeout=600)
+    if out.returncode != 0:
+        raise SystemExit("q4asm failed: " + out.stderr[-300:])
+    lines = (out.stdout + out.stderr).split("\n")
+    ids = [int(x) for x in lines[0].split()]
+    m = re.search(r"drafts (\d+) accepted (\d+)", "\n".join(lines))
+    st = re.search(r"^state (\d+)", "\n".join(lines), re.M)
+    if not st:
+        raise SystemExit("no state line in the output of q4asm")
+    return ids + [int(st.group(1))], (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+out = subprocess.run([exe, "tokenize", PROMPTS[-1]] + files, capture_output=True, text=True, timeout=600)
+if len(out.stdout.split()) < 2100:
+    raise SystemExit("the long prompt has %d tokens; it must pass 2051" % len(out.stdout.split()))
+
+bad = 0
+for text in PROMPTS:
+    base, _ = run(0, text)
+    if len(base) != N + 1:
+        print("FAIL %r: %d tokens without drafts" % (text[:30], len(base)))
+        bad += 1
+        continue
+    for depth in (1, 2, 3):
+        ids, (drafts, accepted) = run(depth, text)
+        same = ids == base
+        ok = same and accepted > 0
+        first = next((i for i, (a, b) in enumerate(zip(ids, base)) if a != b), None)
+        what = "the state differs" if first == N else "tokens differ from position %s" % first
+        print("%s %r -s %d: %d of %d drafts accepted%s" % (
+            "PASS" if ok else "FAIL", text[:30], depth, accepted, drafts, "" if same else ", " + what))
+        bad += 0 if ok else 1
+print("T-SPEC: %d failed" % bad)
+sys.exit(1 if bad else 0)

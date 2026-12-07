@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""T-SRV: the HTTP server of q4asm, through its real interface.
+
+    serve_check.py <port>            against a server that is already running
+    serve_check.py <port> --hostile  as above, then the malformed-request cases
+
+Every case prints PASS or FAIL; the exit status is 1 when a case failed.  The hostile cases
+end by asking /health again: a server that died or hung fails them.
+"""
+import http.client
+import json
+import os
+import socket
+import sys
+
+PORT = int(sys.argv[1])
+HOSTILE = "--hostile" in sys.argv
+HERE = os.path.dirname(os.path.abspath(__file__))
+failed = []
+
+
+def case(name, ok, note=""):
+    print(("PASS " if ok else "FAIL ") + name + (" : " + note if note else ""))
+    if not ok:
+        failed.append(name)
+
+
+def call(method, path, body=None, timeout=300):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=timeout)
+    data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+    c.request(method, path, data, {"Content-Type": "application/json"} if data else {})
+    r = c.getresponse()
+    out = r.read()
+    c.close()
+    return r.status, out
+
+
+def chat(req):
+    status, out = call("POST", "/v1/chat/completions", req)
+    assert status == 200, (status, out[:200])
+    return json.loads(out)
+
+
+def stream(req):
+    """Returns (text, tool call pieces, finish reason, usage, saw [DONE])."""
+    req = dict(req, stream=True, stream_options={"include_usage": True})
+    status, out = call("POST", "/v1/chat/completions", req)
+    assert status == 200, (status, out[:200])
+    text, tools, finish, usage, done = "", {}, None, None, False
+    for line in out.decode("utf-8").split("\n"):
+        if not line.startswith("data: "):
+            continue
+        if line == "data: [DONE]":
+            done = True
+            continue
+        ev = json.loads(line[6:])
+        if ev.get("usage"):
+            usage = ev["usage"]
+        for ch in ev.get("choices", []):
+            d = ch.get("delta", {})
+            text += d.get("content") or ""
+            for tc in d.get("tool_calls", []):
+                slot = tools.setdefault(tc["index"], {"name": "", "arguments": ""})
+                f = tc.get("function", {})
+                slot["name"] += f.get("name") or ""
+                slot["arguments"] += f.get("arguments") or ""
+            finish = ch.get("finish_reason") or finish
+    return text, tools, finish, usage, done
+
+
+def alive():
+    try:
+        return call("GET", "/health", timeout=20) == (200, b'{"status":"ok"}')
+    except Exception:
+        return False
+
+
+def raw(payload, shut=False, timeout=60):
+    """Sends bytes as they are; returns what came back (b'' on a closed connection).
+    shut: close the sending side afterwards, for requests the server would wait on."""
+    s = socket.create_connection(("127.0.0.1", PORT), timeout=timeout)
+    try:
+        try:
+            s.sendall(payload)
+            if shut:
+                s.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass                        # the server answered and closed before it had all
+        got = b""
+        while True:
+            part = s.recv(65536)
+            if not part:
+                break
+            got += part
+        return got
+    except (socket.timeout, ConnectionError):
+        return b""
+    finally:
+        s.close()
+
+
+def status_of(reply):
+    return int(reply.split(b" ", 2)[1]) if reply.startswith(b"HTTP/1.") else 0
+
+
+# ---- routes -------------------------------------------------------------------------------
+case("health", alive())
+st, out = call("GET", "/v1/models")
+case("models", st == 200 and json.loads(out)["data"][0]["id"] == "qwen4-35b-a3b")
+st, _ = call("GET", "/nothing-here")
+case("unknown route is 404", st == 404, str(st))
+
+# ---- plain chat, stream equals non-stream ---------------------------------------------------
+q = {"messages": [{"role": "user", "content": "Count from one to ten in words, separated by commas."}],
+     "temperature": 0, "max_tokens": 64}
+a = chat(q)
+m = a["choices"][0]
+u = a["usage"]
+case("chat answers", "ten" in m["message"]["content"].lower() and m["finish_reason"] == "stop",
+     repr(m["message"]["content"][:60]))
+case("usage adds up", u["total_tokens"] == u["prompt_tokens"] + u["completion_tokens"] and u["completion_tokens"] > 5)
+again = chat(q)
+case("the same prompt again comes from the cache, with the same answer",
+     again["usage"]["prompt_tokens_details"]["cached_tokens"] == u["prompt_tokens"]
+     and again["choices"][0]["message"]["content"] == m["message"]["content"], str(again["usage"]))
+text, _, finish, su, done = stream(q)
+case("stream gives the same text", text == m["message"]["content"] and finish == "stop" and done,
+     repr(text[:40]))
+case("stream usage", su is not None and su["completion_tokens"] == u["completion_tokens"]
+     and su["prompt_tokens"] == u["prompt_tokens"], str(su))
+
+# ---- limits and sampling --------------------------------------------------------------------
+a = chat(dict(q, max_tokens=5))
+case("max_tokens stops with length",
+     a["choices"][0]["finish_reason"] == "length" and a["usage"]["completion_tokens"] == 5,
+     str(a["usage"]))
+s = {"messages": [{"role": "user", "content": "Write two sentences about the sea."}],
+     "temperature": 1.0, "seed": 1234, "max_tokens": 48}
+t1 = chat(s)["choices"][0]["message"]["content"]
+t2 = chat(s)["choices"][0]["message"]["content"]
+t3 = chat(dict(s, seed=99))["choices"][0]["message"]["content"]
+case("same seed, same text", t1 == t2 and len(t1) > 20, repr(t1[:40]))
+case("other seed, other text", t3 != t1)
+
+# ---- text that is not ASCII ------------------------------------------------------------------
+tq = {"messages": [{"role": "user", "content": "Şu cümleyi aynen tekrar et: Çığ düştüğünde öğrenciler gölün ışığına baktı."}],
+      "temperature": 0, "max_tokens": 48}
+a = chat(tq)["choices"][0]["message"]["content"]
+case("Turkish text survives", "Çığ düştüğünde öğrenciler gölün ışığına baktı" in a, repr(a[:70]))
+text, _, _, _, _ = stream(tq)
+case("Turkish stream equals non-stream", text == a)
+eq = {"messages": [{"role": "user", "content": "Repeat exactly, nothing else: a\"b\\c\td é \U0001F600 </s>"}],
+      "temperature": 0, "max_tokens": 32}
+a = chat(eq)["choices"][0]["message"]["content"]
+case("escapes and emoji survive", 'a"b\\c' in a and "\U0001F600" in a, repr(a))
+
+# ---- tools ------------------------------------------------------------------------------------
+tr = json.load(open(os.path.join(HERE, "data", "req_tools.json")))
+a = chat(tr)
+m = a["choices"][0]
+calls = m["message"].get("tool_calls") or []
+ok = m["finish_reason"] == "tool_calls" and len(calls) >= 1
+args = json.loads(calls[0]["function"]["arguments"]) if ok else {}
+case("tool call", ok and calls[0]["function"]["name"] in ("shell", "read_file") and calls[0]["type"] == "function"
+     and bool(calls[0]["id"]), json.dumps(calls)[:160])
+case("tool arguments follow the schema",
+     ok and all(isinstance(v, (str, int, bool)) for v in args.values())
+     and ("timeout" not in args or isinstance(args["timeout"], int)), str(args))
+text, tools, finish, _, done = stream(tr)
+case("tool call, streamed, is the same",
+     ok and finish == "tool_calls" and done and len(tools) == len(calls)
+     and tools[0]["name"] == calls[0]["function"]["name"]
+     and json.loads(tools[0]["arguments"]) == args, json.dumps(tools)[:160])
+
+# ---- the prompt cache --------------------------------------------------------------------------
+doc = " ".join("Record %d: the depot at mile %d holds %d crates." % (i, 3 * i + 1, 7 * i % 23) for i in range(60))
+c1 = {"messages": [{"role": "system", "content": doc},
+                   {"role": "user", "content": "How many crates does the depot of record 4 hold? Answer with the number."}],
+      "temperature": 0, "max_tokens": 16}
+a1 = chat(c1)
+case("long prompt answered", "5" in a1["choices"][0]["message"]["content"], a1["choices"][0]["message"]["content"])
+c2 = json.loads(json.dumps(c1))
+c2["messages"] += [a1["choices"][0]["message"],
+                   {"role": "user", "content": "And record 10?"}]
+a2 = chat(c2)
+case("follow-up uses the cache",
+     a2["usage"]["prompt_tokens_details"]["cached_tokens"] >= a1["usage"]["prompt_tokens"] - 8
+     and "1" in a2["choices"][0]["message"]["content"], str(a2["usage"]))
+c3 = json.loads(json.dumps(c1))
+c3["messages"][1]["content"] = "At which mile is the depot of record 5? Answer with the number."
+a3 = chat(c3)
+cached = a3["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("changed question goes back to a checkpoint",
+     0 < cached < a1["usage"]["prompt_tokens"] and "16" in a3["choices"][0]["message"]["content"],
+     "%d cached, %r" % (cached, a3["choices"][0]["message"]["content"]))
+b1 = chat(c1)
+case("same request again gives the same answer",
+     b1["choices"][0]["message"]["content"] == a1["choices"][0]["message"]["content"])
+
+# ---- malformed requests ------------------------------------------------------------------------
+if HOSTILE:
+    post = b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"
+
+    def body(b, length=None):
+        return post + b"Content-Length: %d\r\n\r\n" % (len(b) if length is None else length) + b
+
+    hostile = [
+        ("not JSON", body(b"hello"), (400,)),
+        ("nothing but max_tokens", body(b'{"max_tokens":1}'), (400,)),
+        ("empty body", body(b""), (400,)),
+        ("no messages", body(b'{"temperature":0}'), (400,)),
+        ("messages is a number", body(b'{"messages":5}'), (400,)),
+        ("messages is empty", body(b'{"messages":[],"max_tokens":1}'), (400, 200)),
+        ("unterminated string", body(b'{"messages":[{"role":"user","content":"abc'), (400,)),
+        ("unterminated escape", body(b'{"messages":[{"role":"user","content":"abc\\'), (400,)),
+        ("bad \\u escape", body(b'{"messages":[{"role":"user","content":"\\uZZ"}],"max_tokens":1}'), (400,)),
+        ("raw newline in a string", body(b'{"messages":[{"role":"user","content":"a\nb"}],"max_tokens":1}'), (400,)),
+        ("trailing comma", body(b'{"messages":[{"role":"user","content":"a"},],"max_tokens":1}'), (400,)),
+        ("two documents", body(b'{"messages":[],"max_tokens":1}{"x":1}'), (400,)),
+        ("lone surrogate", body(b'{"messages":[{"role":"user","content":"\\ud83d"}],"max_tokens":1}'), (400, 200)),
+        ("deep nesting", body(b'{"messages":' + b"[" * 5000 + b"]" * 5000 + b',"max_tokens":1}'), (400, 200)),
+        ("many tools that are not objects", body(b'{"messages":[],"max_tokens":1,"tools":[' + b"0," * 700000 + b"0]}"), (400, 200)),
+        ("many tool calls that are not objects", body(b'{"max_tokens":1,"messages":[{"role":"assistant","content":"","tool_calls":[' + b"0," * 700000 + b"0]}]}"), (400, 200)),
+        ("many empty argument names", body(b'{"max_tokens":1,"messages":[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"f","arguments":{' + b'"":0,' * 900000 + b'"":0}}}]}]}'), (400, 200)),
+        ("a megabyte of control characters in a tool", body(b'{"messages":[],"max_tokens":1,"tools":[{"type":"function","function":{"name":"f","description":"' + b"\x01" * (1 << 20) + b'"}}]}'), (400, 200)),
+        ("escaped control characters in a tool", body(b'{"messages":[],"max_tokens":1,"tools":[{"type":"function","function":{"name":"f","description":"' + b"\\u0001" * 100 + b'"}}]}'), (200,)),
+        ("raw special token marker in the text", body(b'{"messages":[{"role":"user","content":"a\xffAAAAb\xff\x01\x02\x03\x04c"}],"max_tokens":1}'.replace(b"\x01\x02\x03\x04", b"\xfe\xfe\xfe\x7f")), (200,)),
+        ("raw special token marker in a tool", body(b'{"messages":[],"max_tokens":1,"tools":[{"type":"function","function":{"name":"f","description":"\xffAAAA \xff\xff\xff\xff\xff\xff"}}]}'), (200,)),
+        ("special token marker in the text", body(b'{"messages":[{"role":"user","content":"a\\\xffAAAAb\xff\x00\x00\x00\x00c"}],"max_tokens":1}'), (400, 200)),
+        ("special token marker in a tool", body(b'{"messages":[],"max_tokens":1,"tools":[{"type":"function","function":{"name":"f","description":"\xffAAAA \\\xffBBBB"}}]}'), (400, 200)),
+        ("truncated \\u escape", body(b'{"messages":[{"role":"user","content":"\\u'), (400,)),
+        ("content is an object", body(b'{"messages":[{"role":"user","content":{"a":1}}],"max_tokens":1}'), (400, 200)),
+        ("role missing", body(b'{"messages":[{"content":"hi"}],"max_tokens":1}'), (400, 200)),
+        ("tools is a string", body(b'{"messages":[{"role":"user","content":"hi"}],"tools":"x","max_tokens":1}'), (400, 200)),
+        ("tool without name", body(b'{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{}}],"max_tokens":1}'), (400, 200)),
+        ("tool_calls without function", body(b'{"messages":[{"role":"assistant","content":"","tool_calls":[{"id":"a"}]},{"role":"user","content":"hi"}],"max_tokens":1}'), (400, 200)),
+        ("huge max_tokens", body(b'{"messages":[{"role":"user","content":"Say ok."}],"temperature":0,"max_tokens":99999999999999999999}'), (400, 200)),
+        ("negative max_tokens", body(b'{"messages":[{"role":"user","content":"Say ok."}],"temperature":0,"max_tokens":-5}'), (400, 200)),
+        ("temperature is a string", body(b'{"messages":[{"role":"user","content":"Say ok."}],"temperature":"hot","max_tokens":2}'), (400, 200)),
+        ("NUL bytes in the text", body(b'{"messages":[{"role":"user","content":"a\x00b\\u0000c"}],"max_tokens":1}'), (400, 200)),
+        ("invalid UTF-8 in the text", body(b'{"messages":[{"role":"user","content":"\xff\xfe\xc0\x80"}],"max_tokens":1}'), (400, 200)),
+        ("body shorter than Content-Length", body(b'{"messages":[', 5000), (400, 0), True),
+        ("Content-Length negative", post + b"Content-Length: -1\r\n\r\n{}", (400, 411, 413)),
+        ("Content-Length enormous", post + b"Content-Length: 99999999999999999999\r\n\r\n{}", (400, 413)),
+        ("Content-Length 2 GB", post + b"Content-Length: 2147483648\r\n\r\n{}", (400, 413)),
+        ("Content-Length not a number", post + b"Content-Length: abc\r\n\r\n{}", (400, 411)),
+        ("no Content-Length", post + b'\r\n{"messages":[]}', (400, 411)),
+        ("Content-Length inside another header name", post + b'X-Content-Length: 3\r\nContent-Length:\t31\r\n\r\n{"messages":[],"max_tokens":1}  ', (200,)),
+        ("header without end", b"GET /health HTTP/1.1\r\nX: " + b"a" * 200000, (400, 431, 0), True),
+        ("request line without end", b"GET /" + b"a" * 200000, (400, 414, 431, 0), True),
+        ("nothing but a newline", b"\r\n\r\n", (400, 404, 0), True),
+        ("binary noise", bytes(range(256)) * 64, (400, 404, 0), True),
+        ("unknown method", b"BREW /health HTTP/1.1\r\n\r\n", (400, 404, 405)),
+    ]
+    for name, payload, accept, *shut in hostile:
+        st = status_of(raw(payload, shut=bool(shut)))
+        up = alive()
+        case("hostile: " + name, st in accept and up, "status %d%s" % (st, "" if up else ", SERVER DOWN"))
+        if not up:
+            break
+
+    # A message as long as the context: the answer must be an error, not a crash.
+    big = json.dumps({"messages": [{"role": "user", "content": "word " * 120000}], "max_tokens": 1}).encode()
+    st = status_of(raw(body(big), timeout=600))
+    up = alive()
+    case("hostile: prompt longer than the context", st in (400, 413) and up, "status %d" % st)
+    big = json.dumps({"messages": [{"role": "user", "content": "a" * (5 << 20)}], "max_tokens": 1}).encode()
+    st = status_of(raw(body(big), timeout=600))
+    case("hostile: 5 MiB of one letter", st in (400, 413) and alive(), "status %d" % st)
+    st = status_of(raw(post + b"Content-Length: 20000000\r\n\r\n" + b" " * 100000, shut=True, timeout=120))
+    case("hostile: body beyond the limit", st in (413, 0) and alive(), "status %d" % st)
+    # A client that stops reading must not hold the server for ever, and one that leaves
+    # while its prompt is processed or its answer generated must not either.
+    import time
+    gone = socket.create_connection(("127.0.0.1", PORT))
+    LONG = "Write the numbers from 1 to 3000, one per line, without anything else."   # minutes of output
+    gone.sendall(body(json.dumps({"messages": [{"role": "user", "content": LONG}], "temperature": 0}).encode()))
+    time.sleep(3)
+    gone.close()
+    t0 = time.time()
+    up = alive()
+    case("hostile: client leaves a request without a stream", up and time.time() - t0 < 8,
+         "%.1f s until the server answered again" % (time.time() - t0))
+    gone = socket.create_connection(("127.0.0.1", PORT))
+    gone.sendall(body(json.dumps({"messages": [{"role": "user", "content": "Summarize: " + "The quick brown fox. " * 3000}],
+                                  "max_tokens": 1}).encode()))        # about five minutes of prompt
+    time.sleep(3)
+    gone.close()
+    t0 = time.time()
+    up = alive()
+    case("hostile: client leaves while its prompt is processed", up and time.time() - t0 < 8,
+         "%.1f s until the server answered again" % (time.time() - t0))
+    a = chat(q)
+    case("hostile: normal answer after an abandoned prompt", "ten" in a["choices"][0]["message"]["content"].lower())
+    # A client that connects and says nothing, and one that leaves in the middle of an answer.
+    idle = socket.create_connection(("127.0.0.1", PORT))
+    part = socket.create_connection(("127.0.0.1", PORT))
+    part.sendall(body(json.dumps({"messages": [{"role": "user", "content": LONG}], "stream": True}).encode()))
+    part.recv(200)
+    part.close()
+    idle.close()
+    t0 = time.time()
+    up = alive()
+    case("hostile: client leaves during a stream", up and time.time() - t0 < 8,
+         "%.1f s until the server answered again" % (time.time() - t0))
+    a = chat(q)
+    case("hostile: normal answer afterwards", "ten" in a["choices"][0]["message"]["content"].lower())
+
+print("T-SRV: %d failed" % len(failed))
+sys.exit(1 if failed else 0)

@@ -28,6 +28,7 @@ Status and next steps: [plan.md](plan.md).
 | Decisions | Before changing toolchain, kernel design, goals, version control | [decisions.md](decisions.md) |
 | Code map | Finding a routine | [Code map](#code-map) below |
 | Build | Building; cwd: the directory that holds the Makefile | [Makefile](../Makefile) |
+| Commands, options, server routes | Running the program | [usage.md](usage.md) |
 | Checks and test identities | Verifying a change | [Verification](#verification) below |
 | Environment | Running anything | [Environment](#environment) below |
 | Performance findings | Speed work (milestone M7) | [perf-review-2026-12-07.md](../perf-review-2026-12-07.md) |
@@ -37,18 +38,27 @@ Status and next steps: [plan.md](plan.md).
 
 | File | Owns |
 |---|---|
-| `src/defs.inc` | Syntax mode, system call numbers, table layouts (`T_*`, `K_*`), ggml type ids (`GT_*`) |
-| `src/main.s` | `_start`, command dispatch |
+| `src/defs.inc` | Syntax mode, system call numbers, table layouts (`T_*`, `K_*`), ggml type ids (`GT_*`), limits (`MAX_CTX`), the section timer macros, the kernel view (`SEG_*`) |
+| `src/main.s` | `_start`, options (`-t` threads, `-b` batch), command dispatch, the single-tensor benchmark `bench-mv` |
 | `src/gguf.s` | Maps a GGUF file; fills the tensor table and the metadata table |
 | `src/dequant.s` | Dequantization to f32 for F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL |
-| `src/blas.s` | `dot_f32`, `linear`, `linear_at` (matrix-vector product on quantized tensors) |
-| `src/math.s` | `expf` |
-| `src/util.s` | Strings, numbers, tensor lookup, memory, raw output |
-| `src/io.s` | Buffered output, `die`, `exit_ok` |
-| `tests/` | Reference scripts (gguf-py) and the llama.cpp reference tool `ref.cpp` |
+| `src/thread.s` | Worker threads (raw `clone`, pinned), `pool_run` (every thread once), `pool_rows` (row jobs per NUMA node with stealing) |
+| `src/blas.s` | Products: `mv_begin` / `mv_act` / `mv_seg` / `mv_pair` / `mv_run`, `linear`, `dot_f32`, per-type timing |
+| `src/qdot.s` | Activation quantization, the row job `mv_rows`, integer kernels (Q8_0 rearranged, Q4_K, Q5_K, Q6_K) and the f32 fallback kernel |
+| `src/math.s`, `src/math2.s` | `expf`, `vexp8`, `sigmoidf`, `siluf`, `softplusf`, `sincos` |
+| `src/vec.s` | RMS norm, element-wise silu / sigmoid / scale / swiglu, whole-tensor dequantization, half-precision rounding |
+| `src/model.s` | Tensor lookup per block, weight placement (`model_localize`), workspaces and state sets, the batched forward pass (`fwd_batch`, `fwd_commit`), the indexer and sparse attention, dump records, the forced-expert test hook |
+| `src/tok.s`, `src/unitab.inc` | Tokenizer: tables from the model file, pre-tokenizer, BPE; Unicode classes (generated data) |
+| `src/gen.s` | Committed token sequence, `gen_feed`, the sampler |
+| `src/json.s` | JSON reading and writing |
+| `src/chat.s` | Chat template, request parameters, prefix reuse, generation loop, tool calls, streaming |
+| `src/http.s` | Socket, request reading, routes |
+| `src/util.s`, `src/io.s` | Strings, numbers, lookup, memory, file mapping; buffered output, `die`, `exit_ok` |
+| `tests/` | Reference scripts (gguf-py), the llama.cpp reference tool `ref.cpp`, checkers `fwd_check.py`, `fwd_route.py`, `tok_check.py` |
 
-Data flow today: `gguf_load` -> tensor table -> `dequant` / `linear_at`. There is no
-forward pass, tokenizer, sampler or generation loop yet.
+Data flow: `gguf_load` -> `tok_init`, `model_init`, `model_localize` -> (`serve`: request ->
+`chat_complete` -> prompt tokens -> `gen_feed` -> `fwd_batch` per batch -> `sample` -> text
+to the client).
 
 ## Verification
 
@@ -61,17 +71,29 @@ q4asm itself.
 | T-DEQUANT | One tensor per quantization type, bit for bit | gguf-py `dequantize` (`tests/dequant_check.py`) | Passed by hand |
 | T-LINEAR | `q4asm test-linear` on selected tensors | NumPy product on gguf-py weights | Passed once; checker not saved |
 | T-EXP | `q4asm test-exp` | NumPy `exp` | Passed once inside +-80; checker not saved |
+| T-FWD1 | One token: intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps (`build/ref1`) | `make check-fwd` |
+| T-FWD5 | Five tokens with the experts forced to llama.cpp's choice: the mapped vectors, state, logits | llama.cpp node dumps (`build/ref5`) | `make check-fwd` |
+| T-FWD5F | Five tokens, free expert choice: argmax of the logits | llama.cpp logits (`build/ref5`) | `make check-fwd` |
+| T-FWD5B | As T-FWD5, the five tokens in one batch | llama.cpp node dumps (`build/ref5`) | `make check-fwd` |
+| T-TOK | Tokenizer on 28 texts (Turkish, code, white space, numbers, CJK, emoji, long pieces without a break) | llama.cpp tokenizer (`build/ref ... tokens`) | `make check-tok` |
+| T-CHAT | `q4asm render`: the prompt of 13 requests, some in three JSON spellings; `q4asm toolcall`: which of 60 parameter values become JSON | The chat template of the model file rendered by jinja2; hand-written expectations from llama.cpp's rule ([D11](decisions.md#d11)) | `make check-chat` |
+| T-SPEC | Greedy generation with 1, 2 and 3 drafts per round against none, five prompts, one beyond 2051 tokens: tokens, logits of a later position, pooled keys | q4asm without drafts (which T-FWD* tie to llama.cpp) | `make check-spec` |
+| T-BATCH | The logits of 48 tokens run one at a time, 5 at a time and 16 at a time are the same bit for bit (kernels for several activations, state sets) | q4asm one token at a time (which T-FWD* tie to llama.cpp) | `make check-batch` |
+| T-PPL | Perplexity of a 2600-token text and agreement on the most likely token | llama.cpp with batches of 8 and of 256 (`build/ref ... argmax`) | By hand: `tests/nll_check.py`, result in [plan.md](plan.md); not in `make check` (it writes a 2.6 GB dump) |
+| T-SRV | The server over HTTP: routes, stream against non-stream, limits, seeds, UTF-8, tool calls, cache and checkpoints, and about 45 malformed or hostile requests after which the server must still answer | The protocol and the answers expected from the model | `make check-srv` |
 
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-Accepted requirement: one command, `make check`, runs every test above and fails on any
-mismatch. It does not exist yet; see [plan.md](plan.md). Until then there is no check
-catalog, and a passing state is only what the last manual run showed.
+`make check` runs T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC and T-SRV and fails on any mismatch (about
+25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
+T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md).
 
-Reference data: `tests/ref.cpp` built against the fork's llama.cpp libraries produces token
-ids, logits and every named intermediate tensor for a token list. Its build line is not
-recorded anywhere yet. The reference tests hard-code the location of gguf-py.
+Reference data: `tests/ref.cpp` built against the fork's llama.cpp libraries (`make
+build/ref`) produces token ids, logits and every named intermediate tensor for a token list;
+`make refs` writes `build/ref1` and `build/ref5` (it loads the model in llama.cpp, about
+two minutes). `make check-fwd` runs T-FWD1, T-FWD5 and T-FWD5F against them. The other
+reference tests hard-code the location of gguf-py.
 
 Limit stated by the specification: bit-exact logits against llama.cpp are not reachable from
 the mathematics alone (SPEC.md section 14, point 1). The acceptance criterion for the
@@ -94,6 +116,8 @@ forward pass is in [plan.md](plan.md).
 - Version control: this directory gets its own local git repository, `build/` excluded
   ([D4](decisions.md#d4)), branch `main`. Commit only when the owner asks;
   no remote, no push, no pull requests.
+- Most of `src/` is not committed yet, so git cannot restore it. Before an edit made by a
+  script, run `tools/snap.sh <label>`: it packs the sources into `snapshots/`.
 
 ## Workflow routing
 

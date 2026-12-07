@@ -23,3 +23,246 @@ speed is reachable.
 <a id="d4"></a>**D4 - Own local git repository (2026-12-07).** Chosen by the owner over
 moving the code into the fork repository and over leaving it untracked. `build/` is
 excluded. No remote. Created on 2026-12-07, branch `main`.
+
+<a id="d5"></a>**D5 - Forward pass follows llama.cpp where the mathematics leaves a choice
+(2026-12-07, M4).** K, V and the query of the full-attention blocks are rounded to half
+precision, because llama.cpp keeps its caches in F16 (SPEC.md section 11). The top-8 router
+choice takes the lowest index on equal probabilities. Contexts are limited to 2048 tokens:
+below 2051 tokens the block-sparse selection equals dense causal attention (SPEC.md 9.3), so
+the indexer is not computed and its keys are not stored. Longer contexts stop with an error
+until the indexer is implemented. Tokens are processed one at a time; a batch is a loop.
+
+<a id="d6"></a>**D6 - What "matches llama.cpp" can mean with float matrix products
+(2026-12-07, M4, measured).** llama.cpp quantizes activations before integer dot products;
+q4asm's reference path multiplies in f32. Measured on token 760: llama.cpp differs from
+itself by 4.3% in the logits (relative L2) and picks different experts in 2 of 40 blocks
+between its one-token and its five-token run at the same position; q4asm differs from
+llama.cpp by 2.6%. The router's 8th and 9th probabilities are often within 1-2%, so this
+noise changes the expert choice in about one block in ten, and later blocks then diverge.
+Consequence for M6: the same tokens as llama.cpp on every prompt need llama.cpp's own
+arithmetic (activation quantization to Q8_K / Q8_0 and integer dot products), which is also
+the fast kernel of M7. Until then, equality is tested with the experts forced to llama.cpp's
+choice (`q4asm fwd-route`, a test hook).
+
+<a id="d7"></a>**D7 - Goal widened by the owner (2026-12-07).** Entirely in assembly, written
+for this model and this server, fast above all, with an endpoint OpenClaw can connect to,
+ideally without loss of quality. The owner's reference points: production llama.cpp gives
+more than 20 tokens per second here; the wish is to approach or pass 40. This replaces the
+"standalone tool, correctness first" scope of [D2](#d2) and [D3](#d3); the production
+server itself still stays untouched until the owner switches.
+
+<a id="d8"></a>**D8 - Arithmetic of the products (2026-12-07).** Activations are quantized
+to int8 per product (one scale per 32 values for Q8_0 weights, per 256 for the K-quants)
+and multiplied in integers, as llama.cpp does; this is the quality of production, and it is
+what makes the kernels fast. The f32 path (dequantize, then dot) remains for tensor types
+without an integer kernel. Weights are copied at start into private memory: each matrix
+half on the NUMA node whose threads read it, Q8_0 rows rearranged (scales first, then
+values; type id `GT_Q8R`). The copy is lossless.
+
+<a id="d9"></a>**D9 - Threads and jobs (2026-12-07).** Raw `clone` threads pinned to the
+cores of this server (topology fixed in `thread.s`). A product is one "row job": rows are
+split per NUMA node, threads take chunks of their own node first and then help the other
+node, and the job is complete when all rows are done, not when all threads have reported;
+a core that the system gives to another process does not stall the job. Element-wise work
+that follows a product (sigmoid, the causal conv) runs inside the job as a post-op.
+
+<a id="d10"></a>**D10 - Batches and versioned state (2026-12-07).** The forward pass takes a
+batch of up to 8 consecutive tokens; every product reads its weights once for the batch.
+Token t reads state set t and writes set t + 1 (conv windows, delta-net state, PLE
+history), and K/V and indexer keys are written by absolute position, so accepting only the
+first n tokens of a batch is a pointer swap. This is the base for prompt processing and
+for speculative decoding.
+
+<a id="d11"></a>**D11 - What the engine implements of the chat protocol (2026-12-07,
+revised the same day after the second review).** The chat template of the model is
+written out in `chat.s` with thinking off ("Reasoning effort is set to off."), as
+production runs it; T-CHAT compares it with the template in the model file. Like the
+template it writes tool definitions and non-text values as JSON in the spelling of
+llama.cpp's `tojson` (strings decoded and written again, one blank after `,` and `:`),
+takes `reasoning_content` or `reasoning`, and puts a run of tool results into the order of
+the calls they answer, because a result carries no label. Special tokens are recognized
+only where the template puts them, never inside message text (llama.cpp's server does
+recognize them there; the template's own note says the model's encoder does not). Image,
+audio and video parts are left out. Known differences from the template: numbers are
+copied as the client wrote them (`1e3` stays `1e3`); roles, part types and tool-call ids
+are compared as written, without decoding escapes; more than 64 tool results in a row
+are ordered in groups of 64, and with more than 256 calls in one message the results stay
+as sent.
+
+Tool calls of the model (`<tool_call><function=..><parameter=..>`) become OpenAI
+`tool_calls`. A parameter value is sent as JSON when it is one valid JSON value of a type
+the tool's schema allows for that parameter (`type` as a name or a list of names, else
+the types of the `enum` values or of `const`; a parameter with none of these, with
+`anyOf`, or not in the schema allows every type), and as a string otherwise; when the
+schema allows no string, any valid JSON value is sent as JSON. This follows the parser
+llama.cpp uses for this template (`common/parsers/qwen3-coder.cpp`: JSON alternatives of
+the declared types first, then the text). The difference that remains: llama.cpp also
+constrains the sampler with a grammar built from the tool list, so its tool calls cannot
+name an unknown tool or parameter; q4asm samples freely and reads what the model wrote.
+
+One request at a time; the token sequence of the last request is kept and a new prompt
+that starts with it only processes the rest.
+
+<a id="d12"></a>**D12 - Measured limit of lossless speed (2026-12-07).** One token reads
+about 3.0 GB of weights (Q8_0 tensors 1.8 GB, experts 0.6 GB, output layer 0.4 GB). The
+kernels read 55-75 GB/s on 24 cores; 12 cores give nearly the same, and all eight memory
+channels are populated, so the memory bus is the limit: about 25 tokens per second if the
+arithmetic were free. Beyond that the weights read per token must shrink (several tokens
+per pass through speculative decoding, a cheaper output layer) or the Q8_0 tensors must be
+stored with fewer bits, which is lossy and is the owner's decision.
+Measured again 2026-12-07 with a program that only reads memory (24 threads pinned as the
+engine pins them, each over its own 768 MB): 59-84 GB/s in four runs, so at most 20-28
+passes of 3 GB a second if the arithmetic cost nothing; the engine makes 20. New text
+therefore stays near 22-26 tokens/s with speculative decoding, and about 40 is reached
+only where several tokens are verified in one pass ([D17](#d17)).
+Measured a third time 2026-12-08 with no other q4asm process running (the runs above
+shared the machine with the q4asm service): the reading program gets 91.5 GB/s, three
+runs within 1%, so 31 passes a second is the bound; the kernels reach 75-81 GB/s on one
+large tensor out of the caches (`q4asm bench-mv`), and a pass of the model runs at
+about 70 GB/s because its 570 products are small: the times fit 5.3 microseconds per
+product plus 1 MB per 80 GB/s. See [D20](#d20) for what was tried against that.
+
+<a id="d13"></a>**D13 - Speculative decoding with the MTP block (2026-12-07).** After each
+pass the MTP block (block 40) drafts the next token; the following pass verifies it
+together with the real token, and a correct draft is a token that cost no pass of its own.
+The output is exactly that of plain decoding (checked: greedy ids identical, and sampled
+text with a fixed seed identical), because a batch computes each position with the same
+arithmetic as a single pass. Choices: the draft head computes only the first 65536 rows
+of the output layer (low ids are the frequent tokens; a miss costs speed only); with a
+positive temperature the draft is drawn with the random number the target will use at that
+position; a second draft is chained only on a run of accepted drafts and when the first
+is at least 0.99 probable; a first draft below 0.55 is dropped; when the running
+acceptance falls below 0.40 drafting pauses for 24 tokens. Measured: 67-87% of drafts
+accepted; generation 21-26 tokens/s against 20 plain. Deeper chains were slower on prose.
+The MTP cache holds, at every position, the pair (hidden state of the position before,
+token), as llama.cpp's driver builds it.
+
+<a id="d14"></a>**D14 - Fewer bits for the Q8_0 tensors: measured, not adopted
+(2026-12-07).** Option `-q 6|5|4` stores them with 6, 5 or 4 bits in memory. Time per
+token fell by only 4%, 9% and 16%: the other weights and the arithmetic take over. Its
+effect on quality was not measured, the gain does not justify a loss, and the option is
+off by default. Together with [D12](#d12): on this server the engine reaches about 20
+tokens/s plain and 21-26 with speculative decoding without changing the output; the
+owner's wish of 40 is out of reach for this model here without giving up quality.
+Measured 2026-12-08 on the build of [D20](#d20), quality on the 2600-token text of T-PPL
+(perplexity of positions 0-1000, 1000-2051, 2051-2599; share of positions with the same
+most likely token as llama.cpp with batches of 8), speed as the time inside jobs of 300
+greedy tokens of new text, plain and with drafts, against the lossless engine:
+
+| Stored bits | Perplexity | Same top token | Time, plain | Time, with drafts |
+|---|---|---|---|---|
+| 8 (lossless) | 4.468, 2.823, 1.560 | 95.1% | 100% | 100% |
+| 6 | 4.477, 2.902, 1.582 | 92.9% | 96% | 109% |
+| 5 | 4.453, 3.004, 1.616 | 89.6% | 90% | 105% |
+| 4 | 4.865, 3.191, 1.620 | 86.8% | 82% | 89% |
+
+(llama.cpp's own two runs agree with each other at 95.8%.) So the option buys at most
+11% with drafts, at 4 bits, for a perplexity 4 to 13% higher and a different most likely
+token at one position in eight; with 6 or 5 bits generation with drafts is slower than
+lossless. It stays off, and it is no way to the owner's 40 tokens/s. A defect seen in
+these runs: with `-q` the section timers of the timer line are wrong (the totals of some
+sections are far too large); the per-type lines and `in-jobs` are consistent.
+
+<a id="d15"></a>**D15 - Limits of a request and what a bad one gets (2026-12-07).** A
+request is at most 16 MiB and its rendered prompt at most 4 MiB of text and 98302 tokens;
+beyond that the answer is 413 or 400, before the model runs. The buffers are sized so
+that no request inside these limits can write past them (sizes and the reasoning: head of
+`chat.s`). A body that is not one valid JSON object (checked by `js_valid` before anything
+reads it) or has no `messages` array gets 400, a POST without `Content-Length` 411. The byte 0xff, which marks special tokens inside the
+rendered prompt, is dropped from all request text, so text cannot forge a token. A client
+that closes its connection ends its request at the next batch of the prompt or the next
+token; a send that makes no progress for 30 s does the same. The server listens on
+127.0.0.1 only and is not hardened beyond this: one slow client still occupies it
+(30 s per read).
+
+<a id="d16"></a>**D16 - Raw indexer keys in a ring of 32 (2026-12-07).** The raw keys of
+the pool that is still open were kept in 4 slots by position. A draft that is verified
+and then rejected writes the slot of its position, which was the slot of a committed key
+of the open pool, so the pooled key came out wrong beyond 2051 tokens (second review,
+M1). With 32 slots a draft can only overwrite a key at least 17 positions behind the last
+committed one (a batch is the token and at most 15 drafts), whose pool is complete.
+T-SPEC compares the pooled keys of runs with and without drafts.
+
+<a id="d17"></a>**D17 - Copy drafts (2026-12-07).** Much of what an agent writes is text
+that is already in its context: the old lines of an edit, a file written again with one
+change, a quoted tool result. When the last four tokens occurred before in the sequence
+and the MTP block's draft agrees with the token that followed them there, the next 4
+tokens from there are verified in one batch; while every draft of a round is accepted the
+copy goes on with 9 and then 15 drafts a round. As with the MTP drafts the target's own
+sample decides, so the output does not change (T-SPEC). State sets for 16 versions make a
+batch of that size acceptable in part. Measured on a request to write a 430-token file
+again with one name changed: 44.7 tokens/s (with [D18](#d18) and [D19](#d19)) against
+about 26 on new code; text that is new is not affected. The limit is the arithmetic of the
+further tokens of a batch, about 20 ms each.
+
+<a id="d18"></a>**D18 - K-quant kernels for several activations (2026-12-07).** In a batch
+the output layer and the experts shared by several tokens are multiplied with several
+activations. The kernels `kern_q4k_m`, `kern_q5k_m`, `kern_q6k_m` unpack each block of 256
+weights once and run the integer dot product per activation, in the order of the single
+kernels, so the logits are the same bit for bit (compared on batches of 5 and 32, and
+T-BATCH). A batch of 32 with the output layer takes 11% less time; prompts are processed
+at 54 tokens/s instead of 49. Segments with more than 32 activations (they occur in the
+MTP block) keep the single kernels.
+
+<a id="d19"></a>**D19 - Per-token work of a batch on the worker threads (2026-12-08).** Between
+the products every token needs work of its own: norms, the router's softmax and choice,
+SiLU of the expert outputs, quantizing activations, the hyper-connection mix and combine.
+It ran on the main thread, token after token, and took 27% of the time of a batch of 32
+(per-section timers, `in jobs` line of the timer output). A body written between
+`TPAR_BEGIN` and `TPAR_END` (`model.s`) now runs once per token on the worker threads
+when the batch has at least 4 tokens (with 3 the hand-out costs more than it saves). The
+bodies of the hyper-connection and feed-forward halves are converted; those of the two
+attention halves are not. Same logits bit for bit (T-BATCH, and compared with the build
+before). A batch of 32 takes 18% less time, one of 16 8%; prompts 65 tokens/s instead of
+54, a file written again 44.7 tokens/s instead of 39.6. Batches of the token and one or two
+MTP drafts are below the threshold, so new text gains nothing from this.
+
+<a id="d20"></a>**D20 - Attention over a long context, and what did not help (2026-12-08).**
+Profiles (`perf`, all threads) of generation after a 3900-token prompt showed 28% of the
+time in the attention half of the ten attention blocks, most of it outside the products.
+Changed, every result bit for bit as before (the state checksum of `gen` after 1 and
+after 301 tokens of that prompt is unchanged):
+- `softmax` computes its exponentials eight at a time with `vexp8`, which does for each
+  value what `expf` does; the sum stays in index order.
+- The attention of a token ran as 16 jobs, one per head, each reading the K and V of
+  every cell it attends to. The heads are two groups of 8 that share K and V, so 8
+  threads fetched the same megabyte. Now three row jobs (`attn_score_job`,
+  `attn_soft_job`, `attn_v_job` in `model.s`): the scores by chunks of 128 cells, the K
+  of a cell converted to f32 once for its 8 heads; the softmax per head; the weighted sum
+  of V by slices of 32 dimensions, each thread first gathering its slice of every cell
+  into one block. The gathering matters: in the cache the slices lie 1024 bytes apart,
+  which maps them to 32 of the 512 sets of the second-level cache, and 8 passes in place
+  fetched every cell 8 times.
+- The indexer's choice of the 512 best pools counted in two tables of 65536 entries per
+  token and block; it now takes one byte of the score per pass (four tables of 256).
+- The Q8_0 kernel asks for the weights 1536 bytes ahead (`PF_D`): the hardware stream
+  stops at every 4 KiB page. Worth 2-3% on a tensor out of the caches.
+
+Measured on the 3874-token prompt and 300 greedy tokens after it (cycles of the forward
+passes): the prompt 14% faster (58 to 66 tokens/s), generation 14% faster (19.8 to 22.6
+tokens/s). After a short prompt generation gained 7% (24.8 to 26.5 tokens/s on the essay
+prompt of the timer runs).
+
+Tried and not adopted, each measured on the same runs:
+- 2 MiB pages for the weights (`MADV_HUGEPAGE`): the reading program is not faster with
+  them, and the kernel takes them from whichever node has free 2 MiB blocks, so all
+  weights landed on one node and a pass took 70% longer. Binding each copying thread to
+  its node did not help: the expert matrices are smaller than 2 MiB and their two halves
+  belong to different nodes.
+- Finer chunks for large products, a count of finished rows per node instead of one
+  shared count, no stealing between the nodes: within 0.5% of the build without them. The
+  main thread waits about 10% of the time for the last thread of a product; the threads
+  start within 2 microseconds of each other and end, on average, together, so this is the
+  spread of the last chunk, not a late start.
+- Asking for the K and V cells ahead of time (prefetch): no change; the cost was the
+  cache conflict described above, not the latency of memory.
+
+What this leaves for new text: a plain pass costs about 47 ms after a short prompt; the
+bound of the memory bus for its 2.9 GB is 31 ms. A round of speculative decoding is one
+pass, on average one draft position (0.6 GB of experts) and the MTP block, and yields
+about 1.7 tokens; at the bound of the bus, with the arithmetic costing nothing, that is
+about 41 ms, 41 tokens/s. The engine runs at about two thirds of that bound (26.5
+tokens/s), the kernels alone on one large tensor at 82-88% of it. So the owner's 40
+tokens/s on new text is the theoretical ceiling of this server for these weights, not a
+reachable speed; beyond the few percent listed under Next in [plan.md](plan.md), more
+needs fewer bytes per token, that is, other weights.

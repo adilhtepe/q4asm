@@ -1,0 +1,693 @@
+# Sequence state, prompt feeding and the sampler.
+.include "defs.inc"
+
+.equ TOPK_MAX, 256
+.equ N_CK, 16                       # state checkpoints kept
+.equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
+
+.data
+.balign 8
+.globl smp_temp, smp_top_p, smp_min_p, smp_top_k, rng
+smp_temp:   .float 1.0              # <= 0: greedy
+smp_top_p:  .float 0.95
+smp_min_p:  .float 0.0
+smp_top_k:  .long 20                # 1 .. 256; other values mean 256
+rng:        .quad 0x9e3779b97f4a7c15
+spec_on:    .quad 1                 # speculative decoding with the MTP block
+.globl sp_depth, sp_chain
+sp_depth:   .quad 2                 # most drafts per round (1 .. 3)
+sp_chain:   .float 0.99             # a further draft only after one at least this probable
+sp_min:     .float 0.55             # a first draft below this probability is dropped
+sp_low:     .float 0.40             # running acceptance below this pauses drafting
+sp_ema:     .float 0.8              # running share of rounds whose first draft was right
+
+.section .rodata
+.balign 4
+g_one:      .float 1.0
+g_09:       .float 0.9
+g_01:       .float 0.1
+g_06:       .float 0.6
+g_2m24:     .float 5.9604644775390625e-8
+
+.bss
+.balign 64
+.globl seq, seq_n, cur_logits, spec_on, sp_drafts, sp_accepts
+.lcomm sp_drafts, 8                 # drafts made, drafts accepted (since the program started)
+.lcomm sp_accepts, 8
+.lcomm pend_x, 8                    # a sampled token that is not processed yet, or -1
+.lcomm oq, 16*4                     # accepted, processed tokens to hand out
+.lcomm oq_n, 8
+.lcomm sp_rng, 8                    # copy of the random state for drawing drafts
+.lcomm sp_p, 8
+.lcomm sp_cool, 8                   # tokens left of a pause without drafts
+.lcomm sp_ok, 8                     # the last round accepted all its drafts
+.lcomm oq_i, 8
+.lcomm seq, (MAX_CTX+16)*4          # ids of the committed tokens
+.lcomm seq_n, 8
+.lcomm cur_logits, 8                # logits after the last committed token, or 0
+.lcomm ck_pos, N_CK*8               # position of every checkpoint, -1 = unused
+.lcomm ck_age, N_CK*8               # counter value when it was taken
+.lcomm ck_mem, 8                    # N_CK saved states
+.lcomm ck_clock, 8
+.equ NG_BITS, 17
+.lcomm ng_tab, (1 << NG_BITS)*4     # copy drafts: hash of 4 tokens -> index after their last occurrence
+.lcomm ng_done, 8                   # the sequence is in ng_tab up to here
+.lcomm cp_src, 8                    # a copy is running: index of the token the next one must equal; -1 = none
+.lcomm cp_len, 8                    # drafts of its last round
+.lcomm cp_base, 8                   # index the drafts of this round were copied from
+.lcomm cp_round, 8                  # the drafts of this round are copies
+.globl feed_hook
+.lcomm feed_hook, 8                 # called before every batch of gen_feed, see there
+.lcomm cand_l, TOPK_MAX*4
+.lcomm cand_i, TOPK_MAX*4
+.lcomm cand_p, TOPK_MAX*4
+
+.text
+.globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next
+
+# Allocate the checkpoint memory.  Call once, after model_init.
+gen_init:
+    mov rdi, [rip+state_size]
+    imul rdi, rdi, N_CK
+    call alloc
+    mov [rip+ck_mem], rax
+    # fall through
+# Forget the sequence and its checkpoints.  Clobbers rax, rcx, rdi.
+gen_reset:
+    call model_reset
+    mov qword ptr [rip+ng_done], 0
+    mov qword ptr [rip+seq_n], 0
+    mov qword ptr [rip+cur_logits], 0
+    lea rdi, [rip+ck_pos]
+    mov rax, -1
+    mov ecx, N_CK
+    rep stosq
+    ret
+
+# Save the committed state as a checkpoint at the current position; the oldest one is
+# replaced.  Clobbers rax, rcx, rdx, rsi, rdi, r8.
+ck_take:
+    lea rsi, [rip+ck_pos]
+    lea rdi, [rip+ck_age]
+    mov rax, [rip+seq_n]
+    xor edx, edx                    # slot to use: this position again, a free one, the oldest
+    mov r8, -1
+    xor ecx, ecx
+1:  cmp [rsi+rcx*8], rax
+    je 3f
+    cmp qword ptr [rsi+rcx*8], -1
+    jne 2f
+    mov edx, ecx
+    xor r8d, r8d
+2:  cmp [rdi+rcx*8], r8
+    jae 4f
+    mov r8, [rdi+rcx*8]
+    mov edx, ecx
+4:  inc ecx
+    cmp ecx, N_CK
+    jb 1b
+    mov ecx, edx
+3:  mov [rsi+rcx*8], rax
+    mov rax, [rip+ck_clock]
+    inc rax
+    mov [rip+ck_clock], rax
+    mov [rdi+rcx*8], rax
+    mov rdi, [rip+state_size]
+    imul rdi, rcx
+    add rdi, [rip+ck_mem]
+    jmp state_save
+
+# Go back to the latest checkpoint at or before position rdi; later checkpoints are
+# dropped.  Without one the sequence is reset.  Returns rax = the new length of the
+# sequence.  Clobbers all caller-saved registers.
+gen_rewind:
+    lea rsi, [rip+ck_pos]
+    mov rax, -1                     # best position
+    xor edx, edx
+    xor ecx, ecx
+1:  mov r8, [rsi+rcx*8]
+    cmp r8, -1
+    je 3f
+    cmp r8, rdi
+    jbe 2f
+    mov qword ptr [rsi+rcx*8], -1   # beyond the point where the sequences part
+    jmp 3f
+2:  cmp rax, -1
+    je 21f
+    cmp r8, rax
+    jbe 3f
+21: mov rax, r8
+    mov edx, ecx
+3:  inc ecx
+    cmp ecx, N_CK
+    jb 1b
+    cmp rax, -1
+    jne 4f
+    call gen_reset
+    xor eax, eax
+    ret
+4:  push rax
+    mov rsi, [rip+state_size]
+    imul rsi, rdx
+    add rsi, [rip+ck_mem]
+    call state_restore
+    pop rax
+    mov [rip+seq_n], rax
+    mov [rip+n_past], rax
+    mov qword ptr [rip+cur_logits], 0
+    mov qword ptr [rip+ng_done], 0  # see ng_sync
+    ret
+
+# Append tokens to the sequence and run them through the model.
+# rsi = ids (u32), rdx = count -> rax = 0, or -1 when the context cannot hold them (then
+# nothing is done), or 1 when feed_hook stopped it: that routine, when set, is called
+# before every batch and a result other than 0 ends the feeding there; the sequence then
+# holds the batches done so far.  Clobbers all caller-saved registers.
+gen_feed:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    mov rax, [rip+seq_n]
+    add rax, rdx
+    cmp rax, MAX_CTX
+    ja 9f
+1:  test r13, r13
+    jz 8f
+    mov rax, [rip+feed_hook]
+    test rax, rax
+    jz 11f
+    call rax
+    test rax, rax
+    jnz 7f
+11: mov rbx, r13
+    cmp rbx, 32
+    jbe 2f
+    mov ebx, 32
+2:  mov rax, [rip+seq_n]            # do not run past the next checkpoint position
+    and eax, CK_STEP-1
+    neg rax
+    add rax, CK_STEP
+    cmp rbx, rax
+    cmova rbx, rax
+    mov rax, [rip+seq_n]
+    lea rdi, [rip+seq]
+    lea rdi, [rdi+rax*4]
+    push rdi
+    mov rsi, r12
+    mov rcx, rbx
+    rep movsd
+    pop rdi
+    mov rsi, rbx
+    mov qword ptr [rip+head_last], 1
+    call fwd_batch
+    mov qword ptr [rip+head_last], 0
+    call mtp_fill
+    mov rdi, rbx
+    call fwd_commit
+    mov rdi, rbx
+    call mtp_commit
+    add [rip+seq_n], rbx
+    test qword ptr [rip+seq_n], CK_STEP-1
+    jnz 3f
+    cmp r13, rbx                    # only while more of the prompt follows
+    je 3f
+    call ck_take
+3:  lea rax, [rbx-1]
+    imul rax, [rip+ws_size]
+    add rax, [rip+ws_base]
+    add rax, [rip+o_logits]
+    mov [rip+cur_logits], rax
+    lea r12, [r12+rbx*4]
+    sub r13, rbx
+    jmp 1b
+8:  xor eax, eax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+7:  mov eax, 1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+9:  mov rax, -1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# Slot of ng_tab for the four tokens that end at index rcx of the sequence -> rax.
+# rsi = seq.  Clobbers nothing else.
+ng_slot:
+    mov eax, [rsi+rcx*4-12]
+    imul eax, eax, 0x9e3779b1
+    xor eax, [rsi+rcx*4-8]
+    imul eax, eax, 0x85ebca6b
+    xor eax, [rsi+rcx*4-4]
+    imul eax, eax, 0xc2b2ae35
+    xor eax, [rsi+rcx*4]
+    imul eax, eax, 0x27d4eb2f
+    shr eax, 32-NG_BITS
+    ret
+
+# Enter the committed tokens that are not in ng_tab yet.  After the sequence was cut back
+# (gen_rewind, gen_reset set ng_done to 0) all of it is entered again: entries of the part
+# that is gone stay (ng_find checks what it reads) and would hide earlier places of the
+# same tokens.  Clobbers rax, rcx, rdx, rsi, rdi, r8.
+ng_sync:
+    mov rcx, [rip+ng_done]
+    mov rdx, [rip+seq_n]
+    cmp rcx, rdx
+    jbe 0f
+    xor ecx, ecx
+0:  cmp rcx, 3
+    jae 1f
+    mov ecx, 3
+1:  lea rsi, [rip+seq]
+    lea rdi, [rip+ng_tab]
+2:  cmp rcx, rdx
+    jae 3f
+    call ng_slot
+    lea r8d, [rcx+1]
+    mov [rdi+rax*4], r8d
+    inc rcx
+    jmp 2b
+3:  mov [rip+ng_done], rdx
+    ret
+
+# Where did the last three committed tokens and the token at seq[seq_n] occur before?
+# -> rax = index of the token that followed them, or 0.  Clobbers rcx, rdx, rsi, rdi.
+ng_find:
+    mov rcx, [rip+seq_n]
+    xor eax, eax
+    cmp rcx, 3
+    jb 9f
+    lea rsi, [rip+seq]
+    call ng_slot
+    lea rdi, [rip+ng_tab]
+    mov eax, [rdi+rax*4]
+    cmp rax, 4
+    jb 8f
+    cmp rax, rcx
+    jae 8f
+    mov edx, [rsi+rax*4-16]         # the entry may be of another text: compare
+    cmp edx, [rsi+rcx*4-12]
+    jne 8f
+    mov edx, [rsi+rax*4-12]
+    cmp edx, [rsi+rcx*4-8]
+    jne 8f
+    mov edx, [rsi+rax*4-8]
+    cmp edx, [rsi+rcx*4-4]
+    jne 8f
+    mov edx, [rsi+rax*4-4]
+    cmp edx, [rsi+rcx*4]
+    je 9f
+8:  xor eax, eax
+9:  ret
+
+# Copy up to rcx tokens of the sequence from index rdi on as drafts behind the token at
+# rbp; stops at the end of the sequence and in front of an end token (r14, r15).
+# -> rax = drafts written.  Clobbers rdx, rsi, r8.
+cp_fill:
+    lea rsi, [rip+seq]
+    mov rdx, [rip+seq_n]
+    xor eax, eax
+1:  cmp rax, rcx
+    jae 2f
+    lea r8, [rdi+rax]
+    cmp r8, rdx
+    jae 2f
+    mov r8d, [rsi+r8*4]
+    cmp r8, r14
+    je 2f
+    cmp r8, r15
+    je 2f
+    mov [rbp+rax*4+4], r8d
+    inc rax
+    jmp 1b
+2:  ret
+
+# Start of a generation: nothing sampled ahead.
+gen_begin:
+    mov qword ptr [rip+cp_src], -1
+    mov qword ptr [rip+pend_x], -1
+    mov qword ptr [rip+oq_n], 0
+    mov qword ptr [rip+oq_i], 0
+    ret
+
+# The next token of the sequence -> rax; -1 when the context is full.  rdi = first end
+# token id, rsi = second end token id: an end token is returned without being processed.
+# With spec_on, drafts are verified together with the token.  Drafts of the MTP block: up
+# to sp_depth of them, a further one only when the last round accepted all its drafts and
+# the draft before it is at least sp_chain probable.  Copy drafts: when the last four
+# tokens occurred before in the sequence and the MTP block's draft is the token that
+# followed them there, the 4 tokens that followed are the drafts; while every draft of a
+# round is accepted the copy goes on with 9 and then 15 a round.
+# Each draft the target's own sample agrees with is a token that cost no pass of its own;
+# the tokens are those of plain sampling, because a batch computes each position exactly
+# as a single pass does.  Clobbers all caller-saved registers.
+gen_next:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14, rdi
+    mov r15, rsi
+    mov rax, [rip+oq_i]
+    cmp rax, [rip+oq_n]
+    jae 1f
+    lea rcx, [rip+oq]
+    mov eax, [rcx+rax*4]
+    inc qword ptr [rip+oq_i]
+    jmp 9f
+1:  mov rbx, [rip+pend_x]
+    mov qword ptr [rip+pend_x], -1
+    cmp rbx, -1
+    jne 2f
+    call sample
+    mov ebx, eax
+2:  mov rax, rbx
+    cmp rbx, r14
+    je 9f
+    cmp rbx, r15
+    je 9f
+    mov rax, [rip+seq_n]
+    add rax, 17
+    cmp rax, MAX_CTX
+    ja 3f
+    cmp qword ptr [rip+spec_on], 0
+    je 3f
+    mov qword ptr [rip+cp_round], 0
+    call ng_sync
+    mov rax, [rip+cp_src]           # a copy is running and the token continues it?
+    cmp rax, -1
+    je 21f
+    mov qword ptr [rip+cp_src], -1
+    lea rcx, [rip+seq]
+    cmp [rcx+rax*4], ebx
+    jne 21f
+    mov rcx, [rip+seq_n]            # the batch is built in place
+    lea rbp, [rip+seq]
+    lea rbp, [rbp+rcx*4]
+    mov [rbp], ebx
+    lea rdi, [rax+1]
+    mov [rip+cp_base], rdi
+    mov rcx, [rip+cp_len]
+    lea rcx, [rcx*2+1]
+    cmp rcx, 15
+    jbe 20f
+    mov ecx, 15
+20: call cp_fill
+    test rax, rax
+    jz 21f
+    mov r12, rax
+    add [rip+sp_drafts], rax
+    mov qword ptr [rip+cp_round], 1
+    jmp 60f
+21: cmp qword ptr [rip+sp_cool], 0  # drafts kept failing: a pause without them
+    je 4f
+    dec qword ptr [rip+sp_cool]
+3:  sub rsp, 16                     # plain: process the token.  Not through feed_hook:
+    mov [rsp], ebx                  # a token that is handed out must be in the sequence,
+    mov rax, [rip+feed_hook]        # and the draft above may have used the workspace the
+    mov [rsp+8], rax                # logits of the last position were in.
+    mov qword ptr [rip+feed_hook], 0
+    mov rsi, rsp
+    mov edx, 1
+    call gen_feed
+    mov rcx, [rsp+8]
+    mov [rip+feed_hook], rcx
+    add rsp, 16
+    cmp rax, -1
+    je 9f
+    mov rax, rbx
+    jmp 9f
+4:  mov rax, [rip+seq_n]            # the batch is built in place: token, then drafts
+    lea rbp, [rip+seq]
+    lea rbp, [rbp+rax*4]
+    mov [rbp], ebx
+    xor r12d, r12d                  # drafts made
+    mov edi, ebx
+    mov rax, [rip+rng]              # the drafts are drawn with the random numbers the
+    mov [rip+sp_rng], rax           # target will use at their positions: close
+5:  mov rsi, r12                    # distributions then give the same token
+    call mtp_draft
+    vmovss [rip+sp_p], xmm0
+    vxorps xmm1, xmm1, xmm1
+    vucomiss xmm1, [rip+smp_temp]
+    jae 50f                         # greedy: the most likely token
+    mov rsi, [rip+ws_base]
+    add rsi, [rip+o_logits]
+    mov rcx, [rip+mtp_rows]
+    lea rdx, [rip+sp_rng]
+    call sample_from
+50: test r12, r12
+    jnz 501f
+    mov r13d, eax                   # the first draft: does a copy start with it?
+    call ng_find
+    test rax, rax
+    jz 500f
+    lea rcx, [rip+seq]
+    cmp [rcx+rax*4], r13d
+    jne 500f
+    mov [rip+cp_base], rax
+    mov rdi, rax
+    mov ecx, 4
+    call cp_fill
+    test rax, rax
+    jz 500f
+    mov r12, rax
+    add [rip+sp_drafts], rax
+    mov qword ptr [rip+cp_round], 1
+    jmp 60f
+500:mov eax, r13d
+501:vmovss xmm0, [rip+sp_p]
+    test r12, r12
+    jnz 51f
+    vucomiss xmm0, [rip+sp_min]     # a flat first draft is not worth a wider pass
+    jb 3b
+51: mov [rbp+r12*4+4], eax
+    inc r12
+    inc qword ptr [rip+sp_drafts]
+    cmp r12, [rip+sp_depth]
+    jae 6f
+    cmp qword ptr [rip+sp_ok], 0    # only on a run of accepted drafts
+    je 6f
+    vucomiss xmm0, [rip+sp_chain]
+    jb 6f
+    mov edi, eax
+    jmp 5b
+6:  mov rdi, r12
+    call mtp_draft_end
+60: mov rdi, rbp
+    lea rsi, [r12+1]
+    call fwd_batch
+    call mtp_fill
+    mov qword ptr [rip+oq_n], 0
+    mov qword ptr [rip+oq_i], 0
+    xor r13d, r13d                  # drafts accepted
+7:  mov rax, r13
+    imul rax, [rip+ws_size]
+    add rax, [rip+ws_base]
+    add rax, [rip+o_logits]
+    mov [rip+cur_logits], rax       # logits after token r13 of the batch
+    cmp r13, r12
+    jae 8f                          # every draft was right: these logits are the next ones
+    call sample
+    cmp eax, [rbp+r13*4+4]
+    jne 71f
+    cmp rax, r14
+    je 71f
+    cmp rax, r15
+    je 71f
+    lea rcx, [rip+oq]
+    mov [rcx+r13*4], eax
+    inc r13
+    mov [rip+oq_n], r13
+    inc qword ptr [rip+sp_accepts]
+    jmp 7b
+71: mov [rip+pend_x], rax           # sampled already: the token of the next round
+    mov qword ptr [rip+cur_logits], 0
+8:  cmp qword ptr [rip+cp_round], 0
+    je 80f
+    cmp r13, r12                    # a copy goes on while all of its drafts are accepted
+    jne 82f
+    mov rax, [rip+cp_base]
+    add rax, r12
+    mov [rip+cp_src], rax
+    mov [rip+cp_len], r12
+    jmp 82f
+80: xor eax, eax
+    cmp r13, r12
+    sete al
+    mov [rip+sp_ok], rax
+    vmovss xmm0, [rip+sp_ema]       # running share of rounds whose first draft was right
+    vmulss xmm0, xmm0, [rip+g_09]
+    test r13, r13
+    jz 81f
+    vaddss xmm0, xmm0, [rip+g_01]
+81: vmovss [rip+sp_ema], xmm0
+    vucomiss xmm0, [rip+sp_low]
+    jae 82f
+    mov qword ptr [rip+sp_cool], 24
+    vmovss xmm0, [rip+g_06]
+    vmovss [rip+sp_ema], xmm0
+82:
+    lea rdi, [r13+1]
+    call fwd_commit
+    lea rdi, [r13+1]
+    call mtp_commit
+    lea rax, [r13+1]
+    add [rip+seq_n], rax
+    mov rax, rbx
+9:  pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+# Next token from cur_logits: top-k, top-p, min-p, temperature, then a random draw (the
+# order of llama.cpp); the largest logit when the temperature is not positive.
+# Returns eax.  Clobbers all caller-saved registers.
+sample:
+    mov rsi, [rip+cur_logits]
+    mov rcx, [rip+n_vocab]
+    lea rdx, [rip+rng]
+    # fall through
+# The same choice from any logits: rsi = logits, rcx = their number, rdx = address of the
+# random state to use and advance (one step per call; untouched when greedy).
+sample_from:
+    push rbx
+    push r12
+    push r13
+    mov r13, rdx
+    vxorps xmm0, xmm0, xmm0
+    vucomiss xmm0, [rip+smp_temp]
+    jb 3f
+    vmovss xmm0, [rsi]              # greedy
+    xor edx, edx
+    mov eax, 1
+1:  vmovss xmm1, [rsi+rax*4]
+    vucomiss xmm1, xmm0
+    jbe 2f
+    vmovaps xmm0, xmm1
+    mov edx, eax
+2:  inc rax
+    cmp rax, rcx
+    jb 1b
+    mov eax, edx
+    jmp 19f
+3:  mov r8d, [rip+smp_top_k]        # the k largest logits, sorted downwards
+    lea eax, [r8-1]
+    cmp eax, TOPK_MAX
+    jb 4f
+    mov r8d, TOPK_MAX
+4:  lea r9, [rip+cand_l]
+    lea r10, [rip+cand_i]
+    xor r11d, r11d                  # candidates so far
+    xor eax, eax
+5:  vmovss xmm0, [rsi+rax*4]
+    cmp r11d, r8d
+    jb 6f
+    vucomiss xmm0, [r9+r8*4-4]
+    jbe 9f
+    lea edx, [r8-1]
+    jmp 7f
+6:  mov edx, r11d
+    inc r11d
+7:  test edx, edx                   # insertion from the end
+    jz 8f
+    vmovss xmm1, [r9+rdx*4-4]
+    vucomiss xmm1, xmm0
+    jae 8f
+    vmovss [r9+rdx*4], xmm1
+    mov ebx, [r10+rdx*4-4]
+    mov [r10+rdx*4], ebx
+    dec edx
+    jmp 7b
+8:  vmovss [r9+rdx*4], xmm0
+    mov [r10+rdx*4], eax
+9:  inc rax
+    cmp rax, rcx
+    jb 5b
+    mov r12d, r11d                  # r12 = candidates kept
+    lea rbx, [rip+cand_p]           # probabilities at temperature 1
+    vxorps xmm5, xmm5, xmm5
+    xor ecx, ecx
+10: vmovss xmm0, [r9+rcx*4]
+    vsubss xmm0, xmm0, [r9]
+    call expf
+    vmovss [rbx+rcx*4], xmm0
+    vaddss xmm5, xmm5, xmm0
+    inc ecx
+    cmp ecx, r12d
+    jb 10b
+    vxorps xmm4, xmm4, xmm4         # top-p: shortest prefix with enough mass
+    vmulss xmm6, xmm5, [rip+smp_top_p]
+    xor ecx, ecx
+11: vaddss xmm4, xmm4, [rbx+rcx*4]
+    inc ecx
+    vucomiss xmm4, xmm6
+    jae 12f
+    cmp ecx, r12d
+    jb 11b
+12: mov r12d, ecx
+    vmovss xmm6, [rbx]              # min-p: relative to the most likely token
+    vmulss xmm6, xmm6, [rip+smp_min_p]
+    mov ecx, 1
+13: cmp ecx, r12d
+    jae 14f
+    vmovss xmm0, [rbx+rcx*4]
+    vucomiss xmm0, xmm6
+    jb 14f
+    inc ecx
+    jmp 13b
+14: mov r12d, ecx
+    vxorps xmm5, xmm5, xmm5         # weights at the temperature
+    xor ecx, ecx
+15: vmovss xmm0, [r9+rcx*4]
+    vsubss xmm0, xmm0, [r9]
+    vdivss xmm0, xmm0, [rip+smp_temp]
+    call expf
+    vmovss [rbx+rcx*4], xmm0
+    vaddss xmm5, xmm5, xmm0
+    inc ecx
+    cmp ecx, r12d
+    jb 15b
+    mov rax, [r13]                  # xorshift64*
+    mov rdx, rax
+    shr rdx, 12
+    xor rax, rdx
+    mov rdx, rax
+    shl rdx, 25
+    xor rax, rdx
+    mov rdx, rax
+    shr rdx, 27
+    xor rax, rdx
+    mov [r13], rax
+    mov rdx, 0x2545f4914f6cdd1d
+    imul rax, rdx
+    shr rax, 40
+    vcvtsi2ss xmm0, xmm0, rax
+    vmulss xmm0, xmm0, [rip+g_2m24] # uniform in [0, 1)
+    vmulss xmm0, xmm0, xmm5
+    xor ecx, ecx
+16: vsubss xmm0, xmm0, [rbx+rcx*4]
+    vxorps xmm1, xmm1, xmm1
+    vucomiss xmm0, xmm1
+    jb 17f
+    inc ecx
+    cmp ecx, r12d
+    jb 16b
+    dec ecx
+17: mov eax, [r10+rcx*4]
+19: pop r13
+    pop r12
+    pop rbx
+    ret

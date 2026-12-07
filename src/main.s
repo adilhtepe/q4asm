@@ -2,21 +2,64 @@
 #   q4asm list <files...>                     print the tensor table
 #   q4asm dequant <tensor> <max> <files...>   write the first <max> elements as raw f32
 #   q4asm test-linear <tensor> <files...>     write W x as raw f32, x[i] = ((37 i) mod 101 - 50) / 50
+#   q4asm fwd <dump|-> <ids> <files...>     run the tokens (comma-separated ids) through the
+#                                             model, print the argmax of the logits per position;
+#                                             with a dump file, write the intermediate vectors
+#   q4asm fwd-route <dump|-> <ids> <experts> <files...>
+#                                             test hook: as fwd, with the experts of every block
+#                                             taken from a file (tests/fwd_route.py)
 #   q4asm test-exp                            write exp(x) as raw f32 for x = -90, -89.99, .. 90
 .include "defs.inc"
 
 .section .rodata
-s_usage:    .ascii "usage: q4asm list <model.gguf> [<second split file>]\n"
-            .asciz "       q4asm dequant <tensor> <max elements> <model.gguf> [<second split file>]\n"
+s_usage:    .ascii "usage: q4asm [-t <threads>] <command>; commands:\n       q4asm list <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm dequant <tensor> <max elements> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm fwd <dump file or -> <id,id,...> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
+            .asciz "       q4asm test-exp\n"
 s_list:     .asciz "list"
 s_dequant:  .asciz "dequant"
 s_tlinear:  .asciz "test-linear"
 s_texp:     .asciz "test-exp"
+s_benchmv:  .asciz "bench-mv"
+pn0: .asciz "Mcycles: hc "
+pn1: .asciz " lin "
+pn2: .asciz " att "
+pn3: .asciz " ffn "
+pn4: .asciz " head "
+pn5: .asciz " ple "
+pn6: .asciz " (matvec "
+pn7: .asciz ") total "
+.balign 8
+pn8: .asciz " in-jobs "
+pn9: .asciz " waiting-for-others "
+prof_names: .quad pn0, pn1, pn2, pn3, pn4, pn5, pn6, pn7, pn8, pn9
+s_type:     .asciz "type "
+s_mcyc:     .asciz ": Mcycles "
+s_mb:       .asciz " MB "
+s_calls:    .asciz " calls "
+s_tokenize: .asciz "tokenize"
+s_serve:    .asciz "serve"
+s_gen:      .asciz "gen"
+s_render:   .asciz "render"
+s_toolcall: .asciz "toolcall"
+s_state:    .asciz "state "
+s_secjobs:  .asciz "in jobs (hc lin att ffn head ple rest): "
+s_drafts:   .asciz "drafts "
+s_accepted: .asciz " accepted "
+s_fwd:      .asciz "fwd"
+s_fwdr:     .asciz "fwd-route"
+s_pos:      .asciz "pos "
+s_argmax:   .asciz ": argmax "
 .balign 4
 f_50:       .float 50.0
 f_step:     .float 0.01
 f_m90:      .float -90.0
 e_notensor: .asciz "q4asm: no tensor of that name\n"
+
+.bss
+.lcomm batch_ids, 64*4
+.lcomm batch_n, 8
 
 .text
 .globl _start
@@ -25,6 +68,75 @@ _start:
     lea rbp, [rsp+8]                # argv
     cmp rbx, 2
     jb .Lusage
+    mov qword ptr [rip+batch_n], 1
+    mov r14d, 24                    # threads: one per core of this server
+    mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x742d      # "-t"
+    jne 1f
+    cmp byte ptr [rsi+2], 0
+    jne 1f
+    cmp rbx, 4
+    jb .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov r14, rax
+    add rbp, 16                     # drop the option from the argument list
+    sub rbx, 2
+1:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x622d      # "-b": tokens per batch
+    jne 2f
+    cmp byte ptr [rsi+2], 0
+    jne 2f
+    cmp rbx, 4
+    jb .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov [rip+batch_n], rax
+    add rbp, 16
+    sub rbx, 2
+2:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x732d      # "-s 0": no speculative decoding
+    jne 3f
+    cmp byte ptr [rsi+2], 0
+    jne 3f
+    cmp rbx, 4
+    jb .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov [rip+spec_on], rax
+    test rax, rax
+    jz 31f
+    cmp rax, 3                      # a batch of the token and its drafts holds at most 4
+    jbe 30f
+    mov eax, 3
+30: mov [rip+sp_depth], rax         # -s N: at most N drafts per round
+31: add rbp, 16
+    sub rbx, 2
+3:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x712d      # "-q 6|5|4": lossy, fewer bits for the Q8_0 tensors
+    jne 4f
+    cmp byte ptr [rsi+2], 0
+    jne 4f
+    cmp rbx, 4
+    jb .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    lea rcx, [rax-4]
+    cmp rcx, 2
+    ja .Lusage
+    mov [rip+lossy_bits], rax
+    add rbp, 16
+    sub rbx, 2
+4:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x6c2d      # "-l": dump files hold the logits only
+    jne 5f
+    cmp byte ptr [rsi+2], 0
+    jne 5f
+    mov qword ptr [rip+dump_logits_only], 1
+    add rbp, 8
+    dec rbx
+5:  mov rdi, r14
+    call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
     call str_eq
@@ -43,9 +155,403 @@ _start:
     lea rdi, [rip+s_tlinear]
     call str_eq
     je .Lcmd_tlinear
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_benchmv]
+    call str_eq
+    je .Lcmd_benchmv
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_fwd]
+    call str_eq
+    je .Lcmd_fwd
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_fwdr]
+    call str_eq
+    je .Lcmd_fwdr
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_tokenize]
+    call str_eq
+    je .Lcmd_tokenize
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_serve]
+    call str_eq
+    je .Lcmd_serve
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_gen]
+    call str_eq
+    je .Lcmd_gen
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_render]
+    call str_eq
+    je .Lcmd_render
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_toolcall]
+    call str_eq
+    je .Lcmd_toolcall
 .Lusage:
     lea rsi, [rip+s_usage]
     jmp die
+
+.Lcmd_serve:                        # q4asm serve <port> <files...>
+    cmp rbx, 4
+    jb .Lusage
+    mov r12d, 3
+    call load_files
+    call tok_init
+    call model_init
+    call model_localize
+    call chat_init
+    call gen_init
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov rdi, rax
+    call serve
+
+# The file rdi as zero-terminated text -> rax = address, rdx = length.
+read_text:
+    push rbx
+    push r12
+    call map_file
+    mov rbx, rax
+    mov r12, rdx
+    lea rdi, [rdx+1]
+    call alloc
+    mov rdi, rax
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov rdx, r12
+    pop r12
+    pop rbx
+    ret
+
+.Lcmd_render:                       # q4asm render <request file> <files...>: the prompt of a
+    cmp rbx, 4                      # chat request as text, special tokens by their names
+    jb .Lusage
+    mov r12d, 3
+    call load_files
+    call tok_init
+    call model_init
+    call chat_init
+    mov rdi, [rbp+16]
+    call read_text
+    mov rdi, rax
+    call chat_render
+    mov r12, rax
+    mov r13, rdx
+1:  cmp r12, r13
+    jae 3f
+    movzx eax, byte ptr [r12]
+    cmp al, 0xff
+    je 2f
+    call out_char
+    inc r12
+    jmp 1b
+2:  mov edi, [r12+1]
+    call tok_piece
+    mov rsi, rax
+    call write_all
+    add r12, 5
+    jmp 1b
+3:  call out_flush
+    jmp exit_ok
+
+.Lcmd_toolcall:                     # q4asm toolcall <request file> <text file> <files...>:
+    cmp rbx, 5                      # the tool_calls element for a tool-call text of the model
+    jb .Lusage
+    mov r12d, 4
+    call load_files
+    call tok_init
+    call model_init
+    call chat_init
+    mov rdi, [rbp+24]
+    call read_text
+    push rax
+    push rdx
+    mov rdi, [rbp+16]
+    call read_text
+    mov rdi, rax
+    pop rdx
+    pop rsi
+    call chat_toolcall
+    mov rsi, rax
+    sub rdx, rax
+    call write_all
+    mov al, 10
+    call out_char
+    call out_flush
+    jmp exit_ok
+
+.Lcmd_gen:                          # q4asm gen <n> <text> <files...>: greedy ids after a raw prompt
+    cmp rbx, 5
+    jb .Lusage
+    mov r12d, 4
+    call load_files
+    call tok_init
+    call model_init
+    call model_localize
+    call gen_init
+    mov edi, 1 << 20
+    call alloc
+    mov r13, rax
+    mov rsi, [rbp+24]
+    xor edx, edx
+1:  cmp byte ptr [rsi+rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  mov rdi, r13
+    mov ecx, 1 << 18
+    call tok_encode
+    mov rsi, r13
+    mov rdx, rax
+    call gen_feed
+    cmp rax, -1
+    je .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov r14, rax
+    mov r15, [rip+seq_n]            # where the state checksum is taken
+    lea r15, [r15+r14+8]
+    vxorps xmm0, xmm0, xmm0
+    vmovss [rip+smp_temp], xmm0     # greedy
+    call gen_begin
+3:  test r14, r14
+    jz 4f
+    mov rdi, -2
+    mov rsi, -2
+    call gen_next
+    cmp rax, -1
+    je 4f
+    call out_u64
+    mov al, ' '
+    call out_char
+    call out_flush
+    dec r14
+    jmp 3b
+4:  mov al, 10
+    call out_char
+    lea rsi, [rip+s_drafts]
+    call out_cstr
+    mov rax, [rip+sp_drafts]
+    call out_u64
+    lea rsi, [rip+s_accepted]
+    call out_cstr
+    mov rax, [rip+sp_accepts]
+    call out_u64
+    mov al, 10
+    call out_char
+    # Plain steps up to a fixed length of the sequence, then a checksum of the logits
+    # there, which depend on the state the generation left, and of the pooled keys: two
+    # runs of the same text can be compared (T-SPEC).
+    mov qword ptr [rip+spec_on], 0
+6:  cmp [rip+seq_n], r15
+    jae 61f
+    mov rdi, -2
+    mov rsi, -2
+    call gen_next
+    cmp rax, -1
+    jne 6b
+61: mov rsi, [rip+cur_logits]
+    xor eax, eax
+    test rsi, rsi
+    jz 51f
+    mov rcx, [rip+n_vocab]
+5:  mov edx, [rsi]
+    rol rax, 5
+    xor rax, rdx
+    add rsi, 4
+    dec rcx
+    jnz 5b
+51: push rax                        # and of the pooled keys the sparse attention selects from
+    call state_hash
+    pop rdx
+    rol rdx, 7
+    xor rax, rdx
+    push rax
+    lea rsi, [rip+s_state]
+    call out_cstr
+    pop rax
+    call out_u64
+    mov al, 10
+    call out_char
+    jmp 7f
+
+.Lcmd_tokenize:                     # q4asm tokenize <text> <files...>: print the token ids
+    cmp rbx, 4
+    jb .Lusage
+    mov r12d, 3
+    call load_files
+    call tok_init
+    mov edi, 4 << 20
+    call alloc
+    mov r13, rax
+    mov rsi, [rbp+16]
+    xor edx, edx
+1:  cmp byte ptr [rsi+rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  mov rdi, r13
+    mov ecx, 1 << 20
+    call tok_encode
+    mov r14, rax
+    xor r12d, r12d
+3:  cmp r12, r14
+    jae 4f
+    mov eax, [r13+r12*4]
+    call out_u64
+    mov al, ' '
+    call out_char
+    inc r12
+    jmp 3b
+4:  mov al, 10
+    call out_char
+    jmp exit_ok
+
+.Lcmd_fwdr:
+    cmp rbx, 6
+    jb .Lusage
+    mov rdi, [rbp+32]
+    call route_load
+    mov r12d, 5
+    jmp 6f
+.Lcmd_fwd:
+    cmp rbx, 5
+    jb .Lusage
+    mov r12d, 4
+6:  call load_files
+    call model_init
+    call model_localize
+    mov rdi, [rbp+16]
+    cmp word ptr [rdi], '-'         # "-" and the terminator: no dump file
+    je 1f
+    call dump_open
+1:  mov r13, [rbp+24]               # cursor in the id list
+    xor r15d, r15d                  # position
+2:  xor r12d, r12d                  # collect a batch of ids
+3:  mov rsi, r13
+    call parse_u64
+    cmp rsi, r13
+    je .Lusage
+    mov r13, rsi
+    lea rcx, [rip+batch_ids]
+    mov [rcx+r12*4], eax
+    inc r12
+    cmp byte ptr [r13], 0
+    je 4f
+    cmp byte ptr [r13], ','
+    jne .Lusage                     # only digits and commas
+    inc r13
+    cmp r12, [rip+batch_n]
+    jb 3b
+4:  lea rdi, [rip+batch_ids]
+    mov rsi, r12
+    call fwd_batch
+    xor r14d, r14d                  # token of the batch
+5:  mov rsi, r14
+    imul rsi, [rip+ws_size]
+    add rsi, [rip+ws_base]
+    add rsi, [rip+o_logits]
+    mov rcx, [rip+n_vocab]
+    vmovss xmm0, [rsi]
+    xor edx, edx
+    mov eax, 1
+6:  cmp rax, rcx
+    jae 8f
+    vmovss xmm1, [rsi+rax*4]
+    vucomiss xmm1, xmm0
+    jbe 9f
+    vmovaps xmm0, xmm1
+    mov rdx, rax
+9:  inc rax
+    jmp 6b
+8:  push rdx
+    lea rsi, [rip+s_pos]
+    call out_cstr
+    mov rax, r15
+    call out_u64
+    lea rsi, [rip+s_argmax]
+    call out_cstr
+    pop rax
+    call out_u64
+    mov al, 10
+    call out_char
+    inc r15
+    inc r14
+    cmp r14, r12
+    jb 5b
+    call out_flush
+    mov rdi, r12
+    call fwd_commit
+    cmp byte ptr [r13-1], ','
+    jne 7f
+    cmp byte ptr [r13], 0
+    jne 2b
+7:
+.Ltimers:
+    xor r12d, r12d                  # section timer, millions of cycles
+8:  lea rax, [rip+prof_names]
+    mov rsi, [rax+r12*8]
+    call out_cstr
+    lea rax, [rip+prof]
+    mov rax, [rax+r12*8]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    call out_u64
+    inc r12
+    cmp r12, P_N+2
+    jb 8b
+    mov al, 10
+    call out_char
+    lea rsi, [rip+s_secjobs]        # of the sections, the part inside jobs
+    call out_cstr
+    xor r12d, r12d
+81: lea rax, [rip+prof_sj]
+    mov rax, [rax+r12*8]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    call out_u64
+    mov al, ' '
+    call out_char
+    inc r12
+    cmp r12, 7
+    jb 81b
+    mov al, 10
+    call out_char
+    xor r12d, r12d                  # per element type: Mcycles, MB, calls
+9:  imul rax, r12, 24
+    lea rcx, [rip+prof2]
+    lea r13, [rcx+rax]
+    cmp qword ptr [r13+16], 0
+    je 10f
+    lea rsi, [rip+s_type]
+    call out_cstr
+    mov rax, r12
+    call out_u64
+    lea rsi, [rip+s_mcyc]
+    call out_cstr
+    mov rax, [r13]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    call out_u64
+    lea rsi, [rip+s_mb]
+    call out_cstr
+    mov rax, [r13+8]
+    shr rax, 20
+    call out_u64
+    lea rsi, [rip+s_calls]
+    call out_cstr
+    mov rax, [r13+16]
+    call out_u64
+    mov al, 10
+    call out_char
+10: inc r12
+    cmp r12, 32
+    jb 9b
+    jmp exit_ok
 
 .Lcmd_tlinear:
     cmp rbx, 4
@@ -87,6 +593,72 @@ _start:
     shl rdx, 2
     call write_all
     jmp exit_ok
+
+# q4asm bench-mv <tensor> <n> <files...>: the product of one tensor n times, placed and
+# stored as the server has it, then the timers (bytes and cycles per element type).
+.Lcmd_benchmv:
+    cmp rbx, 5
+    jb .Lusage
+    mov r12d, 4
+    call load_files
+    call model_init
+    call model_localize
+    mov rsi, [rbp+16]
+    call find_tensor
+    test rax, rax
+    jz .Lnotensor
+    mov r13, rax
+    mov rdi, [r13+T_DIMS]
+    shl rdi, 2
+    call alloc
+    mov r14, rax                    # x
+    xor ecx, ecx
+1:  cmp rcx, [r13+T_DIMS]
+    jae 2f
+    imul rax, rcx, 37
+    xor edx, edx
+    mov esi, 101
+    div rsi
+    sub rdx, 50
+    vcvtsi2ss xmm0, xmm0, rdx
+    vdivss xmm0, xmm0, [rip+f_50]
+    vmovss [r14+rcx*4], xmm0
+    inc rcx
+    jmp 1b
+2:  mov rdi, [r13+T_DIMS+8]
+    shl rdi, 2
+    call alloc
+    mov r15, rax                    # y
+    mov rsi, [rbp+24]
+    call parse_u64
+    mov r12, rax
+3:  xor ebx, ebx                    # every tensor of the same shape and type, so that the
+4:  cmp rbx, [rip+n_tensors]        # weights of a round do not stay in the caches
+    jae 6f
+    mov rdi, rbx
+    shl rdi, T_SHIFT
+    lea rax, [rip+tensors]
+    add rdi, rax
+    mov rax, [r13+T_DIMS]
+    cmp rax, [rdi+T_DIMS]
+    jne 5f
+    mov rax, [r13+T_DIMS+8]
+    cmp rax, [rdi+T_DIMS+8]
+    jne 5f
+    mov rax, [r13+T_DIMS+16]
+    cmp rax, [rdi+T_DIMS+16]
+    jne 5f
+    mov eax, [r13+T_TYPE]
+    cmp eax, [rdi+T_TYPE]
+    jne 5f
+    mov rsi, r14
+    mov rdx, r15
+    call linear
+5:  inc rbx
+    jmp 4b
+6:  dec r12
+    jnz 3b
+    jmp .Ltimers
 
 .Lcmd_texp:
     mov edi, 18001*4

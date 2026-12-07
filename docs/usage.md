@@ -1,0 +1,91 @@
+# Using q4asm
+
+Build: `make` in the directory of the Makefile (needs GNU `as` and `ld` only).
+
+Model files: the two splits of Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL, given on every
+command line as `<split 1> <split 2>`.
+
+## Server
+
+    ./q4asm serve <port> <split 1> <split 2>
+
+Listens on 127.0.0.1 only. Start-up takes about 5 s (it copies 10.5 GB of weights into
+memory placed for the two processor sockets). One request is served at a time; others wait
+in the connection queue.
+
+| Route | Answer |
+|---|---|
+| `GET /health` | `{"status":"ok"}` |
+| `GET /v1/models` | the one model, id `qwen4-35b-a3b` |
+| `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage` are read; other fields are ignored |
+
+Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95 (the values
+in the model file), thinking off. The `model` field of a request is not checked.
+
+Each request prints one line on stderr: prompt tokens, how many came from the cache, the
+times, tokens per second, and the drafts accepted so far.
+
+Connecting OpenClaw (the owner decides; production is not changed by this project): add
+this provider under `models.providers` of `openclaw.json` and name
+`q4asm/qwen4-35b-a3b` where a model is chosen:
+
+    "q4asm": {
+      "baseUrl": "http://127.0.0.1:8189/v1", "api": "openai-completions", "apiKey": "none",
+      "timeoutSeconds": 1800,
+      "models": [{"id": "qwen4-35b-a3b", "name": "Qwen4 35B-A3B on q4asm", "reasoning": false,
+                  "input": ["text"], "contextWindow": 98304, "maxTokens": 8192,
+                  "compat": {"supportsTools": true, "toolSchemaProfile": "llamacpp"}}]
+    }
+
+Tried on 2026-12-07 with OpenClaw 2026.12.4 in a state directory of its own
+(`OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`; the production profile was not touched):
+`openclaw agent --local` read a file with its tool and answered from it, two requests, the
+second with 11585 of 11605 prompt tokens from the cache. The first request of a new
+server processes OpenClaw's system prompt of about 11600 tokens, which took four to
+five minutes in that trial; since [D20](decisions.md#d20) a prompt of 14477 tokens takes
+249 s (58 tokens/s), so about three and a half minutes are to be expected (OpenClaw itself
+was not run again after D20).
+
+As a service: `deploy/q4asm.service` is a systemd user unit for port 8189. It is installed
+and enabled for the account `claude` since 2026-12-07 (`systemctl --user status q4asm`,
+log: `journalctl --user -u q4asm`); `systemctl --user disable --now q4asm` removes it. It
+holds about 11 GB of memory while it runs and uses no processor time between requests.
+Two q4asm servers at once do not fit the memory of the first processor socket and both
+get slower.
+
+## Options (before the command, in this order)
+
+| Option | Meaning | Default |
+|---|---|---|
+| `-t <n>` | threads | 24 (one per core of this server) |
+| `-b <n>` | tokens per batch for `fwd` | 1 |
+| `-s <n>` | most MTP drafts per round (up to 3); 0 turns speculative decoding off | 2 |
+| `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
+| `-l` | dump files hold the logits only | off |
+
+## Other commands
+
+| Command | Use |
+|---|---|
+| `tokenize <text> <files>` | token ids of a text |
+| `gen <n> <text> <files>` | n greedy tokens after a raw prompt (no chat template), then draft counts, a checksum of the state, and timers |
+| `fwd <dump or -> <id,id,..> <files>` | run token ids, print the argmax per position and timers |
+| `fwd-route <dump or -> <ids> <experts> <files>` | as `fwd` with the experts forced (tests) |
+| `render <request file> <files>` | the prompt a chat request becomes, as text (tests) |
+| `toolcall <request file> <text file> <files>` | the `tool_calls` element for a tool-call text of the model (tests) |
+| `bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work) |
+| `list`, `dequant`, `test-linear`, `test-exp` | checks of the early milestones |
+
+## Limits
+
+- Context 98304 tokens. The memory for the attention caches grows with the context
+  (about 22 KB per token).
+- A request is at most 16 MiB, its prompt at most 4 MiB of text ([D15](decisions.md#d15)).
+  Errors: 400 (not a valid JSON object, no `messages` array, prompt too long), 411 (POST
+  without `Content-Length`), 413 (too large), 404.
+- A prompt that does not continue the previous one goes back to the last state checkpoint
+  inside the common part (one every 256 tokens of a prompt and one at its end, the 16 most
+  recent are kept), else to the start. The same prompt again costs nothing.
+- When the client closes the connection, the request stops (llama.cpp does the same).
+- `stop` strings, `tool_choice`, `n`, `logprobs`, `response_format` and image parts are not
+  implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).

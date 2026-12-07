@@ -6,6 +6,63 @@ q4asm: $(OBJ)
 build/%.o: src/%.s src/defs.inc
 	@mkdir -p build
 	as --64 -I src -o $@ $<
+# Reference tool on the llama.cpp build of the fork (C++, test side only).
+W ?= /home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4
+build/ref: tests/ref.cpp
+	@mkdir -p build
+	g++ -O2 -std=c++17 -I$(W)/include -I$(W)/ggml/include $< -o $@ \
+	    -L$(W)/build/bin -lllama -lggml -lggml-base -Wl,-rpath,$(W)/build/bin
+# Reference dumps of llama.cpp for the forward-pass checks (about two minutes).
+MODEL ?= /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL
+GGUF := $(MODEL)-00001-of-00002.gguf $(MODEL)-00002-of-00002.gguf
+IDS5 := 760 6511 314 9338 369
+empty :=
+space := $(empty) $(empty)
+comma := ,
+refs: build/ref
+	rm -rf build/ref1 build/ref5 && mkdir -p build/ref1 build/ref5
+	build/ref $(firstword $(GGUF)) dump build/ref1 $(firstword $(IDS5))
+	build/ref $(firstword $(GGUF)) dump build/ref5 $(IDS5)
+# T-FWD1, T-FWD5, T-FWD5F (docs/plan.md, M4).  Needs `make refs` once.
+check-fwd: q4asm
+	rm -f build/fwd1.bin build/fwd5r.bin build/fwd5b.bin build/fwd5.bin
+	./q4asm fwd build/fwd1.bin $(firstword $(IDS5)) $(GGUF)
+	python3 tests/fwd_check.py build/fwd1.bin build/ref1
+	python3 tests/fwd_route.py build/ref5 5 build/route5.bin
+	./q4asm fwd-route build/fwd5r.bin $(subst $(space),$(comma),$(IDS5)) build/route5.bin $(GGUF)
+	python3 tests/fwd_check.py build/fwd5r.bin build/ref5 --forced
+	./q4asm -b 5 fwd-route build/fwd5b.bin $(subst $(space),$(comma),$(IDS5)) build/route5.bin $(GGUF)
+	python3 tests/fwd_check.py build/fwd5b.bin build/ref5 --forced
+	./q4asm fwd build/fwd5.bin $(subst $(space),$(comma),$(IDS5)) $(GGUF)
+	python3 tests/fwd_check.py build/fwd5.bin build/ref5 --argmax-only
+# T-TOK: the tokenizer against llama.cpp.
+check-tok: q4asm build/ref
+	python3 tests/tok_check.py ./q4asm build/ref $(firstword $(GGUF))
+# T-CHAT: chat template and tool-call reader (no model run).  Needs jinja2; a private copy
+# goes into build/venv.
+build/venv/ok:
+	python3 -m venv build/venv
+	build/venv/bin/pip install -q jinja2
+	touch $@
+check-chat: q4asm build/venv/ok
+	build/venv/bin/python tests/chat_check.py ./q4asm $(GGUF)
+# T-BATCH: a batch computes every position exactly as a single pass does.
+IDS48 := 760,6511,314,9338,369,11751,13,561,6511,314,9564,369,19241,13,561,6511,314,14898,369,21047,13,561,6511,314,17163,369,23327,13,561,220,21,20956,9197,30183,1110,1850,37705,17972,79084,81099,12102,11495,10589,36346,7613,291,2176,198
+check-batch: q4asm
+	./q4asm -b 1 -l fwd build/batch1.bin $(IDS48) $(GGUF) > /dev/null
+	./q4asm -b 5 -l fwd build/batch5.bin $(IDS48) $(GGUF) > /dev/null
+	./q4asm -b 16 -l fwd build/batch16.bin $(IDS48) $(GGUF) > /dev/null
+	cmp build/batch1.bin build/batch5.bin
+	cmp build/batch1.bin build/batch16.bin
+	@echo "T-BATCH: logits of batches of 1, 5 and 16 are identical"
+# T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
+check-spec: q4asm
+	python3 tests/spec_check.py ./q4asm $(GGUF)
+# T-SRV: the server through HTTP, with the malformed requests.  Starts its own server.
+PORT ?= 8197
+check-srv: q4asm
+	python3 tests/serve_run.py $(PORT) ./q4asm $(GGUF)
+check: check-tok check-chat check-fwd check-batch check-spec check-srv
 clean:
 	rm -rf build q4asm
-.PHONY: clean
+.PHONY: clean refs check-fwd check-tok check-chat check-batch check-spec check-srv check

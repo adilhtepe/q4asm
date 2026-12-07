@@ -1,0 +1,1787 @@
+# Integer matrix-vector kernels: activations are quantized to int8 once per product, the
+# rows are multiplied in integers, as llama.cpp does.  A product is a list of segments
+# (rows of a tensor, an activation, a result); the rows of all segments are shared out
+# among the worker threads in one job.
+.include "defs.inc"
+
+.equ MAX_SEG, 640                   # segments: {first row ptr, rows, pairs, first pair ptr}
+.equ MAX_PAIR, 1280                  # pairs: {y, q, d, bs}
+.equ N_SLOT, 320                     # activation slots
+.equ SLOT_Q, 8192                   # bytes of int8 per slot
+.equ SLOT_D, 1024                   # bytes of scales per slot
+.equ PF_D, 1536                    # prefetch distance in the Q8_0 kernel, bytes
+.equ SLOT_BS, 1024                  # bytes of sums per slot
+
+.bss
+.balign 64
+.globl mv_post, mv_segs, mv_nseg, mv_pairs, mv_npair, mv_total, mv_rb, mv_nin, mv_kern, mv_kern_m, mv_type
+.globl act_q, act_d, act_bs
+.lcomm mv_segs, MAX_SEG*32
+.lcomm mv_pairs, MAX_PAIR*32
+.lcomm mv_nseg, 8
+.lcomm mv_npair, 8
+.lcomm mv_total, 16                 # rows of node 0, of node 1, over all segments
+.lcomm mv_rb, 8                     # bytes per row
+.lcomm mv_nin, 8                    # elements per row
+.lcomm mv_kern, 8                   # kernel: rbp = view, r12 = first row, r13 = end row
+.lcomm mv_kern_m, 8                 # 0, or the kernel for all activations of a segment at once
+.lcomm mv_post, 8                   # 0, or a routine run on every finished part of a result
+.lcomm mv_type, 8                   # ggml type of the rows (float kernel)
+.balign 64
+.lcomm act_q, N_SLOT*SLOT_Q
+.lcomm act_d, N_SLOT*SLOT_D
+.lcomm act_bs, N_SLOT*SLOT_BS
+
+.section .rodata
+.balign 32
+q_abs:      .fill 8, 4, 0x7fffffff
+.balign 16
+q_ones:     .fill 8, 2, 1
+.balign 4
+q_127:      .float 127.0
+
+.text
+.globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_n6, kern_n5, kern_n4
+
+# Quantize a vector to int8 with one scale per block of 32 (the Q8_0 scheme):
+# d = max|x| / 127, q = round(x / d), and the sum of q per block.  rsi = x, rcx = n
+# (multiple of 32), rdi = int8 destination, rdx = scale destination, r8 = sum destination
+# (int16 per block).  Clobbers rax, rcx, rdx, rsi, rdi, r8, ymm0-ymm6.
+act_q8:
+    shr rcx, 5
+1:  vmovups ymm0, [rsi]
+    vmovups ymm1, [rsi+32]
+    vmovups ymm2, [rsi+64]
+    vmovups ymm3, [rsi+96]
+    vandps ymm4, ymm0, [rip+q_abs]
+    vandps ymm5, ymm1, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vandps ymm5, ymm2, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vandps ymm5, ymm3, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vextractf128 xmm5, ymm4, 1
+    vmaxps xmm4, xmm4, xmm5
+    vmovhlps xmm5, xmm5, xmm4
+    vmaxps xmm4, xmm4, xmm5
+    vshufps xmm5, xmm4, xmm4, 1
+    vmaxss xmm4, xmm4, xmm5         # max |x|
+    vdivss xmm5, xmm4, [rip+q_127]
+    vmovss [rdx], xmm5              # d
+    vxorps xmm6, xmm6, xmm6
+    vucomiss xmm4, xmm6
+    je 2f
+    vmovss xmm6, [rip+q_127]
+    vdivss xmm6, xmm6, xmm4
+2:  vshufps xmm6, xmm6, xmm6, 0
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    vmulps ymm0, ymm0, ymm6
+    vmulps ymm1, ymm1, ymm6
+    vmulps ymm2, ymm2, ymm6
+    vmulps ymm3, ymm3, ymm6
+    vcvtps2dq ymm0, ymm0
+    vcvtps2dq ymm1, ymm1
+    vcvtps2dq ymm2, ymm2
+    vcvtps2dq ymm3, ymm3
+    vextractf128 xmm4, ymm0, 1
+    vpackssdw xmm0, xmm0, xmm4
+    vextractf128 xmm4, ymm1, 1
+    vpackssdw xmm1, xmm1, xmm4
+    vpacksswb xmm0, xmm0, xmm1
+    vmovdqu [rdi], xmm0
+    vextractf128 xmm4, ymm2, 1
+    vpackssdw xmm2, xmm2, xmm4
+    vextractf128 xmm4, ymm3, 1
+    vpackssdw xmm3, xmm3, xmm4
+    vpacksswb xmm2, xmm2, xmm3
+    vmovdqu [rdi+16], xmm2
+    vpxor xmm0, xmm0, [rip+k_80]    # sum of the 32 signed bytes through psadbw
+    vpxor xmm2, xmm2, [rip+k_80]
+    vpxor xmm1, xmm1, xmm1
+    vpsadbw xmm0, xmm0, xmm1
+    vpsadbw xmm2, xmm2, xmm1
+    vpaddw xmm0, xmm0, xmm2
+    vpshufd xmm1, xmm0, 0x4e
+    vpaddw xmm0, xmm0, xmm1
+    vpsubw xmm0, xmm0, [rip+k_bias]
+    vpsubw xmm0, xmm0, [rip+k_bias]
+    vpextrw [r8], xmm0, 0
+    add rsi, 128
+    add rdi, 32
+    add rdx, 4
+    add r8, 2
+    dec rcx
+    jnz 1b
+    vzeroupper
+    ret
+
+# Row job of every product: runs the kernel on the part of each segment that falls into
+# rows first .. end of a node, once per activation of the segment.  Node 0 owns the first
+# half of the rows of every segment, node 1 the second half; the weights are placed in
+# memory the same way.  rdi = node, rsi = first row, rdx = end row.
+mv_rows:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 136
+    mov [rsp], rsi
+    mov [rsp+8], rdx
+    mov qword ptr [rsp+16], 0       # rows of this node before the current segment
+    mov rax, [rip+mv_nseg]
+    mov [rsp+24], rax
+    mov [rsp+32], rdi
+    lea rax, [rip+mv_segs]
+    mov [rsp+128], rax
+1:  mov rax, [rsp+128]
+    mov rcx, [rax+8]
+    mov rdx, rcx
+    shr rdx, 1
+    xor r8d, r8d                    # first row of this node in the segment
+    mov r9, rdx                     # rows of this node in the segment
+    cmp qword ptr [rsp+32], 0
+    je 2f
+    mov r8, rdx
+    mov r9, rcx
+    sub r9, rdx
+2:  mov [rsp+40], r9
+    mov rdx, [rsp+16]
+    mov r12, [rsp]
+    cmp r12, rdx
+    cmovb r12, rdx
+    sub r12, rdx
+    add r9, rdx
+    mov r13, [rsp+8]
+    cmp r13, r9
+    cmova r13, r9
+    sub r13, rdx
+    cmp r12, r13
+    jge 4f
+    add r12, r8
+    add r13, r8
+    mov [rsp+48], r12
+    mov rcx, [rax]
+    mov [rsp+80], rcx               # view: first row of the tensor part
+    mov rcx, [rax+16]
+    mov [rsp+64], rcx               # pairs left
+    mov rcx, [rax+24]
+    mov [rsp+72], rcx               # current pair
+    mov rax, [rip+mv_kern_m]        # several activations and a kernel that takes them
+    test rax, rax                   # together: one call, then the post-op per activation
+    jz 3f
+    cmp qword ptr [rsp+64], 2
+    jb 3f
+    cmp qword ptr [rsp+64], 32      # its frame holds 32 accumulators
+    ja 3f
+    lea rbp, [rsp+80]
+    mov r12, [rsp+48]
+    mov r10, [rsp+72]
+    mov r11, [rsp+64]
+    call rax
+    cmp qword ptr [rip+mv_post], 0
+    je 4f
+6:  mov rcx, [rsp+72]
+    mov rax, [rcx]
+    mov [rsp+96], rax
+    mov rax, [rcx+8]
+    mov [rsp+104], rax
+    mov rax, [rcx+16]
+    mov [rsp+112], rax
+    mov rax, [rcx+24]
+    mov [rsp+120], rax
+    lea rbp, [rsp+80]
+    mov rsi, [rsp+48]
+    mov rdx, r13
+    mov [rsp+56], r13
+    call [rip+mv_post]
+    mov r13, [rsp+56]
+    add qword ptr [rsp+72], 32
+    dec qword ptr [rsp+64]
+    jnz 6b
+    jmp 4f
+3:  mov rcx, [rsp+72]
+    mov rax, [rcx]
+    mov [rsp+96], rax
+    mov rax, [rcx+8]
+    mov [rsp+104], rax
+    mov rax, [rcx+16]
+    mov [rsp+112], rax
+    mov rax, [rcx+24]
+    mov [rsp+120], rax
+    lea rbp, [rsp+80]
+    mov r12, [rsp+48]
+    call [rip+mv_kern]
+    mov rax, [rip+mv_post]
+    test rax, rax
+    jz 5f
+    lea rbp, [rsp+80]
+    mov rsi, [rsp+48]
+    mov rdx, r13
+    mov [rsp+56], r13
+    call rax
+    mov r13, [rsp+56]
+5:
+    add qword ptr [rsp+72], 32
+    dec qword ptr [rsp+64]
+    jnz 3b
+4:  mov rax, [rsp+40]
+    add [rsp+16], rax
+    add qword ptr [rsp+128], 32
+    dec qword ptr [rsp+24]
+    jnz 1b
+    add rsp, 136
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+# Kernels: rbp = view (SEG_* fields), r12 = first row, r13 = end row (r12 < r13).  They may clobber
+# every register except rbp, r13 and rsp.
+
+# Any tensor type: dequantize the row on the stack, f32 dot product.
+kern_float:
+    sub rsp, 8192*4+8
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+1:  mov edi, [rip+mv_type]
+    mov rsi, r14
+    mov rdx, rsp
+    mov rcx, [rip+mv_nin]
+    call dequant
+    mov rsi, rsp
+    mov rdx, [rbp+SEG_Q]
+    mov rcx, [rip+mv_nin]
+    call dot_f32
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, 8192*4+8
+    ret
+
+# Q8_0 weights (blocks of f16 scale + 32 int8), activation with one scale per 32.
+kern_q8:
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov rcx, rbx
+    vxorps xmm0, xmm0, xmm0
+2:  movzx eax, word ptr [r14]
+    vmovd xmm1, eax
+    vcvtph2ps xmm1, xmm1
+    vmulss xmm1, xmm1, [r9]
+    vshufps xmm1, xmm1, xmm1, 0     # weight scale * activation scale
+    vmovdqu xmm2, [r14+2]
+    vmovdqu xmm3, [r14+18]
+    vmovdqu xmm4, [r8]
+    vmovdqu xmm5, [r8+16]
+    vpsignb xmm4, xmm4, xmm2
+    vpabsb xmm2, xmm2
+    vpmaddubsw xmm2, xmm2, xmm4
+    vpmaddwd xmm2, xmm2, xmm7
+    vpsignb xmm5, xmm5, xmm3
+    vpabsb xmm3, xmm3
+    vpmaddubsw xmm3, xmm3, xmm5
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm2, xmm2, xmm3
+    vcvtdq2ps xmm2, xmm2
+    vmulps xmm2, xmm2, xmm1
+    vaddps xmm0, xmm0, xmm2
+    add r14, 34
+    add r8, 32
+    add r9, 4
+    dec rcx
+    jnz 2b
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+
+# Rearranged Q8_0 rows (GT_Q8R): all f16 block scales of the row, then all int8 values.
+# Eight blocks per step: integer sums per block, then one scale multiply for the eight.
+kern_q8r:
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+2:  vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm6, ymm6, [r9]         # weight scale * activation scale, eight blocks
+    prefetcht0 [r11+PF_D]           # the hardware stream stops at every 4 KiB page
+    prefetcht0 [r11+PF_D+64]
+    prefetcht0 [r11+PF_D+128]
+    prefetcht0 [r11+PF_D+192]
+    vmovdqu xmm1, [r8+0]
+    vpsignb xmm1, xmm1, [r11+0]
+    vpabsb xmm2, [r11+0]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+16]
+    vpsignb xmm1, xmm1, [r11+16]
+    vpabsb xmm3, [r11+16]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r8+32]
+    vpsignb xmm1, xmm1, [r11+32]
+    vpabsb xmm2, [r11+32]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+48]
+    vpsignb xmm1, xmm1, [r11+48]
+    vpabsb xmm3, [r11+48]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vmovdqu xmm1, [r8+64]
+    vpsignb xmm1, xmm1, [r11+64]
+    vpabsb xmm2, [r11+64]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+80]
+    vpsignb xmm1, xmm1, [r11+80]
+    vpabsb xmm3, [r11+80]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm10, xmm2, xmm3
+    vmovdqu xmm1, [r8+96]
+    vpsignb xmm1, xmm1, [r11+96]
+    vpabsb xmm2, [r11+96]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+112]
+    vpsignb xmm1, xmm1, [r11+112]
+    vpabsb xmm3, [r11+112]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm11, xmm2, xmm3
+    vmovdqu xmm1, [r8+128]
+    vpsignb xmm1, xmm1, [r11+128]
+    vpabsb xmm2, [r11+128]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+144]
+    vpsignb xmm1, xmm1, [r11+144]
+    vpabsb xmm3, [r11+144]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm12, xmm2, xmm3
+    vmovdqu xmm1, [r8+160]
+    vpsignb xmm1, xmm1, [r11+160]
+    vpabsb xmm2, [r11+160]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+176]
+    vpsignb xmm1, xmm1, [r11+176]
+    vpabsb xmm3, [r11+176]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm13, xmm2, xmm3
+    vmovdqu xmm1, [r8+192]
+    vpsignb xmm1, xmm1, [r11+192]
+    vpabsb xmm2, [r11+192]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+208]
+    vpsignb xmm1, xmm1, [r11+208]
+    vpabsb xmm3, [r11+208]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm14, xmm2, xmm3
+    vmovdqu xmm1, [r8+224]
+    vpsignb xmm1, xmm1, [r11+224]
+    vpabsb xmm2, [r11+224]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+240]
+    vpsignb xmm1, xmm1, [r11+240]
+    vpabsb xmm3, [r11+240]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm15, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vphaddd xmm10, xmm10, xmm11
+    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
+    vphaddd xmm12, xmm12, xmm13
+    vphaddd xmm14, xmm14, xmm15
+    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
+    vinsertf128 ymm8, ymm8, xmm12, 1
+    vcvtdq2ps ymm8, ymm8
+    vmulps ymm8, ymm8, ymm6
+    vaddps ymm0, ymm0, ymm8
+    add r10, 16
+    add r9, 32
+    add r8, 256
+    add r11, 256
+    dec rcx
+    jnz 2b
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+
+# Lossy 6-bit rows (GT_N6): all f16 block scales of the row, then per block of 32
+# values 16 bytes of low nibbles (value j and value j + 16), then the high bits.
+# Values are stored plus 32; the kernel subtracts 32 times the activation sum of the block.
+kern_n6:
+    sub rsp, 72
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+    vmovdqa xmm15, [rip+k_0f]
+    vmovdqa xmm14, [rip+k_03]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov rdi, [rbp+SEG_BS]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+2:  vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm6, ymm6, [r9]         # weight scale * activation scale, eight blocks
+    vmovdqu xmm1, [r11+0]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+16]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+0]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+16]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+24]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+40]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+32]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+48]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+0], xmm8
+    vmovdqu xmm1, [r11+48]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+64]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+64]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+80]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+72]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+88]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+96]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+112]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+16], xmm8
+    vmovdqu xmm1, [r11+96]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+112]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+128]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+144]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+120]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+136]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+160]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+176]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+32], xmm8
+    vmovdqu xmm1, [r11+144]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+160]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+192]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+208]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+168]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovq xmm1, qword ptr [r11+184]
+    vpsrlw xmm4, xmm1, 2
+    vpunpcklqdq xmm5, xmm1, xmm4
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm2, xmm2, xmm5
+    vpsrlw xmm4, xmm1, 4
+    vpsrlw xmm1, xmm1, 6
+    vpunpcklqdq xmm5, xmm4, xmm1
+    vpand xmm5, xmm5, xmm14
+    vpsllw xmm5, xmm5, 4
+    vpor xmm3, xmm3, xmm5
+    vpmaddubsw xmm2, xmm2, [r8+224]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+240]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+48], xmm8
+    vmovdqu xmm8, [rsp]             # block sums: pairs -> one value per block
+    vphaddd xmm8, xmm8, [rsp+16]
+    vmovdqu xmm9, [rsp+32]
+    vphaddd xmm9, xmm9, [rsp+48]
+    vpmovsxwd xmm1, qword ptr [rdi] # minus 32 * sum of the activation block
+    vpslld xmm1, xmm1, 5
+    vpsubd xmm8, xmm8, xmm1
+    vpmovsxwd xmm1, qword ptr [rdi+8]
+    vpslld xmm1, xmm1, 5
+    vpsubd xmm9, xmm9, xmm1
+    vinsertf128 ymm8, ymm8, xmm9, 1
+    vcvtdq2ps ymm8, ymm8
+    vmulps ymm8, ymm8, ymm6
+    vaddps ymm0, ymm0, ymm8
+    add r10, 16
+    add r9, 32
+    add r8, 256
+    add rdi, 16
+    add r11, 192
+    dec rcx
+    jnz 2b
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, 72
+    ret
+
+# Lossy 5-bit rows (GT_N5): all f16 block scales of the row, then per block of 32
+# values 16 bytes of low nibbles (value j and value j + 16), then the high bits.
+# Values are stored plus 16; the kernel subtracts 16 times the activation sum of the block.
+kern_n5:
+    sub rsp, 72
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+    vmovdqa xmm15, [rip+k_0f]
+    vmovdqa xmm14, [rip+n5_bit]
+    vmovdqa xmm13, [rip+k_10]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov rdi, [rbp+SEG_BS]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+2:  vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm6, ymm6, [r9]         # weight scale * activation scale, eight blocks
+    vmovdqu xmm1, [r11+0]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+16]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+0]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+16]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+20]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+36]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+32]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+48]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+0], xmm8
+    vmovdqu xmm1, [r11+40]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+56]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+64]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+80]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+60]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+76]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+96]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+112]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+16], xmm8
+    vmovdqu xmm1, [r11+80]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+96]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+128]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+144]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+100]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+116]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+160]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+176]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+32], xmm8
+    vmovdqu xmm1, [r11+120]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+136]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+192]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+208]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+140]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vmovd xmm1, dword ptr [r11+156]
+    vpshufb xmm4, xmm1, [rip+n5_lo]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm2, xmm2, xmm4
+    vpshufb xmm4, xmm1, [rip+n5_hi]
+    vpand xmm4, xmm4, xmm14
+    vpcmpeqb xmm4, xmm4, xmm14
+    vpand xmm4, xmm4, xmm13
+    vpor xmm3, xmm3, xmm4
+    vpmaddubsw xmm2, xmm2, [r8+224]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+240]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+48], xmm8
+    vmovdqu xmm8, [rsp]             # block sums: pairs -> one value per block
+    vphaddd xmm8, xmm8, [rsp+16]
+    vmovdqu xmm9, [rsp+32]
+    vphaddd xmm9, xmm9, [rsp+48]
+    vpmovsxwd xmm1, qword ptr [rdi] # minus 16 * sum of the activation block
+    vpslld xmm1, xmm1, 4
+    vpsubd xmm8, xmm8, xmm1
+    vpmovsxwd xmm1, qword ptr [rdi+8]
+    vpslld xmm1, xmm1, 4
+    vpsubd xmm9, xmm9, xmm1
+    vinsertf128 ymm8, ymm8, xmm9, 1
+    vcvtdq2ps ymm8, ymm8
+    vmulps ymm8, ymm8, ymm6
+    vaddps ymm0, ymm0, ymm8
+    add r10, 16
+    add r9, 32
+    add r8, 256
+    add rdi, 16
+    add r11, 160
+    dec rcx
+    jnz 2b
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, 72
+    ret
+
+# Lossy 4-bit rows (GT_N4): all f16 block scales of the row, then per block of 32
+# values 16 bytes of low nibbles (value j and value j + 16).
+# Values are stored plus 8; the kernel subtracts 8 times the activation sum of the block.
+kern_n4:
+    sub rsp, 72
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+    vmovdqa xmm15, [rip+k_0f]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov rdi, [rbp+SEG_BS]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+2:  vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm6, ymm6, [r9]         # weight scale * activation scale, eight blocks
+    vmovdqu xmm1, [r11+0]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+0]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+16]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+16]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+32]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+48]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+0], xmm8
+    vmovdqu xmm1, [r11+32]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+64]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+80]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+48]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+96]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+112]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+16], xmm8
+    vmovdqu xmm1, [r11+64]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+128]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+144]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+80]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+160]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+176]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+32], xmm8
+    vmovdqu xmm1, [r11+96]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+192]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+208]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm2, xmm3
+    vmovdqu xmm1, [r11+112]
+    vpand xmm2, xmm1, xmm15
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm3, xmm1, xmm15
+    vpmaddubsw xmm2, xmm2, [r8+224]
+    vpmaddwd xmm2, xmm2, xmm7
+    vpmaddubsw xmm3, xmm3, [r8+240]
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm2, xmm3
+    vphaddd xmm8, xmm8, xmm9
+    vmovdqu [rsp+48], xmm8
+    vmovdqu xmm8, [rsp]             # block sums: pairs -> one value per block
+    vphaddd xmm8, xmm8, [rsp+16]
+    vmovdqu xmm9, [rsp+32]
+    vphaddd xmm9, xmm9, [rsp+48]
+    vpmovsxwd xmm1, qword ptr [rdi] # minus 8 * sum of the activation block
+    vpslld xmm1, xmm1, 3
+    vpsubd xmm8, xmm8, xmm1
+    vpmovsxwd xmm1, qword ptr [rdi+8]
+    vpslld xmm1, xmm1, 3
+    vpsubd xmm9, xmm9, xmm1
+    vinsertf128 ymm8, ymm8, xmm9, 1
+    vcvtdq2ps ymm8, ymm8
+    vmulps ymm8, ymm8, ymm6
+    vaddps ymm0, ymm0, ymm8
+    add r10, 16
+    add r9, 32
+    add r8, 256
+    add rdi, 16
+    add r11, 128
+    dec rcx
+    jnz 2b
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, 72
+    ret
+
+# ---- K-quant weights: activation with one scale per block of 256 ----
+
+.section .rodata
+.balign 16
+k_0f:       .fill 16, 1, 0x0f
+k_03:       .fill 16, 1, 0x03
+k_10:       .fill 16, 1, 0x10
+k_80:       .fill 16, 1, 0x80
+k_bias:     .fill 8, 2, 16*128
+k_bit:      .fill 16, 1, 1          # byte masks 1 << b, b = 0 .. 7
+            .fill 16, 1, 2
+            .fill 16, 1, 4
+            .fill 16, 1, 8
+            .fill 16, 1, 16
+            .fill 16, 1, 32
+            .fill 16, 1, 64
+            .fill 16, 1, 128
+n5_lo:      .byte 0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1       # pshufb: the byte that holds the bit of value j
+n5_hi:      .byte 2,2,2,2,2,2,2,2,3,3,3,3,3,3,3,3
+n5_bit:     .byte 1,2,4,8,16,32,64,128,1,2,4,8,16,32,64,128
+k_bw:       .byte 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1       # pshufb: broadcast word j of 8
+            .byte 2,3,2,3,2,3,2,3,2,3,2,3,2,3,2,3
+            .byte 4,5,4,5,4,5,4,5,4,5,4,5,4,5,4,5
+            .byte 6,7,6,7,6,7,6,7,6,7,6,7,6,7,6,7
+            .byte 8,9,8,9,8,9,8,9,8,9,8,9,8,9,8,9
+            .byte 10,11,10,11,10,11,10,11,10,11,10,11,10,11,10,11
+            .byte 12,13,12,13,12,13,12,13,12,13,12,13,12,13,12,13
+            .byte 14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15
+
+.text
+.globl act_q8k, kern_q4k, kern_q5k, kern_q6k, kern_q4k_m, kern_q5k_m, kern_q6k_m
+
+# Quantize a vector to int8 with one scale per block of 256: d = max|x| / 127,
+# q = round(x / d), and the sum of q over every 16 elements.  rsi = x, rcx = n (multiple
+# of 256), rdi = int8 destination, rdx = scale destination, r8 = sum destination.
+# Clobbers rax, rcx, rdx, rsi, rdi, r8, ymm0-ymm6.
+act_q8k:
+    shr rcx, 8
+1:  vxorps ymm4, ymm4, ymm4
+    xor eax, eax
+2:  vmovups ymm0, [rsi+rax]
+    vandps ymm0, ymm0, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm0
+    add eax, 32
+    cmp eax, 1024
+    jb 2b
+    vextractf128 xmm5, ymm4, 1
+    vmaxps xmm4, xmm4, xmm5
+    vmovhlps xmm5, xmm5, xmm4
+    vmaxps xmm4, xmm4, xmm5
+    vshufps xmm5, xmm4, xmm4, 1
+    vmaxss xmm4, xmm4, xmm5
+    vdivss xmm5, xmm4, [rip+q_127]
+    vmovss [rdx], xmm5
+    vxorps xmm6, xmm6, xmm6
+    vucomiss xmm4, xmm6
+    je 3f
+    vmovss xmm6, [rip+q_127]
+    vdivss xmm6, xmm6, xmm4
+3:  vshufps xmm6, xmm6, xmm6, 0
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    xor eax, eax
+4:  vmulps ymm0, ymm6, [rsi]
+    vmulps ymm1, ymm6, [rsi+32]
+    vcvtps2dq ymm0, ymm0
+    vcvtps2dq ymm1, ymm1
+    vextractf128 xmm4, ymm0, 1
+    vpackssdw xmm0, xmm0, xmm4
+    vextractf128 xmm4, ymm1, 1
+    vpackssdw xmm1, xmm1, xmm4
+    vpacksswb xmm0, xmm0, xmm1
+    vmovdqu [rdi], xmm0
+    vpxor xmm0, xmm0, [rip+k_80]    # sum of 16 signed bytes through psadbw
+    vpxor xmm1, xmm1, xmm1
+    vpsadbw xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0x4e
+    vpaddw xmm0, xmm0, xmm1
+    vpsubw xmm0, xmm0, [rip+k_bias]
+    vpextrw [r8], xmm0, 0
+    add rsi, 64
+    add rdi, 16
+    add r8, 2
+    inc eax
+    cmp eax, 16
+    jb 4b
+    add rdx, 4
+    dec rcx
+    jnz 1b
+    vzeroupper
+    ret
+
+# Common entry of the K-quant kernels.
+# Leaves r14 = row pointer, r15 = y, rbx = blocks of 256 per row.
+.macro KJOB_ENTER
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 8
+    vmovdqa xmm15, [rip+k_0f]
+.endm
+
+.macro KJOB_ROW
+    mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov r10, [rbp+SEG_BS]
+    mov rcx, rbx
+    vxorps xmm0, xmm0, xmm0
+.endm
+
+# Unpack the 12 packed bytes at [r14+4] into xmm1 = 8 scales, xmm2 = 8 mins (int16), and
+# apply the min term of the block: xmm0 -= dmin * dx * sum(min_j * bsum_j).
+# Leaves xmm4 = d * dx broadcast.  Clobbers rax, rdx, rsi, rdi, r11, xmm3, xmm5.
+.macro K45_HEAD
+    mov eax, [r14+4]
+    mov edx, [r14+8]
+    mov esi, [r14+12]
+    mov edi, esi
+    shr edi, 4
+    and edi, 0x0f0f0f0f
+    mov r11d, edx
+    shr r11d, 6
+    and r11d, 0x03030303
+    shl r11d, 4
+    or edi, r11d                    # mins 4..7
+    mov r11d, edx
+    and r11d, 0x3f3f3f3f            # mins 0..3
+    and esi, 0x0f0f0f0f
+    mov edx, eax
+    shr edx, 6
+    and edx, 0x03030303
+    shl edx, 4
+    or esi, edx                     # scales 4..7
+    and eax, 0x3f3f3f3f             # scales 0..3
+    shl rsi, 32
+    or rax, rsi
+    vmovq xmm1, rax
+    vpmovzxbw xmm1, xmm1
+    shl rdi, 32
+    or r11, rdi
+    vmovq xmm2, r11
+    vpmovzxbw xmm2, xmm2
+    vmovdqu xmm3, [r10]
+    vphaddw xmm3, xmm3, [r10+16]    # activation sums per 32
+    vpmaddwd xmm3, xmm3, xmm2
+    vcvtdq2ps xmm3, xmm3
+    movzx eax, word ptr [r14+2]
+    vmovd xmm5, eax
+    vcvtph2ps xmm5, xmm5
+    vmulss xmm5, xmm5, [r9]
+    vshufps xmm5, xmm5, xmm5, 0
+    vmulps xmm3, xmm3, xmm5
+    vsubps xmm0, xmm0, xmm3
+    movzx eax, word ptr [r14]
+    vmovd xmm4, eax
+    vcvtph2ps xmm4, xmm4
+    vmulss xmm4, xmm4, [r9]
+    vshufps xmm4, xmm4, xmm4, 0
+.endm
+
+# Q4_K weights (144 bytes per 256: d, dmin, 12 scale bytes, 128 nibble bytes).
+kern_q4k:
+    KJOB_ENTER
+1:  KJOB_ROW
+2:  K45_HEAD
+    vpxor xmm6, xmm6, xmm6
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [r14+16+32*\k]
+    vmovdqu xmm9, [r14+32+32*\k]
+    vpand xmm10, xmm8, xmm15
+    vpand xmm11, xmm9, xmm15
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm8, xmm8, xmm15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm9, xmm9, xmm15
+    vpmaddubsw xmm10, xmm10, [r8+64*\k]
+    vpmaddubsw xmm11, xmm11, [r8+64*\k+16]
+    vpaddw xmm10, xmm10, xmm11
+    vpmaddubsw xmm8, xmm8, [r8+64*\k+32]
+    vpmaddubsw xmm9, xmm9, [r8+64*\k+48]
+    vpaddw xmm8, xmm8, xmm9
+    vpshufb xmm12, xmm1, [rip+k_bw+32*\k]
+    vpmaddwd xmm10, xmm10, xmm12
+    vpaddd xmm6, xmm6, xmm10
+    vpshufb xmm12, xmm1, [rip+k_bw+32*\k+16]
+    vpmaddwd xmm8, xmm8, xmm12
+    vpaddd xmm6, xmm6, xmm8
+    .endr
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm4
+    vaddps xmm0, xmm0, xmm6
+    add r14, 144
+    add r8, 256
+    add r9, 4
+    add r10, 32
+    dec rcx
+    jnz 2b
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+
+# Q5_K weights (176 bytes per 256: d, dmin, 12 scale bytes, 32 high-bit bytes,
+# 128 nibble bytes).
+kern_q5k:
+    KJOB_ENTER
+1:  KJOB_ROW
+2:  K45_HEAD
+    vpxor xmm6, xmm6, xmm6
+    vmovdqu xmm13, [r14+16]         # high bits of elements 0..15 of every sub-block
+    vmovdqu xmm14, [r14+32]         # and of elements 16..31
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [r14+48+32*\k]
+    vmovdqu xmm9, [r14+64+32*\k]
+    vpand xmm10, xmm8, xmm15
+    vpand xmm11, xmm9, xmm15
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm8, xmm8, xmm15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm9, xmm9, xmm15
+    vmovdqa xmm7, [rip+k_bit+32*\k]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm10, xmm10, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm11, xmm11, xmm12
+    vmovdqa xmm7, [rip+k_bit+32*\k+16]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm8, xmm8, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm9, xmm9, xmm12
+    vpmaddubsw xmm10, xmm10, [r8+64*\k]
+    vpmaddubsw xmm11, xmm11, [r8+64*\k+16]
+    vpaddw xmm10, xmm10, xmm11
+    vpmaddubsw xmm8, xmm8, [r8+64*\k+32]
+    vpmaddubsw xmm9, xmm9, [r8+64*\k+48]
+    vpaddw xmm8, xmm8, xmm9
+    vpshufb xmm12, xmm1, [rip+k_bw+32*\k]
+    vpmaddwd xmm10, xmm10, xmm12
+    vpaddd xmm6, xmm6, xmm10
+    vpshufb xmm12, xmm1, [rip+k_bw+32*\k+16]
+    vpmaddwd xmm8, xmm8, xmm12
+    vpaddd xmm6, xmm6, xmm8
+    .endr
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm4
+    vaddps xmm0, xmm0, xmm6
+    add r14, 176
+    add r8, 256
+    add r9, 4
+    add r10, 32
+    dec rcx
+    jnz 2b
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+
+# One 16-element piece of a Q6_K block: xmm6 += scale_j * sum(q * x).
+# lo = register with the low 4 bits, hi = register with the 2 high bits already at bit 4.
+.macro K6_PIECE lo, hi, xoff, sreg, j
+    vpor \lo, \lo, \hi
+    vpmaddubsw \lo, \lo, [r8+\xoff]
+    vpshufb xmm12, \sreg, [rip+k_bw+16*\j]
+    vpmaddwd \lo, \lo, xmm12
+    vpaddd xmm6, xmm6, \lo
+.endm
+
+# Q6_K weights (210 bytes per 256: 128 low-nibble bytes, 64 high-bit bytes,
+# 16 int8 scales, d).  Values are stored with an offset of 32.
+kern_q6k:
+    KJOB_ENTER
+1:  KJOB_ROW
+2:  vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
+    vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
+    vpmaddwd xmm6, xmm1, [r10]              # offset term: 32 * sum(scale_j * bsum_j)
+    vpmaddwd xmm7, xmm2, [r10+16]
+    vpaddd xmm6, xmm6, xmm7
+    vpslld xmm6, xmm6, 5
+    vpxor xmm7, xmm7, xmm7
+    vpsubd xmm6, xmm7, xmm6
+    .irp h, 0, 1
+    vmovdqu xmm3, [r14+128+32*\h]           # high bits for elements l = 0..15
+    vmovdqu xmm4, [r14+144+32*\h]           # l = 16..31
+    # q1: low nibbles of ql[0..31], high bits 0-1
+    vmovdqu xmm8, [r14+64*\h]
+    vmovdqu xmm9, [r14+64*\h+16]
+    vpand xmm10, xmm8, xmm15
+    vpand xmm11, xmm3, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 0, xmm1, 0
+    .else
+    K6_PIECE xmm10, xmm11, 128, xmm2, 0
+    .endif
+    vpand xmm10, xmm9, xmm15
+    vpand xmm11, xmm4, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 16, xmm1, 1
+    .else
+    K6_PIECE xmm10, xmm11, 144, xmm2, 1
+    .endif
+    # q3: high nibbles of ql[0..31], high bits 4-5
+    vpsrlw xmm10, xmm8, 4
+    vpand xmm10, xmm10, xmm15
+    vpsrlw xmm11, xmm3, 4
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 64, xmm1, 4
+    .else
+    K6_PIECE xmm10, xmm11, 192, xmm2, 4
+    .endif
+    vpsrlw xmm10, xmm9, 4
+    vpand xmm10, xmm10, xmm15
+    vpsrlw xmm11, xmm4, 4
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 80, xmm1, 5
+    .else
+    K6_PIECE xmm10, xmm11, 208, xmm2, 5
+    .endif
+    # q2: low nibbles of ql[32..63], high bits 2-3
+    vmovdqu xmm8, [r14+64*\h+32]
+    vmovdqu xmm9, [r14+64*\h+48]
+    vpand xmm10, xmm8, xmm15
+    vpsrlw xmm11, xmm3, 2
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 32, xmm1, 2
+    .else
+    K6_PIECE xmm10, xmm11, 160, xmm2, 2
+    .endif
+    vpand xmm10, xmm9, xmm15
+    vpsrlw xmm11, xmm4, 2
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 48, xmm1, 3
+    .else
+    K6_PIECE xmm10, xmm11, 176, xmm2, 3
+    .endif
+    # q4: high nibbles of ql[32..63], high bits 6-7
+    vpsrlw xmm10, xmm8, 4
+    vpand xmm10, xmm10, xmm15
+    vpsrlw xmm11, xmm3, 6
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 96, xmm1, 6
+    .else
+    K6_PIECE xmm10, xmm11, 224, xmm2, 6
+    .endif
+    vpsrlw xmm10, xmm9, 4
+    vpand xmm10, xmm10, xmm15
+    vpsrlw xmm11, xmm4, 6
+    vpand xmm11, xmm11, [rip+k_03]
+    vpsllw xmm11, xmm11, 4
+    .if \h == 0
+    K6_PIECE xmm10, xmm11, 112, xmm1, 7
+    .else
+    K6_PIECE xmm10, xmm11, 240, xmm2, 7
+    .endif
+    .endr
+    movzx eax, word ptr [r14+208]
+    vmovd xmm5, eax
+    vcvtph2ps xmm5, xmm5
+    vmulss xmm5, xmm5, [r9]
+    vshufps xmm5, xmm5, xmm5, 0
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm5
+    vaddps xmm0, xmm0, xmm6
+    add r14, 210
+    add r8, 256
+    add r9, 4
+    add r10, 32
+    dec rcx
+    jnz 2b
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+
+# ---- K-quant kernels for a segment with several activations ----
+# The single kernels above unpack a weight row once per activation.  These unpack every
+# block of 256 once, into bytes and widened scales on the stack, and then run the integer
+# dot product for each activation of the segment; the sums are formed in the same order,
+# so the results are those of the single kernels bit for bit.
+# rbp = view (SEG_W is read), r12 = first row, r13 = end row, r10 = the pairs of the
+# segment (32 bytes each: y, q, d, bs), r11 = their number (1 .. 32).
+# They may clobber every register except rbp, r13 and rsp.
+.equ KM_TMP, 0                      # 256 unpacked weights of the block
+.equ KM_SCL, 256                    # its scales, one vector of 8 words per 16 or 32 weights
+.equ KM_ACC, 512                    # one float vector per activation
+.equ KM_V1, 1024                    # Q6_K: scales 0..7 as words; Q4_K, Q5_K: the mins
+.equ KM_V2, 1040                    # Q6_K: scales 8..15
+.equ KM_D, 1056                     # d of the block, then dmin
+.equ KM_PAIRS, 1064
+.equ KM_NP, 1072
+.equ KM_NBLK, 1080
+.equ KM_FRAME, 1096
+
+.macro KM_ENTER
+    sub rsp, KM_FRAME
+    mov [rsp+KM_PAIRS], r10
+    mov [rsp+KM_NP], r11
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov rax, [rip+mv_nin]
+    shr rax, 8
+    mov [rsp+KM_NBLK], rax
+    vmovdqa xmm15, [rip+k_0f]
+.endm
+
+.macro KM_ROW_BEGIN                 # clear the accumulators, block index rbx = 0
+    vxorps xmm0, xmm0, xmm0
+    mov rcx, [rsp+KM_NP]
+    lea r15, [rsp+KM_ACC]
+0:  vmovups [r15], xmm0
+    add r15, 16
+    dec rcx
+    jnz 0b
+    xor ebx, ebx
+.endm
+
+.macro KM_PAIRS_BEGIN               # r9 = pair, rcx = pairs left, r15 = its accumulator
+    mov r9, [rsp+KM_PAIRS]
+    mov rcx, [rsp+KM_NP]
+    lea r15, [rsp+KM_ACC]
+.endm
+
+.macro KM_PAIR_PTRS                 # rsi = q, rdx = bs of this block; rdi = d of the pair
+    mov rsi, rbx
+    shl rsi, 8
+    add rsi, [r9+8]
+    mov rdx, rbx
+    shl rdx, 5
+    add rdx, [r9+24]
+    mov rdi, [r9+16]
+.endm
+
+.macro KM_ROW_END                   # sums of the row to the results, next row
+    mov r9, [rsp+KM_PAIRS]
+    mov rcx, [rsp+KM_NP]
+    lea r15, [rsp+KM_ACC]
+0:  vmovups xmm0, [r15]
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    mov rax, [r9]
+    vmovss [rax+r12*4], xmm0
+    add r9, 32
+    add r15, 16
+    dec rcx
+    jnz 0b
+    inc r12
+.endm
+
+# The 12 packed bytes at [r14+4] -> xmm1 = 8 scales, xmm2 = 8 mins (words), as K45_HEAD.
+# Clobbers rax, rdx, rsi, rdi, r11.
+.macro K45_UNPACK
+    mov eax, [r14+4]
+    mov edx, [r14+8]
+    mov esi, [r14+12]
+    mov edi, esi
+    shr edi, 4
+    and edi, 0x0f0f0f0f
+    mov r11d, edx
+    shr r11d, 6
+    and r11d, 0x03030303
+    shl r11d, 4
+    or edi, r11d
+    mov r11d, edx
+    and r11d, 0x3f3f3f3f
+    and esi, 0x0f0f0f0f
+    mov edx, eax
+    shr edx, 6
+    and edx, 0x03030303
+    shl edx, 4
+    or esi, edx
+    and eax, 0x3f3f3f3f
+    shl rsi, 32
+    or rax, rsi
+    vmovq xmm1, rax
+    vpmovzxbw xmm1, xmm1
+    shl rdi, 32
+    or r11, rdi
+    vmovq xmm2, r11
+    vpmovzxbw xmm2, xmm2
+.endm
+
+# Head of a Q4_K / Q5_K block for all its activations: scales widened, mins, d, dmin.
+.macro KM45_HEAD
+    K45_UNPACK
+    vmovdqu [rsp+KM_V1], xmm2
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
+    vpshufb xmm3, xmm1, [rip+k_bw+16*\j]
+    vmovdqu [rsp+KM_SCL+16*\j], xmm3
+    .endr
+    movzx eax, word ptr [r14]
+    vmovd xmm4, eax
+    vcvtph2ps xmm4, xmm4
+    vmovss [rsp+KM_D], xmm4
+    movzx eax, word ptr [r14+2]
+    vmovd xmm5, eax
+    vcvtph2ps xmm5, xmm5
+    vmovss [rsp+KM_D+4], xmm5
+.endm
+
+# One activation against the unpacked Q4_K / Q5_K block, in the order of the single kernel:
+# the min term is taken off, then the scaled sums are added.
+.macro KM45_PAIR
+    KM_PAIR_PTRS
+    vmovups xmm0, [r15]
+    vmovdqu xmm3, [rdx]
+    vphaddw xmm3, xmm3, [rdx+16]
+    vpmaddwd xmm3, xmm3, [rsp+KM_V1]
+    vcvtdq2ps xmm3, xmm3
+    vmovss xmm5, [rsp+KM_D+4]
+    vmulss xmm5, xmm5, [rdi+rbx*4]
+    vshufps xmm5, xmm5, xmm5, 0
+    vmulps xmm3, xmm3, xmm5
+    vsubps xmm0, xmm0, xmm3
+    vpxor xmm6, xmm6, xmm6
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
+    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
+    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
+    vpaddw xmm10, xmm10, xmm11
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    .endr
+    vmovss xmm4, [rsp+KM_D]
+    vmulss xmm4, xmm4, [rdi+rbx*4]
+    vshufps xmm4, xmm4, xmm4, 0
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm4
+    vaddps xmm0, xmm0, xmm6
+    vmovups [r15], xmm0
+    add r9, 32
+    add r15, 16
+.endm
+
+kern_q4k_m:
+    KM_ENTER
+1:  KM_ROW_BEGIN
+2:  KM45_HEAD
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [r14+16+32*\k]
+    vmovdqu xmm9, [r14+32+32*\k]
+    vpand xmm10, xmm8, xmm15
+    vpand xmm11, xmm9, xmm15
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm8, xmm8, xmm15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm9, xmm9, xmm15
+    vmovdqu [rsp+KM_TMP+64*\k], xmm10
+    vmovdqu [rsp+KM_TMP+64*\k+16], xmm11
+    vmovdqu [rsp+KM_TMP+64*\k+32], xmm8
+    vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
+    .endr
+    KM_PAIRS_BEGIN
+3:  KM45_PAIR
+    dec rcx
+    jnz 3b
+    add r14, 144
+    inc rbx
+    cmp rbx, [rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12, r13
+    jb 1b
+    add rsp, KM_FRAME
+    ret
+
+kern_q5k_m:
+    KM_ENTER
+1:  KM_ROW_BEGIN
+2:  KM45_HEAD
+    vmovdqu xmm13, [r14+16]         # high bits of elements 0..15 of every sub-block
+    vmovdqu xmm14, [r14+32]         # and of elements 16..31
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [r14+48+32*\k]
+    vmovdqu xmm9, [r14+64+32*\k]
+    vpand xmm10, xmm8, xmm15
+    vpand xmm11, xmm9, xmm15
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm8, xmm8, xmm15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm9, xmm9, xmm15
+    vmovdqa xmm7, [rip+k_bit+32*\k]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm10, xmm10, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm11, xmm11, xmm12
+    vmovdqa xmm7, [rip+k_bit+32*\k+16]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm8, xmm8, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm9, xmm9, xmm12
+    vmovdqu [rsp+KM_TMP+64*\k], xmm10
+    vmovdqu [rsp+KM_TMP+64*\k+16], xmm11
+    vmovdqu [rsp+KM_TMP+64*\k+32], xmm8
+    vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
+    .endr
+    KM_PAIRS_BEGIN
+3:  KM45_PAIR
+    dec rcx
+    jnz 3b
+    add r14, 176
+    inc rbx
+    cmp rbx, [rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12, r13
+    jb 1b
+    add rsp, KM_FRAME
+    ret
+
+# One 16-weight piece of a Q6_K block to the unpacked bytes: low 4 bits from lsrc (its high
+# nibbles when lsh is 4), the 2 high bits from hsrc shifted right by hsh.
+.macro KM6_PIECE lsrc, lsh, hsrc, hsh, xoff
+    .if \lsh
+    vpsrlw xmm10, \lsrc, 4
+    vpand xmm10, xmm10, xmm15
+    .else
+    vpand xmm10, \lsrc, xmm15
+    .endif
+    .if \hsh
+    vpsrlw xmm11, \hsrc, \hsh
+    vpand xmm11, xmm11, xmm14
+    .else
+    vpand xmm11, \hsrc, xmm14
+    .endif
+    vpsllw xmm11, xmm11, 4
+    vpor xmm10, xmm10, xmm11
+    vmovdqu [rsp+KM_TMP+\xoff], xmm10
+.endm
+
+kern_q6k_m:
+    KM_ENTER
+    vmovdqa xmm14, [rip+k_03]
+1:  KM_ROW_BEGIN
+2:  vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
+    vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
+    vmovdqu [rsp+KM_V1], xmm1
+    vmovdqu [rsp+KM_V2], xmm2
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
+    vpshufb xmm3, xmm1, [rip+k_bw+16*\j]
+    vmovdqu [rsp+KM_SCL+16*\j], xmm3
+    vpshufb xmm3, xmm2, [rip+k_bw+16*\j]
+    vmovdqu [rsp+KM_SCL+128+16*\j], xmm3
+    .endr
+    movzx eax, word ptr [r14+208]
+    vmovd xmm5, eax
+    vcvtph2ps xmm5, xmm5
+    vmovss [rsp+KM_D], xmm5
+    .irp h, 0, 1
+    vmovdqu xmm3, [r14+128+32*\h]           # high bits for elements l = 0..15
+    vmovdqu xmm4, [r14+144+32*\h]           # l = 16..31
+    vmovdqu xmm8, [r14+64*\h]
+    vmovdqu xmm9, [r14+64*\h+16]
+    KM6_PIECE xmm8, 0, xmm3, 0, 128*\h
+    KM6_PIECE xmm9, 0, xmm4, 0, 128*\h+16
+    KM6_PIECE xmm8, 4, xmm3, 4, 128*\h+64
+    KM6_PIECE xmm9, 4, xmm4, 4, 128*\h+80
+    vmovdqu xmm8, [r14+64*\h+32]
+    vmovdqu xmm9, [r14+64*\h+48]
+    KM6_PIECE xmm8, 0, xmm3, 2, 128*\h+32
+    KM6_PIECE xmm9, 0, xmm4, 2, 128*\h+48
+    KM6_PIECE xmm8, 4, xmm3, 6, 128*\h+96
+    KM6_PIECE xmm9, 4, xmm4, 6, 128*\h+112
+    .endr
+    KM_PAIRS_BEGIN
+3:  KM_PAIR_PTRS
+    vmovdqu xmm6, [rsp+KM_V1]               # offset term: -32 * sum(scale_j * bsum_j)
+    vmovdqu xmm7, [rsp+KM_V2]
+    vpmaddwd xmm6, xmm6, [rdx]
+    vpmaddwd xmm7, xmm7, [rdx+16]
+    vpaddd xmm6, xmm6, xmm7
+    vpslld xmm6, xmm6, 5
+    vpxor xmm7, xmm7, xmm7
+    vpsubd xmm6, xmm7, xmm6
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    vmovdqu xmm10, [rsp+KM_TMP+16*\j]
+    vpmaddubsw xmm10, xmm10, [rsi+16*\j]
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    .endr
+    vmovss xmm5, [rsp+KM_D]
+    vmulss xmm5, xmm5, [rdi+rbx*4]
+    vshufps xmm5, xmm5, xmm5, 0
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm5
+    vaddps xmm6, xmm6, [r15]
+    vmovups [r15], xmm6
+    add r9, 32
+    add r15, 16
+    dec rcx
+    jnz 3b
+    add r14, 210
+    inc rbx
+    cmp rbx, [rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12, r13
+    jb 1b
+    add rsp, KM_FRAME
+    ret

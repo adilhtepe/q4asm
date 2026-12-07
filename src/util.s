@@ -2,11 +2,12 @@
 .include "defs.inc"
 
 .section .rodata
+e_map:      .asciz "q4asm: cannot open or map the file\n"
 e_mem:      .asciz "q4asm: out of memory\n"
 e_write:    .asciz "q4asm: write failed\n"
 
 .text
-.globl str_eq, parse_u64, find_tensor, tensor_count, alloc, write_all
+.globl str_eq, parse_u64, find_tensor, tensor_count, alloc, write_all, map_file
 
 # Compare two zero-terminated strings rsi and rdi. ZF set when equal. Clobbers al, rsi, rdi.
 str_eq:
@@ -99,4 +100,36 @@ write_all:
     jmp 1b
 2:  ret
 3:  lea rsi, [rip+e_write]
+    jmp die
+
+# Map a file read-only.  rdi = path -> rax = address, rdx = size in bytes.  Exits when the
+# file cannot be opened or mapped.  Clobbers rcx, rsi, rdi, r8-r11.
+map_file:
+    sub rsp, 152
+    mov eax, SYS_open
+    xor esi, esi
+    xor edx, edx
+    syscall
+    test rax, rax
+    js 1f
+    mov r8, rax
+    mov eax, SYS_fstat
+    mov rdi, r8
+    mov rsi, rsp
+    syscall
+    test rax, rax
+    js 1f
+    mov rsi, [rsp+48]               # st_size
+    mov eax, SYS_mmap
+    xor edi, edi
+    mov edx, 1                      # PROT_READ
+    mov r10d, 2                     # MAP_PRIVATE
+    xor r9d, r9d
+    syscall
+    cmp rax, -4096
+    ja 1f
+    mov rdx, [rsp+48]
+    add rsp, 152
+    ret
+1:  lea rsi, [rip+e_map]
     jmp die
