@@ -83,6 +83,9 @@ In the order they were made, each kept only after the same checks passed:
 8. **The thread pool itself** ([D21](decisions.md#d21), [D22](decisions.md#d22)). Shared
    words laid out by pairs of cache lines, idle threads that prefetch the next product,
    fixed shares for small products: about 6% together.
+9. **Less waste on the bus** ([D22](decisions.md#d22)). The kernels of the experts and of
+   the output layer ask for their weights ahead, and the state of linear attention is
+   written without first being read: 1 to 3% more.
 
 ## What did not help
 

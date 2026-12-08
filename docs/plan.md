@@ -87,7 +87,9 @@ another 0.2-1%. The last item of that list, the work of one token inside the pro
 jobs, was measured instead of built: see the end of [D22](decisions.md#d22) for what the
 main thread's 11% of a pass consists of. Through the server after these steps
 (2026-12-08, `tests/bench_requests.py`, two runs): generation 47.8-48.1, 28.5 and
-23.8-23.9 tokens/s; prompts 57-68 tokens/s.
+23.8-23.9 tokens/s; prompts 57-68 tokens/s. Two more of the same kind followed: the K
+kernels ask for their weights ahead (1.3-1.7%), and the last state of a batch is written
+past the caches (1.2% plain, 0.2% with drafts).
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

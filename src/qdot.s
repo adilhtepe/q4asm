@@ -9,6 +9,7 @@
 .equ N_SLOT, 320                     # activation slots
 .equ SLOT_Q, 8192                   # bytes of int8 per slot
 .equ SLOT_D, 1024                   # bytes of scales per slot
+.equ PF_K, 768                     # and in the K kernels
 .equ PF_D, 1536                    # prefetch distance in the Q8_0 kernel, bytes
 .equ SLOT_BS, 1024                  # bytes of sums per slot
 
@@ -1216,7 +1217,10 @@ act_q8k:
 kern_q4k:
     KJOB_ENTER
 1:  KJOB_ROW
-2:  K45_HEAD
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    K45_HEAD
     vpxor xmm6, xmm6, xmm6
     .irp k, 0, 1, 2, 3
     vmovdqu xmm8, [r14+16+32*\k]
@@ -1262,7 +1266,10 @@ kern_q4k:
 kern_q5k:
     KJOB_ENTER
 1:  KJOB_ROW
-2:  K45_HEAD
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    K45_HEAD
     vpxor xmm6, xmm6, xmm6
     vmovdqu xmm13, [r14+16]         # high bits of elements 0..15 of every sub-block
     vmovdqu xmm14, [r14+32]         # and of elements 16..31
@@ -1338,7 +1345,11 @@ kern_q5k:
 kern_q6k:
     KJOB_ENTER
 1:  KJOB_ROW
-2:  vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    prefetcht0 [r14+PF_K+192]
+    vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
     vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
     vpmaddwd xmm6, xmm1, [r10]              # offset term: 32 * sum(scale_j * bsum_j)
     vpmaddwd xmm7, xmm2, [r10+16]
@@ -1618,7 +1629,10 @@ kern_q6k:
 kern_q4k_m:
     KM_ENTER
 1:  KM_ROW_BEGIN
-2:  KM45_HEAD
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    KM45_HEAD
     .irp k, 0, 1, 2, 3
     vmovdqu xmm8, [r14+16+32*\k]
     vmovdqu xmm9, [r14+32+32*\k]
@@ -1650,7 +1664,10 @@ kern_q4k_m:
 kern_q5k_m:
     KM_ENTER
 1:  KM_ROW_BEGIN
-2:  KM45_HEAD
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    KM45_HEAD
     vmovdqu xmm13, [r14+16]         # high bits of elements 0..15 of every sub-block
     vmovdqu xmm14, [r14+32]         # and of elements 16..31
     .irp k, 0, 1, 2, 3
@@ -1723,7 +1740,11 @@ kern_q6k_m:
     KM_ENTER
     vmovdqa xmm14, [rip+k_03]
 1:  KM_ROW_BEGIN
-2:  vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    prefetcht0 [r14+PF_K+192]
+    vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
     vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
     vmovdqu [rsp+KM_V1], xmm1
     vmovdqu [rsp+KM_V2], xmm2

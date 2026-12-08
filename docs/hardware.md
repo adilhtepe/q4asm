@@ -78,6 +78,10 @@ Q8_0 kernel replaced by plain loads, a large product runs at the same 84 GB/s as
 - **Get more tokens out of one read.** A batch of several positions reads the weights once.
   Speculative decoding turns that into speed: see
   [architecture.md](architecture.md#speculative-decoding).
+- **Do not read what will only be overwritten.** The 2 MB state of a linear-attention
+  block is written new with every token. Written the usual way, the processor first reads
+  every line it is about to replace; the last token of a batch writes it past the caches
+  (`vmovntps`) instead.
 - **Do not let the bus wait.** Between two products the main thread works alone and the
   bus is idle. Threads without work ask for the weights of the next product in that time
   (`prefetcht1`), each for the slice it will read.
@@ -106,8 +110,9 @@ different sockets.
 
 ## What follows from the caches and the prefetchers
 
-- **The stream prefetcher stops at every 4 KB page.** The Q8_0 kernel therefore asks for
-  the weights 1536 bytes ahead itself. Worth 2 to 3% on a matrix that is not in the caches.
+- **The stream prefetcher stops at every 4 KB page.** The kernels therefore ask for the
+  weights ahead themselves: 1536 bytes in the Q8_0 kernel, 768 in the K kernels. Worth 2
+  to 3% on a matrix that is not in the caches, and 1 to 2% of a pass for the K kernels.
 - **The adjacent-line prefetcher couples cache lines in pairs of 128 bytes.** A word that
   one thread writes and a word that another thread reads must not share such a pair, or
   every write pulls the neighbour's line away. Every shared word of the thread pool has a

@@ -400,6 +400,21 @@ tried).**
   expert outputs with their quantizing 1.8%, the last step of the mixers 1%, the weighted sum of the expert
   outputs 0.8%, the router's choice and the combine steps 0.4% each. Idle threads ask
   for about 400 MB per pass, 14% of what a pass reads.
+- The K kernels ask for their weights ahead, as the Q8_0 kernel does since [D20](#d20)
+  (`PF_K`, 768 bytes, in `kern_q4k`, `kern_q5k`, `kern_q6k` and their versions for
+  several activations): experts and output layer are 30% of a pass and had no such
+  request. Alternating with the build before, six runs each: plain 38983 to 38492 (1.3%),
+  with drafts 28874 to 28389 (1.7%); with 1536 bytes 38512 and 28556. One product alone
+  (`bench-mv output.weight`) does not show it: its runs spread from 66 to 77 GB/s with
+  either build.
+- The new delta-net state of the last token of a batch is written past the caches
+  (`vmovntps` in `delta_job`, then `sfence`). The state is 2 MB per linear-attention
+  block; written the usual way every line is read from memory first, although nothing of
+  it is used, and the next pass reads the state from memory either way. Earlier tokens
+  of a batch keep ordinary writes, because the next token of the batch reads their state
+  from the cache of the same thread. Alternating, six runs each: plain 38805 to 38356
+  (1.2%), with drafts 28331 to 28278 (0.2%, the batches of drafts gain only on their
+  last token). State checksums unchanged by both.
 
 <a id="d23"></a>**D23 - Published on GitHub (2026-12-08, the owner's request).** The
 repository is `github.com/adilhtepe/q4asm`, public since the same day at the owner's word,

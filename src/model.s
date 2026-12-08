@@ -322,6 +322,7 @@ WSF logits, VOCAB_MAX*4
 .lcomm dj_src, 8                    # delta job: state read, state written, workspace
 .lcomm dj_dst, 8
 .lcomm dj_ws, 8
+.lcomm dj_nt, 8                     # 1: write the state past the caches
 .lcomm namebuf, 128
 .lcomm loc_new, MAX_TENSORS*8       # new address of every tensor, 0 = not copied
 .lcomm loc_both, 8
@@ -1720,6 +1721,11 @@ lin_attn:
     lea rax, [r14+CW_SIZE]
     mov [rip+dj_dst], rax
     mov [rip+dj_ws], rbp
+    lea rax, [r12+1]                # the last token of the batch: nobody reads its new
+    cmp rax, [rip+bt]               # state in this pass
+    sete al
+    movzx eax, al
+    mov [rip+dj_nt], rax
     lea rdi, [rip+delta_job]        # the 32 value heads on all threads
     mov esi, 16
     mov edx, 16
@@ -1857,6 +1863,10 @@ delta_job:
     lea r12, [rsi+rdi]
     lea rbp, [rdx+rdi]
     mov r8, [rip+dj_ws]
+    mov r10, [rip+dj_nt]
+    test qword ptr [rip+dj_dst], 31
+    jz 1f
+    xor r10d, r10d
 1:  mov r13, r12
     shl r13, 16
     mov r9, r13
@@ -1898,6 +1908,8 @@ delta_job:
     vxorps ymm0, ymm0, ymm0
     vxorps ymm1, ymm1, ymm1
     xor ecx, ecx
+    test r10d, r10d
+    jnz 40f
 4:  vmulps ymm2, ymm7, [r13+rcx]
     vmulps ymm3, ymm6, [r15+rcx]
     vaddps ymm2, ymm2, ymm3
@@ -1913,6 +1925,23 @@ delta_job:
     add ecx, 64
     cmp ecx, 512
     jb 4b
+    jmp 41f
+40: vmulps ymm2, ymm7, [r13+rcx]
+    vmulps ymm3, ymm6, [r15+rcx]
+    vaddps ymm2, ymm2, ymm3
+    vmovntps [r9+rcx], ymm2
+    vmulps ymm2, ymm2, [r14+rcx]
+    vaddps ymm0, ymm0, ymm2
+    vmulps ymm4, ymm7, [r13+rcx+32]
+    vmulps ymm5, ymm6, [r15+rcx+32]
+    vaddps ymm4, ymm4, ymm5
+    vmovntps [r9+rcx+32], ymm4
+    vmulps ymm4, ymm4, [r14+rcx+32]
+    vaddps ymm1, ymm1, ymm4
+    add ecx, 64
+    cmp ecx, 512
+    jb 40b
+41:
     vaddps ymm0, ymm0, ymm1
     vextractf128 xmm1, ymm0, 1
     vaddps xmm0, xmm0, xmm1
@@ -1928,6 +1957,7 @@ delta_job:
     inc r12
     cmp r12, rbp
     jb 1b
+    sfence
     pop r15
     pop r14
     pop r13
