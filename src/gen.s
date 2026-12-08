@@ -3,6 +3,14 @@
 
 .equ TOPK_MAX, 256
 .equ N_CK, 16                       # state checkpoints kept
+.equ N_PARK, 4                      # sequences kept besides the current one
+.equ PARK_MIN, 1024                 # a sequence is kept when a prompt would overwrite this many
+                                    # of its tokens or more
+.equ PK_IDS, 0                      # a kept sequence: its ids,
+.equ PK_CKPOS, MAX_CTX*4            # its checkpoint tables,
+.equ PK_CKAGE, PK_CKPOS + N_CK*8
+.equ PK_STATE, PK_CKAGE + N_CK*8    # its committed state; then (pk_ck) the N_CK checkpoints
+                                    # and (pk_ctx) the caches indexed by position
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
 
 .data
@@ -50,6 +58,13 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm ck_age, N_CK*8               # counter value when it was taken
 .lcomm ck_mem, 8                    # N_CK saved states
 .lcomm ck_clock, 8
+.lcomm park_n, N_PARK*8             # length of every kept sequence, 0 = none
+.lcomm park_age, N_PARK*8           # ck_clock when it was kept
+.lcomm park_mem, N_PARK*8
+.lcomm pk_ck, 8                     # offsets in a kept sequence, see PK_STATE
+.lcomm pk_ctx, 8
+.globl park_resumed
+.lcomm park_resumed, 8              # length of the kept sequence the last park_switch went back to, or 0
 .equ NG_BITS, 17
 .lcomm ng_tab, (1 << NG_BITS)*4     # copy drafts: hash of 4 tokens -> index after their last occurrence
 .lcomm ng_done, 8                   # the sequence is in ng_tab up to here
@@ -64,7 +79,7 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm cand_p, TOPK_MAX*4
 
 .text
-.globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next
+.globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next, park_switch
 
 # Allocate the checkpoint memory.  Call once, after model_init.
 gen_init:
@@ -72,6 +87,24 @@ gen_init:
     imul rdi, rdi, N_CK
     call alloc
     mov [rip+ck_mem], rax
+    mov rax, [rip+state_size]       # memory of the kept sequences (used as they grow)
+    add rax, PK_STATE
+    mov [rip+pk_ck], rax
+    mov rcx, [rip+state_size]
+    imul rcx, rcx, N_CK
+    add rax, rcx
+    mov [rip+pk_ctx], rax
+    push rbx
+    xor ebx, ebx
+1:  mov rdi, [rip+pk_ctx]
+    add rdi, [rip+ctx_size]
+    call alloc
+    lea rcx, [rip+park_mem]
+    mov [rcx+rbx*8], rax
+    inc ebx
+    cmp ebx, N_PARK
+    jb 1b
+    pop rbx
     # fall through
 # Forget the sequence and its checkpoints.  Clobbers rax, rcx, rdi.
 gen_reset:
@@ -157,6 +190,206 @@ gen_rewind:
     mov [rip+n_past], rax
     mov qword ptr [rip+cur_logits], 0
     mov qword ptr [rip+ng_done], 0  # see ng_sync
+    ret
+
+# ---- kept sequences ----
+# A server that talks to several conversations in turn would process each prompt from the
+# start again, because a prompt that does not continue the current sequence overwrites it.
+# So up to N_PARK sequences are kept besides the current one, each with its ids, its
+# committed state, its checkpoints and its part of the caches indexed by position: a copy
+# of everything, and going back to it is a copy back, so the model computes exactly what
+# it would have computed had the sequence never been left.
+
+# Before a prompt is matched against the current sequence.  rsi = its ids, rdx = their
+# number, rcx = the length of the part it shares with the current sequence.  If a kept
+# sequence shares more, that one becomes the current sequence: -> rax = 1, and the caller
+# matches again.  The current sequence is kept first when the prompt (or the sequence
+# coming back) would overwrite PARK_MIN of its tokens or more; the oldest kept one gives
+# way.  -> rax = 0: the current sequence stays.  Clobbers all caller-saved registers.
+park_switch:
+    push rbx
+    push r12
+    push r13
+    mov r12, rcx
+    mov qword ptr [rip+park_resumed], 0
+    mov rbx, -1                     # the kept sequence with the longest common part
+    xor r13d, r13d
+    xor r8d, r8d
+1:  lea r9, [rip+park_n]
+    mov r10, [r9+r8*8]
+    test r10, r10
+    jz 3f
+    cmp r10, rdx
+    cmova r10, rdx
+    lea r9, [rip+park_mem]
+    mov r9, [r9+r8*8]
+    xor r11d, r11d
+2:  cmp r11, r10
+    jae 21f
+    mov edi, [rsi+r11*4]
+    cmp edi, [r9+r11*4]
+    jne 21f
+    inc r11
+    jmp 2b
+21: cmp r11, r13
+    jbe 3f
+    mov r13, r11
+    mov rbx, r8
+3:  inc r8
+    cmp r8, N_PARK
+    jb 1b
+    cmp r13, r12
+    ja 4f
+    mov rbx, -1                     # none shares more: the current sequence stays
+4:  mov rax, [rip+seq_n]
+    sub rax, r12
+    cmp rax, PARK_MIN
+    jb 5f
+    mov rdi, rbx
+    call park_save
+5:  xor eax, eax
+    cmp rbx, -1
+    je 6f
+    mov rdi, rbx
+    call park_load
+    mov eax, 1
+6:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# Keep the current sequence: in a free place, else in the oldest one; never in place rdi.
+# Clobbers all caller-saved registers.
+park_save:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, -1
+    mov r8, -1
+    xor ecx, ecx
+1:  cmp rcx, r12
+    je 3f
+    lea rax, [rip+park_n]
+    cmp qword ptr [rax+rcx*8], 0
+    jne 2f
+    mov rbx, rcx
+    jmp 4f
+2:  lea rax, [rip+park_age]
+    mov rdx, [rax+rcx*8]
+    cmp rdx, r8
+    jae 3f
+    mov r8, rdx
+    mov rbx, rcx
+3:  inc rcx
+    cmp rcx, N_PARK
+    jb 1b
+4:  lea rax, [rip+park_mem]
+    mov r13, [rax+rbx*8]
+    lea rsi, [rip+seq]
+    lea rdi, [r13+PK_IDS]
+    mov rcx, [rip+seq_n]
+    rep movsd
+    lea rsi, [rip+ck_pos]
+    lea rdi, [r13+PK_CKPOS]
+    mov ecx, N_CK
+    rep movsq
+    lea rsi, [rip+ck_age]
+    lea rdi, [r13+PK_CKAGE]
+    mov ecx, N_CK
+    rep movsq
+    lea rdi, [r13+PK_STATE]
+    call state_save
+    xor r12d, r12d                  # the checkpoints in use
+5:  lea rax, [rip+ck_pos]
+    cmp qword ptr [rax+r12*8], -1
+    je 6f
+    mov rcx, [rip+state_size]
+    mov rsi, rcx
+    imul rsi, r12
+    mov rdi, rsi
+    add rsi, [rip+ck_mem]
+    add rdi, r13
+    add rdi, [rip+pk_ck]
+    shr rcx, 3
+    rep movsq
+6:  inc r12
+    cmp r12, N_CK
+    jb 5b
+    mov rdi, r13
+    add rdi, [rip+pk_ctx]
+    mov rdx, [rip+seq_n]
+    call ctx_save
+    mov rax, [rip+seq_n]
+    lea rcx, [rip+park_n]
+    mov [rcx+rbx*8], rax
+    mov rax, [rip+ck_clock]
+    inc rax
+    mov [rip+ck_clock], rax
+    lea rcx, [rip+park_age]
+    mov [rcx+rbx*8], rax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# The kept sequence in place rdi becomes the current one; its place is free afterwards.
+# The logits of its end are not kept.  Clobbers all caller-saved registers.
+park_load:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    lea rax, [rip+park_mem]
+    mov r13, [rax+rbx*8]
+    lea rax, [rip+park_n]
+    mov r12, [rax+rbx*8]
+    lea rsi, [r13+PK_IDS]
+    lea rdi, [rip+seq]
+    mov rcx, r12
+    rep movsd
+    lea rsi, [r13+PK_CKPOS]
+    lea rdi, [rip+ck_pos]
+    mov ecx, N_CK
+    rep movsq
+    lea rsi, [r13+PK_CKAGE]
+    lea rdi, [rip+ck_age]
+    mov ecx, N_CK
+    rep movsq
+    lea rsi, [r13+PK_STATE]
+    call state_restore
+    xor r14d, r14d
+1:  lea rax, [rip+ck_pos]
+    cmp qword ptr [rax+r14*8], -1
+    je 2f
+    mov rcx, [rip+state_size]
+    mov rdi, rcx
+    imul rdi, r14
+    mov rsi, rdi
+    add rdi, [rip+ck_mem]
+    add rsi, r13
+    add rsi, [rip+pk_ck]
+    shr rcx, 3
+    rep movsq
+2:  inc r14
+    cmp r14, N_CK
+    jb 1b
+    mov rsi, r13
+    add rsi, [rip+pk_ctx]
+    mov rdx, r12
+    call ctx_load
+    mov [rip+seq_n], r12
+    mov [rip+n_past], r12
+    mov [rip+park_resumed], r12
+    mov qword ptr [rip+cur_logits], 0
+    mov qword ptr [rip+ng_done], 0  # see ng_sync
+    lea rax, [rip+park_n]
+    mov qword ptr [rax+rbx*8], 0
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 # Append tokens to the sequence and run them through the model.

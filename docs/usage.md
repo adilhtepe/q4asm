@@ -24,7 +24,8 @@ Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95 (t
 in the model file), thinking off. The `model` field of a request is not checked.
 
 Each request prints one line on stderr: prompt tokens, how many came from the cache, the
-times, tokens per second, and the drafts accepted so far.
+times, tokens per second, and the drafts accepted so far; and a line more when it went
+back to a kept conversation.
 
 Connecting an agent framework: any client of the OpenAI chat API works. For OpenClaw, add
 this provider under `models.providers` of `openclaw.json` and name
@@ -89,6 +90,9 @@ get slower.
 - A prompt that does not continue the previous one goes back to the last state checkpoint
   inside the common part (one every 256 tokens of a prompt and one at its end, the 16 most
   recent are kept), else to the start. The same prompt again costs nothing.
+- Up to four conversations besides the current one are kept with all they have in the
+  model ([D25](decisions.md#d25)): a prompt that continues one of them brings it back and
+  processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB.
 - When the client closes the connection, the request stops (llama.cpp does the same).
 - `stop` strings, `tool_choice`, `n`, `logprobs`, `response_format` and image parts are not
   implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).

@@ -50,7 +50,7 @@ Status and next steps: [plan.md](plan.md).
 | `src/vec.s` | RMS norm, element-wise silu / sigmoid / scale / swiglu, whole-tensor dequantization, half-precision rounding |
 | `src/model.s` | Tensor lookup per block, weight placement (`model_localize`), workspaces and state sets, the batched forward pass (`fwd_batch`, `fwd_commit`), the indexer and sparse attention, dump records, the forced-expert test hook |
 | `src/tok.s`, `src/unitab.inc` | Tokenizer: tables from the model file, pre-tokenizer, BPE; Unicode classes (generated data) |
-| `src/gen.s` | Committed token sequence, `gen_feed`, the sampler |
+| `src/gen.s` | Committed token sequence, `gen_feed`, checkpoints, kept sequences (`park_switch`, [D25](decisions.md#d25)), the sampler |
 | `src/json.s` | JSON reading and writing |
 | `src/chat.s` | Chat template, request parameters, prefix reuse, generation loop, tool calls, streaming |
 | `src/http.s` | Socket, request reading, routes |

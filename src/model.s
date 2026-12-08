@@ -376,6 +376,7 @@ o_logits:   .quad O_logits
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
 .globl n_vocab, n_past, ws_base, model_reset, state_save, state_restore, state_size, state_hash
+.globl ctx_save, ctx_load, ctx_size
 
 # Open the dump file.  rdi = path.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
 dump_open:
@@ -3764,6 +3765,60 @@ state_restore:
     mov [rip+prev1], rax
     mov rax, [rsi+8]
     mov [rip+prev2], rax
+    ret
+
+# The caches indexed by position (K and V of the ten full-attention blocks and of the MTP
+# block, and their pooled indexer keys) of the first rdx positions: ctx_save copies them
+# to rdi, ctx_load back from rsi; there they lie packed, block after block.  With
+# state_save / state_restore this is all a sequence of rdx tokens has in the model.
+# ctx_size: bytes of the copy for MAX_CTX positions.
+# Clobber rax, rcx, rdx, rsi, rdi, r8, r9, r10.
+.equ CTX_BLK, 2*MAX_CTX*1024 + (MAX_CTX/4)*512
+.section .rodata
+ctx_size: .quad 11*CTX_BLK
+.text
+ctx_save:
+    xor r10d, r10d
+    mov r9, rdi
+    jmp 1f
+ctx_load:
+    mov r10d, 1
+    mov r9, rsi
+1:  mov r8d, 3
+2:  lea rax, [rip+st_a]
+    mov rax, [rax+r8*8]
+    mov rcx, rdx
+    shl rcx, 10
+    call 9f
+    lea rax, [rip+st_b]
+    mov rax, [rax+r8*8]
+    mov rcx, rdx
+    shl rcx, 10
+    call 9f
+    lea rax, [rip+st_p]
+    mov rax, [rax+r8*8]
+    lea rcx, [rdx+3]
+    shr rcx, 2
+    shl rcx, 9
+    call 9f
+    cmp r8d, 40
+    je 3f
+    add r8d, 4
+    cmp r8d, N_LAYER
+    jb 2b
+    mov r8d, 40
+    jmp 2b
+3:  ret
+9:  test r10d, r10d                 # rcx bytes between the cache at rax and the copy at r9
+    jnz 8f
+    mov rsi, rax
+    mov rdi, r9
+    jmp 7f
+8:  mov rsi, r9
+    mov rdi, rax
+7:  add r9, rcx
+    shr rcx, 3
+    rep movsq
     ret
 
 # For tests: a checksum of the pooled indexer keys of all complete pools of the sequence,

@@ -197,6 +197,37 @@ b1 = chat(c1)
 case("same request again gives the same answer",
      b1["choices"][0]["message"]["content"] == a1["choices"][0]["message"]["content"])
 
+# ---- two conversations in turn: the one that is left is kept ---------------------------------
+docA = " ".join("Record %d: the depot at mile %d holds %d crates." % (i, 3 * i + 1, 7 * i % 23) for i in range(130))
+docB = " ".join("Entry %d: the station at kilometre %d stores %d barrels." % (i, 5 * i + 2, 11 * i % 19) for i in range(130))
+kA1 = {"messages": [{"role": "system", "content": docA},
+                    {"role": "user", "content": "How many crates does the depot of record 7 hold? Answer with the number."}],
+       "temperature": 0, "max_tokens": 16}
+rA1 = chat(kA1)
+kA2 = json.loads(json.dumps(kA1))
+kA2["messages"] += [rA1["choices"][0]["message"], {"role": "user", "content": "And record 12?"}]
+rA2 = chat(kA2)                     # the answer of a conversation that was never left
+kB1 = {"messages": [{"role": "system", "content": docB},
+                    {"role": "user", "content": "How many barrels does the station of entry 6 store? Answer with the number."}],
+       "temperature": 0, "max_tokens": 16}
+rB1 = chat(kB1)
+case("another conversation starts from its own prompt",
+     rB1["usage"]["prompt_tokens_details"]["cached_tokens"] < 64 and rB1["usage"]["prompt_tokens"] > 1500,
+     str(rB1["usage"]))
+rA2b = chat(kA2)
+cached = rA2b["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("the first conversation comes back from where it was kept",
+     cached >= rA1["usage"]["prompt_tokens"], "%d cached of %d" % (cached, rA2b["usage"]["prompt_tokens"]))
+case("and answers as if it had never been left",
+     rA2b["choices"][0]["message"]["content"] == rA2["choices"][0]["message"]["content"],
+     "%r, %r" % (rA2b["choices"][0]["message"]["content"], rA2["choices"][0]["message"]["content"]))
+kB2 = json.loads(json.dumps(kB1))
+kB2["messages"] += [rB1["choices"][0]["message"], {"role": "user", "content": "And entry 3?"}]
+rB2 = chat(kB2)
+cached = rB2["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("the second conversation comes back as well",
+     cached >= rB1["usage"]["prompt_tokens"] - 8, "%d cached of %d" % (cached, rB2["usage"]["prompt_tokens"]))
+
 # ---- malformed requests ------------------------------------------------------------------------
 if HOSTILE:
     post = b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"

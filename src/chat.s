@@ -45,6 +45,7 @@
 .lcomm max_new, 8
 .lcomm n_new, 8
 .lcomm n_cached, 8
+.lcomm n_resumed, 8                 # length of the kept sequence this request went back to, or 0
 .lcomm pe_logits, 8                # logits after the prompt of the last request
 .lcomm pe_pos, 8                   # length of that prompt; 0 = none
 .lcomm t_start, 8
@@ -1572,6 +1573,8 @@ chat_complete:
     mov rax, [rip+n_ids]
     cmp rax, MAX_CTX-1
     jae .Ltoolong
+    mov qword ptr [rip+n_resumed], 0
+100:mov rax, [rip+n_ids]
     mov rsi, [rip+ids]              # tokens the sequence already holds
     lea rdi, [rip+seq]
     mov rcx, [rip+seq_n]
@@ -1579,12 +1582,22 @@ chat_complete:
     cmova rcx, rax
     xor ebx, ebx
 10: cmp rbx, rcx
-    jae 11f
+    jae 101f
     mov edx, [rsi+rbx*4]
     cmp edx, [rdi+rbx*4]
-    jne 11f
+    jne 101f
     inc rbx
     jmp 10b
+101:mov rsi, [rip+ids]              # a prompt of another conversation: the current sequence
+    mov rdx, [rip+n_ids]            # is kept, and a kept one that the prompt continues comes
+    mov rcx, rbx                    # back (park_switch in gen.s)
+    call park_switch
+    test rax, rax
+    jz 11f
+    mov rax, [rip+park_resumed]
+    mov [rip+n_resumed], rax
+    mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence that was left
+    jmp 100b
 11: cmp rbx, [rip+seq_n]            # the cache must be a prefix of the prompt ...
     jne 12f
     cmp rbx, [rip+n_ids]            # ... and when it is all of it, its logits must be there
@@ -1854,7 +1867,15 @@ log_request:
     call rb_u64
     lea rsi, [rip+lg_nl]
     call rb_cstr
-    mov eax, SYS_write
+    cmp qword ptr [rip+n_resumed], 0
+    je 2f
+    lea rsi, [rip+lg_resumed]
+    call rb_cstr
+    mov rax, [rip+n_resumed]
+    call rb_u64
+    lea rsi, [rip+lg_tokens]
+    call rb_cstr
+2:  mov eax, SYS_write
     mov edi, 2
     mov rsi, [rip+rbuf]
     mov rdx, [rip+rb_p]
@@ -1996,5 +2017,7 @@ lit57: .asciz " cached) in "
 lit58: .asciz " ms; generated "
 lit59: .asciz " tokens in "
 lit60: .asciz " ms = "
+lg_resumed: .asciz "       went back to a kept sequence of "
+lg_tokens: .asciz " tokens\n"
 lit61: .asciz "."
 lit62: .asciz " tokens/s\n"

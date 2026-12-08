@@ -521,3 +521,35 @@ the 47, 11.5 are the main thread working alone.
   6.42). And tiles of rows that stay in the second-level cache, each for a group of
   activations at a time: 7.0 to 7.4 cycles per block and activation with 32 activations
   where a run per activation takes 6.2.
+- The helpers for larger batches, tried after the steps above: the work per token of
+  batches of up to 5, 8 or 16 tokens through `pool_pair` instead of the row job. Passes of
+  four and five tokens the same within 1%, of eight and sixteen 2 to 4% slower. The
+  limit stays at three tokens.
+
+<a id="d25"></a>**D25 - Several conversations are kept (2026-12-08).** The engine was made
+the default model of the agent framework on the development server and the framework was
+started again. Its first hour showed what no benchmark of this project had: two of its
+sessions took turns, with prompts of 38,000 to 49,000 tokens, and the server held one
+sequence. Each prompt overwrote the other session's sequence from the end of what they
+share (about 3,000 tokens), so every turn processed its whole prompt: 567 to 741 seconds
+of prompt for 120 to 300 generated tokens. llama.cpp's server keeps several prompts in
+host memory for this. The default was set back to the llama.cpp server the same hour.
+
+Chosen: the server keeps up to four sequences besides the current one (`N_PARK`). When a
+prompt would overwrite 1024 tokens or more of the current sequence (`PARK_MIN`), the
+sequence is copied aside first: its token ids, its committed state, the checkpoints in
+use and the attention caches of its positions (K, V and pooled keys of the eleven blocks
+that have them, 22 KB per token). When a prompt shares more tokens with a kept sequence
+than with the current one, the kept one is copied back and is the current sequence
+again; the matching of the prompt then runs as before. The oldest kept sequence gives
+way. A copy of everything was chosen over switching pointers because every routine of
+the model addresses the one set of caches; a sequence of 48,000 tokens is about 2.2 GB
+(1.15 GB of caches, 1 GB of checkpoints), copied in a second or two, against ten minutes
+of processing. The memory is address space until a sequence is kept; on the development
+server it comes from the second processor socket, where there is room.
+
+Nothing in the model changes: going back is a copy of what was there, so the tokens that
+follow are those of a conversation that was never left. T-SRV checks this through the
+server: a conversation of 2,476 tokens, another one of 2,575, the first again: 2,442
+tokens from the cache where there were none before, prompt in 1.3 s instead of 20 s, and
+the same answer as before the other conversation came.

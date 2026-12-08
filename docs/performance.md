@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D24), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D25), and those
 files own the numbers.
 
 ## Where it stands

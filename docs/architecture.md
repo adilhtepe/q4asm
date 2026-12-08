@@ -77,7 +77,7 @@ sequenceDiagram
     H->>T: parsed request
     T->>T: render the chat template, tokenize
     T->>G: prompt tokens
-    G->>G: keep the common prefix with the last request,<br/>or go back to a state checkpoint
+    G->>G: bring back a kept conversation if the prompt continues one,<br/>keep the common prefix, or go back to a state checkpoint
     loop the rest of the prompt, in batches
         G->>M: fwd_batch (up to 32 tokens)
     end
@@ -101,6 +101,13 @@ Points worth knowing:
   A prompt that continues it processes only the new tokens. A prompt that shares only a
   part goes back to a state checkpoint inside the common part: one is saved every 256
   tokens of a prompt and one at its end, and the 16 most recent are kept.
+- **Several conversations.** A prompt that would overwrite 1024 tokens or more of the
+  current sequence belongs to another conversation. The current sequence is then kept:
+  its tokens, its state, its checkpoints and its part of the attention caches are copied
+  aside, for up to four sequences, the oldest giving way. A prompt that continues a kept
+  sequence brings it back by the reverse copy, and the model goes on exactly as if it had
+  never left (`park_switch` in `gen.s`, [D25](decisions.md#d25)). An agent framework that
+  runs two sessions in turn pays a second or two per change instead of the whole prompt.
 - **One request at a time.** Others wait in the connection queue. A client that closes
   the connection stops its request.
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
@@ -239,6 +246,7 @@ T-SPEC checks exactly that. When too few drafts are accepted, drafting pauses fo
 | State sets | 17 sets of about 66 MB | written by the threads that update them |
 | Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 98,304 tokens |
 | Checkpoints | 16 copies of a state set | allocated at start |
+| Kept sequences | up to 4; each its attention caches (22 KB per token) and its checkpoints (up to 1 GB) | address space at start, memory as they are used |
 
 There is no allocator: memory comes from `mmap`, everything is allocated at
 start, and nothing is freed while the program runs.
