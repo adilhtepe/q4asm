@@ -1,11 +1,12 @@
-# systemd user unit for the q4asm server.  Replace the four paths below, copy the file to
-# ~/.config/systemd/user/, then
-# `systemctl --user daemon-reload && systemctl --user enable --now q4asm`.
+# systemd user unit for the q4asm server as it runs on the development server (copy to
+# ~/.config/systemd/user/, then `systemctl --user daemon-reload && systemctl --user enable --now q4asm`).
+# The binary is an installed copy of a tested build, so that work in the repository does
+# not change what is served.
 [Unit]
 Description=q4asm: Qwen4-35B-A3B inference server in assembly (127.0.0.1:8189, OpenAI chat API)
 
 [Service]
-ExecStart=/path/to/q4asm -k /path/to/state/kept.bin -K 600 serve 8189 /path/to/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf /path/to/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00002-of-00002.gguf
+ExecStart=/home/claude/.local/lib/q4asm/q4asm -k /home/claude/.local/state/q4asm/kept.bin -K 600 serve 8189 /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00002-of-00002.gguf
 # On SIGTERM, and after ten idle minutes (-K), the server writes the conversations it
 # keeps to the file of -k (a few GB).
 # Optional, after -K: -M /path/to/mtp-Qwen4-35B-A3B-Q5_K.gguf takes the draft block from
