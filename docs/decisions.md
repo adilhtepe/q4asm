@@ -536,7 +536,7 @@ of prompt for 120 to 300 generated tokens. llama.cpp's server keeps several prom
 host memory for this. The default was set back to the llama.cpp server the same hour.
 
 Chosen: the server keeps up to four sequences besides the current one (`N_PARK`). When a
-prompt would overwrite 1024 tokens or more of the current sequence (`PARK_MIN`), the
+prompt would overwrite 256 tokens or more of the current sequence (`PARK_MIN`), the
 sequence is copied aside first: its token ids, its committed state, the checkpoints in
 use and the attention caches of its positions (K, V and pooled keys of the eleven blocks
 that have them, 22 KB per token). When a prompt shares more tokens with a kept sequence
@@ -553,3 +553,11 @@ follow are those of a conversation that was never left. T-SRV checks this throug
 server: a conversation of 2,476 tokens, another one of 2,575, the first again: 2,442
 tokens from the cache where there were none before, prompt in 1.3 s instead of 20 s, and
 the same answer as before the other conversation came.
+
+Through the agent framework itself, two of its sessions in turn (2026-12-08, build
+e3c995f, one-word answers): the first prompt of the first session, 17,118 tokens, 258 s;
+the other session 7.7 s (its prompt shares 15,360 tokens with the first); the first
+again 5.2 s with 17,119 of 17,393 tokens from the kept sequence; the other again 11 s.
+That last one had not been kept, because the first session's prompt overwrote fewer than
+the 1024 tokens `PARK_MIN` then asked for, and processed 691 tokens again. Keeping a
+sequence of that size takes about 1.5 s, so the limit is 256 tokens now.

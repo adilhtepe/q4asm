@@ -101,7 +101,7 @@ Points worth knowing:
   A prompt that continues it processes only the new tokens. A prompt that shares only a
   part goes back to a state checkpoint inside the common part: one is saved every 256
   tokens of a prompt and one at its end, and the 16 most recent are kept.
-- **Several conversations.** A prompt that would overwrite 1024 tokens or more of the
+- **Several conversations.** A prompt that would overwrite 256 tokens or more of the
   current sequence belongs to another conversation. The current sequence is then kept:
   its tokens, its state, its checkpoints and its part of the attention caches are copied
   aside, for up to four sequences, the oldest giving way. A prompt that continues a kept

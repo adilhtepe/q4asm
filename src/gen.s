@@ -4,8 +4,9 @@
 .equ TOPK_MAX, 256
 .equ N_CK, 16                       # state checkpoints kept
 .equ N_PARK, 4                      # sequences kept besides the current one
-.equ PARK_MIN, 1024                 # a sequence is kept when a prompt would overwrite this many
-                                    # of its tokens or more
+.equ PARK_MIN, 256                  # a sequence is kept when a prompt would overwrite this many
+                                    # of its tokens or more (keeping costs a second or two, as
+                                    # much as processing 100 tokens)
 .equ PK_IDS, 0                      # a kept sequence: its ids,
 .equ PK_CKPOS, MAX_CTX*4            # its checkpoint tables,
 .equ PK_CKAGE, PK_CKPOS + N_CK*8
