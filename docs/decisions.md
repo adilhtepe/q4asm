@@ -249,11 +249,11 @@ Tried and not adopted, each measured on the same runs:
   weights landed on one node and a pass took 70% longer. Binding each copying thread to
   its node did not help: the expert matrices are smaller than 2 MiB and their two halves
   belong to different nodes.
-- Finer chunks for large products, a count of finished rows per node instead of one
-  shared count, no stealing between the nodes: within 0.5% of the build without them. The
-  main thread waits about 10% of the time for the last thread of a product; the threads
-  start within 2 microseconds of each other and end, on average, together, so this is the
-  spread of the last chunk, not a late start.
+- Eight chunks a thread for the largest products, a count of finished rows per node
+  instead of one shared count, no stealing between the nodes: within 0.5% of the build
+  without them. The main thread waits about 10% of the time for the last thread of a
+  product; the threads start within 2 microseconds of each other and end, on average,
+  together, so this is the spread of the last chunk, not a late start.
 - Asking for the K and V cells ahead of time (prefetch): no change; the cost was the
   cache conflict described above, not the latency of memory.
 
@@ -266,3 +266,25 @@ tokens/s), the kernels alone on one large tensor at 82-88% of it. So the owner's
 tokens/s on new text is the theoretical ceiling of this server for these weights, not a
 reachable speed; beyond the few percent listed under Next in [plan.md](plan.md), more
 needs fewer bytes per token, that is, other weights.
+
+<a id="d21"></a>**D21 - Second round of small measures (2026-12-08, the owner chose to go
+on with them).** Adopted: four chunks a thread already for products from 512 KB (two from
+256 KB; before: from 8 MB and 2 MB). The wait of the main thread for the last chunk falls
+by 12%, generation with drafts gains 1% (two alternating runs), plain passes are
+unchanged. And products of the same input run as one job (`prod_multi` in `model.s`): the
+router with the gate of the shared expert, up with gate of the shared expert, q with k
+and v, the two indexer projections. That is about 100 of the 570 jobs of a pass less;
+plain passes and generation with drafts gain 1.1-1.5%, after a short prompt and after a
+long one, with the state checksums unchanged. Measured and not adopted:
+- Fewer rows for the draft head of the MTP block (32768, 16384 instead of 65536): 2-4%
+  slower on English prose, no clear change on Turkish and on code.
+- 48.8% instead of half of the rows of every matrix for node 0, whose threads need 5%
+  longer for the same rows: no change.
+- Multiplying f32 rows where they lie instead of copying them first: 2% on the router
+  product alone, nothing overall.
+- The lossy option, see [D14](#d14).
+- Draft thresholds (300 greedy tokens each of an essay, of Turkish prose and of code,
+  alternating runs): a second draft after a first of probability 0.90 instead of 0.99
+  makes code 3% faster and Turkish 1% slower, the essay the same; a first draft from
+  0.45 instead of 0.55, three drafts instead of two, or both: no gain or slower. The
+  defaults stay. Acceptance of the drafts in these runs: essay 81%, Turkish 59%, code 87%.

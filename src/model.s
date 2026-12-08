@@ -1086,6 +1086,78 @@ prod_dense:
     pop rbx
     ret
 
+# Several products of the same x in one job: y_k,t = W_k x_t for every tensor k of a list
+# and every token t.  A job costs the same few microseconds however small it is, and the
+# main thread waits for its last chunk, so two small products are cheaper as one.
+# rdi = list of pairs {tensor entry, workspace offset of y}, rsi = workspace offset of x,
+# rcx = pairs (> 0).  The tensors must have one element type and one row length; a list
+# that does not is done one product after the other.  Clobbers all caller-saved registers.
+prod_multi:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r13, rsi
+    mov r15, rcx
+    mov rax, [rbx]                  # one type, one row length?
+    mov r8d, [rax+T_TYPE]
+    mov r9, [rax+T_DIMS]
+    mov rcx, r15
+    mov rdx, rbx
+1:  mov rax, [rdx]
+    cmp r8d, [rax+T_TYPE]
+    jne 5f
+    cmp r9, [rax+T_DIMS]
+    jne 5f
+    add rdx, 16
+    dec rcx
+    jnz 1b
+    PROF_ON P_MATVEC
+    mov rdi, [rbx]
+    call mv_begin
+    mov qword ptr [rip+mv_post], 0
+    mov [rip+tp_a], r13
+    TPAR_BEGIN
+    mov rsi, [rip+tp_a]
+    add rsi, rbp
+    mov rdi, r12
+    jmp mv_act
+    TPAR_END
+2:  mov rdi, [rbx]
+    mov r14, [rbx+8]
+    xor esi, esi
+    mov rdx, [rdi+T_DIMS+8]
+    call mv_seg
+    TLOOP
+    mov rdi, r12
+    lea rsi, [rbp+r14]
+    call mv_pair
+    TNEXT
+    add rbx, 16
+    dec r15
+    jnz 2b
+    call mv_run
+    PROF_OFF P_MATVEC
+    jmp 9f
+5:  mov rdi, [rbx]
+    mov rsi, r13
+    mov rdx, [rbx+8]
+    xor ecx, ecx
+    call prod_dense
+    add rbx, 16
+    dec r15
+    jnz 5b
+9:  pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 # Hyper-connection mix (SPEC.md 3.1, 3.3) for every token: R -> xm, and inj when the down
 # tensor has 260 rows.  rdi = norm, rsi = down or down_inject, rdx = up (tensor entries).
 # Clobbers all caller-saved registers.
@@ -1210,11 +1282,18 @@ ffn:
     push r12
     push r13
     push r14
+    sub rsp, 32                     # router logits and the gate of the shared expert
     LT rdi, X_FGI
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_lg
+    LT rdi, X_FGIS
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_sgate
+    mov rdi, rsp
     mov esi, O_xm
-    mov edx, O_lg
-    xor ecx, ecx
-    call prod_dense
+    mov ecx, 2
+    call prod_multi
+    add rsp, 32
     TPAR_BEGIN
     DUMPW d_mlogits, lg, 256
     lea rsi, [rbp+O_lg]
@@ -1450,16 +1529,18 @@ ffn:
     jb 1b
     DUMPW d_mout, moe, D
     TPAR_END
-    LT rdi, X_FUS                   # shared expert
-    mov esi, O_xm
-    mov edx, O_eu
-    xor ecx, ecx
-    call prod_dense
+    sub rsp, 32                     # shared expert: up and gate
+    LT rdi, X_FUS
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_eu
     LT rdi, X_FGS
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_eg
+    mov rdi, rsp
     mov esi, O_xm
-    mov edx, O_eg
-    xor ecx, ecx
-    call prod_dense
+    mov ecx, 2
+    call prod_multi
+    add rsp, 32
     TPAR_BEGIN
     lea rsi, [rbp+O_eg]
     lea rdx, [rbp+O_eu]
@@ -1469,11 +1550,6 @@ ffn:
     LT rdi, X_FDS
     mov esi, O_eg
     mov edx, O_ex
-    xor ecx, ecx
-    call prod_dense
-    LT rdi, X_FGIS
-    mov esi, O_xm
-    mov edx, O_sgate
     xor ecx, ecx
     call prod_dense
     TPAR_BEGIN
@@ -1834,36 +1910,36 @@ full_attn:
     add rax, [rip+bt]
     cmp rax, MAX_CTX
     ja .Lctx
+    sub rsp, 48                     # q, k and v in one job
     LT rdi, X_AQ
-    mov esi, O_xm
-    mov edx, O_qf
-    xor ecx, ecx
-    call prod_dense
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_qf
     LT rdi, X_AK
-    mov esi, O_xm
-    mov edx, O_kf
-    xor ecx, ecx
-    call prod_dense
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_kf
     LT rdi, X_AV
+    mov [rsp+32], rdi
+    mov qword ptr [rsp+40], O_vf
+    mov rdi, rsp
     mov esi, O_xm
-    mov edx, O_vf
-    xor ecx, ecx
-    call prod_dense
-    LT rdi, X_IKP
-    mov esi, O_xm
-    mov edx, O_kr
-    xor ecx, ecx
-    call prod_dense
-    mov rax, [rip+n_past]           # the indexer query matters only past 512 full pools
+    mov ecx, 3
+    call prod_multi
+    LT rdi, X_IKP                   # the indexer key, and with it the indexer query, which
+    mov [rsp], rdi                  # matters only past 512 full pools
+    mov qword ptr [rsp+8], O_kr
+    LT rdi, X_IQP
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_iq
+    mov ecx, 1
+    mov rax, [rip+n_past]
     add rax, [rip+bt]
     cmp rax, 2052
     jb 20f
-    LT rdi, X_IQP
+    mov ecx, 2
+20: mov rdi, rsp
     mov esi, O_xm
-    mov edx, O_iq
-    xor ecx, ecx
-    call prod_dense
-20:
+    call prod_multi
+    add rsp, 48
     TLOOP
     LT rdi, X_AQN
     lea rdx, [rip+gam]

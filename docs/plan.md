@@ -7,7 +7,7 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
 | M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; these two checkers not saved |
-| M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
+| M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, which the owner accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
 | M7 | Speed (owner's wish: about 40 tokens/s; production llama.cpp: above 20) | Measured back to back against llama.cpp | 21 tokens/s plain, 22-27 with speculative decoding; 46 on text that repeats its context; prompt 65 tokens/s; back to back 1.4-2.0 times the production llama.cpp server; the ceiling of the memory bus for new text is about 41. See "Speed", [D12](decisions.md#d12)-[D14](decisions.md#d14), [D20](decisions.md#d20) |
@@ -75,13 +75,14 @@ perplexity 4 to 13% higher ([D14](decisions.md#d14)).
 48 threads (both hardware threads of every core) were tried on a batch of 32: 13% slower
 than 24.
 
-Next, each worth a few percent at most (measured shares of the time of generation):
-(1) tensors stored as BF16 or F32 are converted or copied for every token (`dq_bf16`,
-`dq_f32`, about 2%): convert once at load; (2) the work of one token between the products
-runs on the main thread (norms, quantizing activations, about 8%); (3) the first node
-takes 5% longer for its half of the rows than the second, a split of 49:51 would even
-that out; (4) a Q8_0 kernel for several activations (a third of the processor time of a
-prompt, where the weights are read once for 32 tokens).
+Next, each worth about a percent (measured shares of the time of generation; the
+measures of [D21](decisions.md#d21) are behind us): (1) the work of one token between the
+products runs on the main thread (quantizing activations 2.3%, norms 1.9%, the rest of
+the feed-forward half 1.3%); (2) a Q8_0 kernel for several activations (a third of the
+processor time of a prompt, where the weights are read once for 32 tokens); (3) a rule
+for the second draft that uses the probability of that draft, since 0.90 for the first
+helps code and costs Turkish; (4) a kernel per segment instead of per product, so that
+products of different element types can share a job too (about 120 more jobs a pass).
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 
@@ -114,7 +115,7 @@ Result (2026-12-07, `make check-fwd`):
 | T-FWD5, five tokens, experts forced to the reference | AC3 holds at all five positions; logits within 3.0%, residual streams within 2.9%; 4 of 4255 nodes are above 5% (worst 8.0%, `attn_v` block 23 position 1) |
 | T-FWD5F, five tokens, free expert choice | Same argmax at 4 of 5 positions; position 1 gives 3177 where llama.cpp gives 314, the two are 0.063 apart in the reference logits |
 
-Deviation from the acceptance as fixed above (recorded, not yet confirmed by the owner):
+Deviation from the acceptance as fixed above (accepted by the owner on 2026-12-08):
 
 - AC2 is met only up to near ties, AC1 over several tokens only with the experts forced,
   AC3 over several tokens only up to a near tie. Reason, measured: llama.cpp does not

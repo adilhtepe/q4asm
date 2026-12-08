@@ -7,8 +7,9 @@
 .globl prof, prof2
 .data
 .balign 8
-mv_small:   .quad 2 << 20           # bytes: below this one chunk per thread
-mv_big:     .quad 8 << 20          # bytes: from this on four chunks per thread
+mv_small:   .quad 1 << 18           # bytes: below this one chunk per thread
+mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread (the last
+                                    # chunks of the threads end apart; smaller ones cut that wait)
 .bss
 .lcomm prof2, 32*24
 .lcomm prof, 16*8                   # section timer, see defs.inc
