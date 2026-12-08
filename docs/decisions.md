@@ -636,3 +636,18 @@ static memory it moved the activation buffers and linear attention got 1% slower
 results. The 39,000-token prompt with 300 tokens after it: attention 299,689 to 268,997
 million cycles (10%), which is 2% of the whole; at 3,874 tokens attention gains 2% and the
 whole is unchanged within the spread.
+
+<a id="d27"></a>**D27 - Drafts for the frame of a tool call (2026-12-08, the owner's
+choice among what was left).** The model writes a tool call as
+`<tool_call>`, `<function=NAME>`, `<parameter=KEY>`, the value, `</parameter>`, ...,
+`</function>`, `</tool_call>`. Everything but the values follows from the tool list of
+the request. `tool_expect` in `chat.s` writes, for the call as far as it is written, the
+text that is to be expected next ("\n<function=", the rest of a name once only one tool
+can be meant, the next required parameter the call does not have yet, the closing tags),
+and hands its tokens to `gen_next` (`ext_ids`). If the model's next token is the first of
+them, the others are the drafts of that round. They are verified like every draft, so a
+call with an optional parameter, another order or another tokenization only loses a
+pass; the text is that of plain decoding. The call of the T-SRV request (26 tokens):
+734 and 780 ms before, 698 and 633 ms with it (35 to 39-41 tokens/s); the same call. The
+gain is small because the copy drafts and the draft head already found most of the frame
+(17 of 19 drafts accepted before, 18 of 20 and 19 of 20 with it).

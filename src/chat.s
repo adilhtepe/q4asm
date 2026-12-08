@@ -45,6 +45,8 @@
 .lcomm max_new, 8
 .lcomm n_new, 8
 .lcomm n_cached, 8
+.lcomm ex_buf, 512                  # tool_expect: the expected text
+.lcomm ex_key, 256                  # and "<parameter=NAME>" of the parameter looked for
 .lcomm n_resumed, 8                 # length of the kept sequence this request went back to, or 0
 .lcomm pe_logits, 8                # logits after the prompt of the last request
 .lcomm pe_pos, 8                   # length of that prompt; 0 = none
@@ -1393,6 +1395,364 @@ take_token:
     jmp flush_content
 9:  ret
 
+# ---- drafts for the frame of a tool call ----
+# While the model writes a tool call, most of what is not a value is fixed by the tool list
+# of the request: "\n<function=", the rest of a name once only one tool can be meant, the
+# next required parameter, the closing tags.  tool_expect writes that text for the call
+# as far as it is written (cap .. cap_p) and hands its tokens to gen_next (ext_ids), which
+# offers them as drafts if the model's next token is the first of them.  The model verifies
+# every one, so a wrong guess costs a pass and changes nothing.
+# Clobbers all caller-saved registers.
+tool_expect:
+    mov qword ptr [rip+ext_n], 0
+    cmp qword ptr [rip+in_tool], 0
+    je 99f
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, [rip+cap]
+    mov r12, [rip+cap_p]
+    lea r15, [rip+ex_buf]           # the expected text
+    xor r14d, r14d                  # 1: the token </tool_call> follows it
+    lea rdi, [rip+m_function]       # the last "<function=" of the call
+    call ex_last
+    test rax, rax
+    jnz 10f
+    mov rcx, r12                    # none yet: the call must begin "\n<function="
+    sub rcx, rbx
+    cmp rcx, 11
+    ja 90f
+    lea rsi, [rip+ex_start]
+    xor eax, eax
+1:  cmp rax, rcx
+    jae 2f
+    mov dl, [rbx+rax]
+    cmp dl, [rsi+rax]
+    jne 90f
+    inc rax
+    jmp 1b
+2:  lea rsi, [rsi+rcx]
+    call ex_cat
+    jmp 80f
+10: lea r13, [rax+10]               # r13 = start of the name
+    mov rax, r13
+11: cmp rax, r12
+    jae 20f
+    cmp byte ptr [rax], '>'
+    je 30f
+    inc rax
+    jmp 11b
+20: mov rdx, r12                    # the name is not finished: the one tool it can be
+    sub rdx, r13
+    xor r8d, r8d                    # tools whose name starts with it
+    call ex_tools
+    test rax, rax
+    jz 90f
+21: push rax
+    push rdx
+    mov rsi, rax
+    call ex_name
+    pop rdx
+    test rax, rax
+    jz 23f
+    mov rcx, r12
+    sub rcx, r13
+    cmp rsi, rcx                    # rsi = length of the tool's name
+    jb 23f
+    xor edi, edi
+22: cmp rdi, rcx
+    jae 24f
+    mov r9b, [rax+rdi]
+    cmp r9b, [r13+rdi]
+    jne 23f
+    inc rdi
+    jmp 22b
+24: inc r8
+    mov r10, [rsp]                  # the tool
+    lea r11, [rax+rcx]              # the rest of its name
+    mov r9, rsi
+    sub r9, rcx
+23: pop rsi
+    call js_next
+    test rax, rax
+    jnz 21b
+    cmp r8, 1
+    jne 90f
+    mov rsi, r11
+    mov rcx, r9
+    call ex_catn
+    lea rsi, [rip+ex_gtnl]
+    call ex_cat
+    mov r13, r10
+    jmp 50f
+30: mov r9, rax                     # r9 = the '>' after the name: the tool of that name
+    call ex_tools
+    test rax, rax
+    jz 90f
+31: push rax
+    mov rsi, rax
+    call ex_name
+    test rax, rax
+    jz 33f
+    mov rcx, r9
+    sub rcx, r13
+    cmp rsi, rcx
+    jne 33f
+    xor edi, edi
+32: cmp rdi, rcx
+    jae 34f
+    mov dl, [rax+rdi]
+    cmp dl, [r13+rdi]
+    jne 33f
+    inc rdi
+    jmp 32b
+33: pop rsi
+    call js_next
+    test rax, rax
+    jnz 31b
+    jmp 90f
+34: pop r13                         # r13 = the tool; where does the text stand?
+    lea rax, [r9+1]
+    cmp rax, r12
+    jne 35f
+    lea rsi, [rip+ex_nl]            # "<function=NAME>"
+    call ex_cat
+    jmp 50f
+35: lea rax, [r9+2]
+    cmp rax, r12
+    jne 36f
+    cmp byte ptr [r9+1], 10         # "<function=NAME>\n"
+    je 50f
+36: lea rdi, [rip+ex_epar]
+    call ex_ends
+    jne 37f
+    lea rsi, [rip+ex_nl]            # "... </parameter>"
+    call ex_cat
+    jmp 50f
+37: lea rdi, [rip+ex_eparnl]
+    call ex_ends
+    je 50f                          # "... </parameter>\n"
+    lea rdi, [rip+ex_efun]
+    call ex_ends
+    jne 38f
+    lea rsi, [rip+ex_nl]            # "... </function>"
+    call ex_cat
+    mov r14d, 1
+    jmp 80f
+38: lea rdi, [rip+ex_efunnl]
+    call ex_ends
+    jne 90f
+    mov r14d, 1                     # "... </function>\n"
+    jmp 80f
+50: lea rdi, [rip+k_function]       # the next parameter: the first required one of the tool
+    mov rsi, r13                    # (r13) that the call does not have yet, else the end
+    call js_get
+    test rax, rax
+    jz 60f
+    mov rsi, rax
+    lea rdi, [rip+k_parameters]
+    call js_get
+    test rax, rax
+    jz 60f
+    mov rsi, rax
+    lea rdi, [rip+k_required]
+    call js_get
+    test rax, rax
+    jz 60f
+    mov rsi, rax
+    call js_first
+51: test rax, rax
+    jz 60f
+    cmp byte ptr [rax], '"'
+    jne 60f
+    push rax
+    lea r8, [rax+1]                 # the name, to its closing quote
+    xor r9d, r9d
+52: mov dl, [r8+r9]
+    cmp dl, '"'
+    je 53f
+    cmp dl, '\\'
+    je 59f
+    test dl, dl
+    jz 59f
+    inc r9
+    cmp r9, 200
+    jb 52b
+    jmp 59f
+53: lea rdi, [rip+ex_key]           # "<parameter=NAME>" already in the call?
+    lea rsi, [rip+m_parameter]
+    xor ecx, ecx
+54: mov al, [rsi+rcx]
+    test al, al
+    jz 55f
+    mov [rdi+rcx], al
+    inc rcx
+    jmp 54b
+55: xor eax, eax
+56: cmp rax, r9
+    jae 57f
+    mov dl, [r8+rax]
+    mov [rdi+rcx], dl
+    inc rcx
+    inc rax
+    jmp 56b
+57: mov word ptr [rdi+rcx], '>'
+    call ex_last
+    test rax, rax
+    jz 58f
+    pop rsi
+    call js_next
+    jmp 51b
+58: pop rax
+    lea rsi, [rip+ex_key]
+    call ex_cat
+    lea rsi, [rip+ex_nl]
+    call ex_cat
+    jmp 80f
+59: pop rax
+    jmp 90f
+60: lea rsi, [rip+ex_efunnl]        # no required parameter is left
+    call ex_cat
+    mov r14d, 1
+80: lea rsi, [rip+ex_buf]           # the tokens of the expected text
+    mov rdx, r15
+    sub rdx, rsi
+    xor eax, eax
+    test rdx, rdx
+    jz 81f
+    lea rdi, [rip+ext_ids]
+    mov ecx, 48
+    call tok_encode
+81: test r14d, r14d
+    jz 82f
+    lea rcx, [rip+ext_ids]
+    mov edx, [rip+id_etc]
+    mov [rcx+rax*4], edx
+    inc rax
+82: mov [rip+ext_n], rax
+90: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+99: ret
+
+# Append the zero-terminated text rsi (ex_cat) or rcx bytes at rsi (ex_catn) to the
+# expected text (r15), as far as its buffer goes.  Clobbers rax, rcx, rsi.
+ex_cat:
+    xor ecx, ecx
+1:  cmp byte ptr [rsi+rcx], 0
+    je ex_catn
+    inc rcx
+    jmp 1b
+ex_catn:
+    lea rax, [rip+ex_buf+400]
+1:  test rcx, rcx
+    jz 2f
+    cmp r15, rax
+    jae 2f
+    mov al, [rsi]
+    mov [r15], al
+    lea rax, [rip+ex_buf+400]
+    inc rsi
+    inc r15
+    dec rcx
+    jmp 1b
+2:  ret
+
+# The last place of the zero-terminated text rdi in the call (rbx .. r12) -> rax, or 0.
+# Clobbers rcx, rdx, rsi.
+ex_last:
+    xor ecx, ecx
+1:  cmp byte ptr [rdi+rcx], 0
+    je 2f
+    inc rcx
+    jmp 1b
+2:  mov rax, r12
+    sub rax, rcx
+3:  cmp rax, rbx
+    jb 6f
+    xor esi, esi
+4:  cmp rsi, rcx
+    jae 7f
+    mov dl, [rax+rsi]
+    cmp dl, [rdi+rsi]
+    jne 5f
+    inc rsi
+    jmp 4b
+5:  dec rax
+    jmp 3b
+6:  xor eax, eax
+7:  ret
+
+# ZF set when the call (rbx .. r12) ends with the zero-terminated text rdi.
+# Clobbers rax, rcx, rdx, rsi.
+ex_ends:
+    call ex_last
+    test rax, rax
+    jz 1f
+    xor ecx, ecx
+2:  cmp byte ptr [rdi+rcx], 0
+    je 3f
+    inc rcx
+    jmp 2b
+3:  add rax, rcx
+    cmp rax, r12
+    ret
+1:  or eax, 1                       # clears ZF
+    ret
+
+# The first tool of the request -> rax (an element of "tools"), or 0.  Clobbers rcx, rdx,
+# rsi, rdi, r8 is kept.
+ex_tools:
+    push r8
+    push r9
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    test rax, rax
+    jz 1f
+    mov rsi, rax
+    call js_first
+1:  pop r9
+    pop r8
+    ret
+
+# The name of the tool at rsi -> rax = its first character, rsi = its length; rax = 0 when
+# there is none that can be compared as it is written.  Clobbers rcx, rdx, rdi; r8, r9 kept.
+ex_name:
+    push r8
+    push r9
+    lea rdi, [rip+k_function]
+    call js_get
+    test rax, rax
+    jz 3f
+    mov rsi, rax
+    lea rdi, [rip+k_name]
+    call js_get
+    test rax, rax
+    jz 3f
+    cmp byte ptr [rax], '"'
+    jne 2f
+    inc rax
+    xor esi, esi
+1:  mov dl, [rax+rsi]
+    cmp dl, '"'
+    je 3f
+    cmp dl, '\\'
+    je 2f
+    test dl, dl
+    jz 2f
+    inc rsi
+    cmp rsi, 200
+    jb 1b
+2:  xor eax, eax
+3:  pop r9
+    pop r8
+    ret
+
 # For tests: render the prompt of the request document at rdi -> rax = start, rdx = end
 # of the rendered prompt (text, and 0xff + u32 for a special token); empty when it is too
 # long.  Clobbers all caller-saved registers.
@@ -1663,6 +2023,7 @@ chat_complete:
     sub rax, [rip+tcall]
     cmp rax, OUT_MAX
     jae 19f
+    call tool_expect
     mov edi, [rip+id_im_end]
     mov esi, [rip+id_eot]
     call gen_next
@@ -1904,6 +2265,7 @@ k_arguments: .asciz "arguments"
 k_tool_calls: .asciz "tool_calls"
 k_reasoning_content: .asciz "reasoning_content"
 k_parameters: .asciz "parameters"
+k_required: .asciz "required"
 k_properties: .asciz "properties"
 k_temperature: .asciz "temperature"
 k_top_p:    .asciz "top_p"
@@ -1939,6 +2301,13 @@ ty_names:   .byte 64
             .asciz "null"
             .byte 0
 m_function: .asciz "<function="
+ex_start:   .asciz "\n<function="
+ex_gtnl:    .asciz ">\n"
+ex_nl:      .asciz "\n"
+ex_epar:    .asciz "</parameter>"
+ex_eparnl:  .asciz "</parameter>\n"
+ex_efun:    .asciz "</function>"
+ex_efunnl:  .asciz "</function>\n"
 m_parameter: .asciz "<parameter="
 m_eparameter: .asciz "</parameter>"
 j_tc_id:    .asciz "\"id\":\"call_"

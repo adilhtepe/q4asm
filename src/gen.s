@@ -76,6 +76,10 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm cp_len, 8                    # drafts of its last round
 .lcomm cp_base, 8                   # index the drafts of this round were copied from
 .lcomm cp_round, 8                  # the drafts of this round are copies
+.globl ext_ids, ext_n
+.lcomm ext_ids, 64*4                # tokens the caller expects next (chat.s: the frame of a tool call)
+.lcomm ext_n, 8                     # their number; taken once by gen_next
+.lcomm ext_round, 8                 # the drafts of this round are of that kind
 .globl feed_hook
 .lcomm feed_hook, 8                 # called before every batch of gen_feed, see there
 .lcomm cand_l, TOPK_MAX*4
@@ -915,6 +919,8 @@ gen_begin:
 # With spec_on, drafts are verified together with the token.  Drafts of the MTP block: up
 # to sp_depth of them, a further one only when the last round accepted all its drafts, the
 # draft before it is at least sp_chain probable and it is itself at least sp_min2 probable.
+# Expected tokens: when the caller has put tokens it expects into ext_ids and the token is
+# the first of them, the others (up to 15) are the drafts of the round.
 # Copy drafts: when the last four tokens occurred before in the sequence and the MTP
 # block's draft is the token that followed them there, the 4 tokens that followed are the
 # drafts; while every draft of a round is accepted the copy goes on with 9 and then 15 a
@@ -956,8 +962,35 @@ gen_next:
     cmp qword ptr [rip+spec_on], 0
     je 3f
     mov qword ptr [rip+cp_round], 0
+    mov qword ptr [rip+ext_round], 0
     call ng_sync
-    mov rax, [rip+cp_src]           # a copy is running and the token continues it?
+    mov rcx, [rip+ext_n]            # the caller expects certain tokens and the token is the
+    mov qword ptr [rip+ext_n], 0    # first of them: the others are the drafts
+    cmp rcx, 2
+    jb 22f
+    lea rsi, [rip+ext_ids]
+    cmp [rsi], ebx
+    jne 22f
+    mov qword ptr [rip+cp_src], -1
+    mov rax, [rip+seq_n]
+    lea rbp, [rip+seq]
+    lea rbp, [rbp+rax*4]
+    mov [rbp], ebx
+    dec rcx
+    cmp rcx, 15
+    jbe 23f
+    mov ecx, 15
+23: mov r12, rcx
+    xor eax, eax
+24: mov edx, [rsi+rax*4+4]
+    mov [rbp+rax*4+4], edx
+    inc rax
+    cmp rax, r12
+    jb 24b
+    add [rip+sp_drafts], r12
+    mov qword ptr [rip+ext_round], 1
+    jmp 60f
+22: mov rax, [rip+cp_src]           # a copy is running and the token continues it?
     cmp rax, -1
     je 21f
     mov qword ptr [rip+cp_src], -1
@@ -1092,7 +1125,9 @@ gen_next:
     jmp 7b
 71: mov [rip+pend_x], rax           # sampled already: the token of the next round
     mov qword ptr [rip+cur_logits], 0
-8:  cmp qword ptr [rip+cp_round], 0
+8:  cmp qword ptr [rip+ext_round], 0
+    jne 82f
+    cmp qword ptr [rip+cp_round], 0
     je 80f
     cmp r13, r12                    # a copy goes on while all of its drafts are accepted
     jne 82f

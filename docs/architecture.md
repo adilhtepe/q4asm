@@ -238,6 +238,10 @@ plain decoding would have picked; with a temperature above zero the draft is dra
 the random number the target will use there. So the text is identical, and the test
 T-SPEC checks exactly that. When too few drafts are accepted, drafting pauses for a while.
 
+Drafts for tool calls: while the model writes a tool call, the server offers the part
+of its frame that the tool list of the request fixes (function name, next required
+parameter, closing tags) as drafts ([D27](decisions.md#d27)).
+
 ## Memory
 
 | What | Size | Where |
