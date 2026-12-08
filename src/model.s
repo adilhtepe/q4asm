@@ -609,6 +609,36 @@ model_localize:
     push rbx
     push r12
     push r13
+    xor r12d, r12d                  # rows of every matrix that go to node 0: half, or
+90: cmp r12, [rip+n_tensors]        # node_split / 256 of a matrix the products give out
+    jae 92f                         # in fixed shares (blas.s)
+    mov rbx, r12
+    shl rbx, T_SHIFT
+    lea rax, [rip+tensors]
+    add rbx, rax
+    mov r13, [rbx+T_DIMS+8]
+    shr r13, 1
+    cmp qword ptr [rip+pool_n], 2
+    jb 91f
+    cmp qword ptr [rbx+T_DIMS+16], 1
+    jne 91f
+    cmp qword ptr [rbx+T_DIMS+24], 1
+    jne 91f
+    call loc_type
+    mov edi, eax
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    imul rax, [rbx+T_DIMS+8]
+    cmp rax, [rip+mv_static]
+    jae 91f
+    mov r13, [rbx+T_DIMS+8]
+    imul r13, [rip+node_split]
+    shr r13, 8
+91: lea rax, [rip+t_split]
+    mov [rax+r12*8], r13
+    inc r12
+    jmp 90b
+92:
     mov rax, [rip+lossy_bits]       # table for the lossy formats: int8 value -> stored value
     test rax, rax
     jz 2f
@@ -770,8 +800,8 @@ loc_job:
     imul r13, [rbx+T_DIMS+24]       # matrices
     mov qword ptr [rsp+16], 0
 3:  mov rdi, [rbx+T_DIMS+8]         # rows of a matrix
-    mov rax, rdi
-    shr rax, 1
+    lea rax, [rip+t_split]
+    mov rax, [rax+r12*8]
     xor r9d, r9d                    # first row of this node
     test ebp, ebp
     jz 4f

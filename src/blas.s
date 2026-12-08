@@ -8,6 +8,7 @@
 .data
 .balign 8
 mv_small:   .quad 1 << 18           # bytes: below this one chunk per thread
+node_split: .quad 144               # of 256: rows of a matrix below mv_static that node 0 takes
 mv_static:  .quad 4 << 20           # bytes: below this a fixed share per thread (pool_rows)
 mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread (the last
                                     # chunks of the threads end apart; smaller ones cut that wait)
@@ -15,10 +16,15 @@ mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread 
 .lcomm prof2, 32*24
 .lcomm prof, 16*8                   # section timer, see defs.inc
 .equ WARM_JOBS, 4096
+.equ WARM_E, 160                    # bytes per product: a word (0: nothing noted; bit 16 and
+                                    # the value for warm_cnt), then four regions
 .globl mv_jobno
 .lcomm mv_jobno, 8                  # products since the start of the pass (set by the caller)
+.globl t_split, mv_split, node_split, mv_static, seg_split
+.lcomm t_split, MAX_TENSORS*8       # per tensor: rows of a matrix on node 0 (model_localize)
+.lcomm mv_split, 640*8              # per segment of the product: its rows on node 0
 .lcomm warm_new, 8                  # regions of the list being built
-.lcomm warm_tab, WARM_JOBS*32       # per product of a pass: start and bytes of its first
+.lcomm warm_tab, WARM_JOBS*WARM_E       # per product of a pass: start and bytes of its first
                                     # tensor on each node, as warm_p has them
 
 .section .rodata
@@ -242,13 +248,34 @@ mv_seg:
     lea rsi, [rip+mv_pairs]
     add rax, rsi
     mov [rcx+24], rax
-    mov rax, rdx
-    shr rax, 1
+    push rcx
+    call seg_split
+    pop rcx
+    lea rsi, [rip+mv_segs]
+    sub rcx, rsi
+    shr rcx, 2
+    lea rsi, [rip+mv_split]
+    mov [rsi+rcx], rax
     add [rip+mv_total], rax
     neg rax
     add rax, rdx
     add [rip+mv_total+8], rax
     ret
+
+# Rows of a segment that node 0 takes: for a whole matrix what model_localize placed there,
+# else half.  rdi = tensor entry, rdx = rows of the segment -> rax.  Clobbers rcx.
+seg_split:
+    mov rax, rdx
+    shr rax, 1
+    cmp rdx, [rdi+T_DIMS+8]
+    jne 1f
+    mov rax, rdi
+    lea rcx, [rip+tensors]
+    sub rax, rcx
+    shr rax, T_SHIFT
+    lea rcx, [rip+t_split]
+    mov rax, [rcx+rax*8]
+1:  ret
 3:  lea rsi, [rip+e_seg]
     jmp die
 
@@ -319,8 +346,11 @@ warm_add:
     imul rsi, rax
     add rsi, [rdi+T_DATA]
     mov [r8], rsi
-    mov rcx, r9
-    shr rcx, 1
+    push rax
+    mov rdx, r9
+    call seg_split
+    mov rcx, rax
+    pop rax
     sub r9, rcx
     imul rcx, rax
     imul r9, rax
@@ -345,34 +375,61 @@ mv_run:
     inc qword ptr [rip+mv_jobno]    # pass.  Tell the idle threads what the next product
     cmp rax, WARM_JOBS-2            # read in the pass before (thread.s), and note what
     jae 5f                          # this one reads.
-    shl rax, 5
+    imul rax, rax, WARM_E
     lea r9, [rip+warm_tab]
     add r9, rax
-    mov r10, [r9+48]                # (nothing noted for the next one: a list set by the
-    or r10, [r9+56]                 # caller stays)
+    mov r10, [r9+WARM_E]            # (nothing noted for the next one: a list set by the
+    test r10, r10                   # caller stays)
     jz 6f
-    vmovups ymm0, [r9+32]
+    vmovups ymm0, [r9+WARM_E+32]
+    vmovups ymm1, [r9+WARM_E+64]
+    vmovups ymm2, [r9+WARM_E+96]
+    vmovups ymm3, [r9+WARM_E+128]
     vmovups [rip+warm_list], ymm0
+    vmovups [rip+warm_list+32], ymm1
+    vmovups [rip+warm_list+64], ymm2
+    vmovups [rip+warm_list+96], ymm3
     vzeroupper
-    mov qword ptr [rip+warm_cnt], 0
+    movzx r10d, r10w
+    mov [rip+warm_cnt], r10
     inc qword ptr [rip+warm_seq]
-6:  xor r10d, r10d
-    mov [r9+16], r10
-    mov [r9+24], r10
-    cmp qword ptr [rip+mv_nseg], 4  # (many segments: experts, chosen anew every pass)
+6:  mov qword ptr [r9], 0
+    mov rcx, [rip+mv_nseg]          # (many segments: experts, chosen anew every pass)
+    cmp rcx, 4
     ja 5f
-    mov r10, [rip+mv_segs]
-    mov r11, [rip+mv_segs+8]
-    mov rax, r11
-    shr rax, 1
+    test rcx, rcx
+    jz 5f
+    mov r8, [rip+mv_rb]
+    lea rsi, [rip+mv_segs]
+    lea rdi, [r9+32]
+    mov r10, rcx
+    lea rbx, [rip+mv_split]
+61: mov r11, [rsi+8]                # per segment: its part on node 0, on node 1
+    mov rax, [rbx]
+    add rbx, 8
     sub r11, rax
-    imul rax, [rip+mv_rb]
-    imul r11, [rip+mv_rb]
-    mov [r9], r10
-    mov [r9+16], rax
-    add r10, rax
-    mov [r9+8], r10
-    mov [r9+24], r11
+    imul rax, r8
+    imul r11, r8
+    mov rdx, [rsi]
+    mov [rdi], rdx
+    add rdx, rax
+    mov [rdi+8], rdx
+    mov [rdi+16], rax
+    mov [rdi+24], r11
+    add rsi, 32
+    add rdi, 32
+    dec r10
+    jnz 61b
+    mov rax, [rip+mv_total]
+    add rax, [rip+mv_total+8]
+    imul rax, r8
+    mov edx, 0x10000                # chunks will be handed out: the first tensor, by chunks
+    cmp qword ptr [rip+pool_n], 2
+    jb 62f
+    cmp rax, [rip+mv_static]
+    jae 62f
+    lea edx, [rcx+0x10100]          # fixed shares: every thread its share of the segments
+62: mov [r9], rdx
 5:
     mov rbx, [rip+mv_type]
     imul rbx, rbx, 24

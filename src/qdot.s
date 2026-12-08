@@ -137,8 +137,12 @@ mv_rows:
     mov [rsp+128], rax
 1:  mov rax, [rsp+128]
     mov rcx, [rax+8]
-    mov rdx, rcx
-    shr rdx, 1
+    lea rdx, [rip+mv_segs]
+    mov r9, rax
+    sub r9, rdx
+    shr r9, 2
+    lea rdx, [rip+mv_split]
+    mov rdx, [rdx+r9]               # rows of node 0 in the segment
     xor r8d, r8d                    # first row of this node in the segment
     mov r9, rdx                     # rows of this node in the segment
     cmp qword ptr [rsp+32], 0

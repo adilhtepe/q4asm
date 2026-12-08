@@ -10,6 +10,8 @@
 .equ STACK_SIZE, 1 << 20
 .equ SPIN, 200000                   # pause iterations before a worker sleeps
 .equ MAX_THREADS, 48
+.equ SHARE_SHIFT, 3                  # fixed shares come in 1 << SHARE_SHIFT parts
+.equ SHARE_SUB, 1 << SHARE_SHIFT
 .equ STEAL_SPIN, 3000               # pauses of the main thread before it takes fixed shares over
 .equ WARM_MAX, 1 << 20               # bytes an idle thread fetches of the next product
 .equ WARM_N, 16                      # regions in a target
@@ -185,6 +187,8 @@ worker:
     mov r10, [rip+pool_n]
     sub r10, rdx
 21: mov r14, [rip+warm_cnt]
+    test r14, 256
+    jnz 40f
     test r14, r14
     jnz 30f
     lea r8, [rip+warm_list]
@@ -245,6 +249,96 @@ worker:
     ja 32b
 33: add r13, r10
     jmp 31b
+40: xor ebp, ebp                    # the next product gives fixed shares (pool_rows, chunk
+47: mov r14, [rip+warm_cnt]         # 0): the share of this thread, over the regions in
+    test r14, 256                   # their order; then, on node 0, a piece of the share of
+    jz 1b                           # the main thread, which has no time to fetch its own
+    and r14, 255
+    jz 1b
+    cmp r14, WARM_N
+    ja 1b
+    lea r8, [rip+warm_list]
+    lea r8, [r8+rsi*8]
+    xor eax, eax
+    mov rcx, r14
+    mov r9, r8
+41: add rax, [r9+16]
+    add r9, 32
+    dec rcx
+    jnz 41b
+    mov r11, rax                    # bytes of the node's part of all regions
+    test ebp, ebp
+    jnz 48f
+    mul rdi
+    div r10
+    mov r13, rax                    # the share: bytes r13 .. r11 of them
+    lea rax, [rdi+1]
+    mul r11
+    div r10
+    mov r11, rax
+    jmp 49f
+48: xor edx, edx                    # piece k - 1 of t - 1 of the first share
+    div r10
+    mov r11, rax
+    lea rcx, [r10-1]
+    lea rax, [rdi-1]
+    mul r11
+    div rcx
+    mov r13, rax
+    mov rax, rdi
+    mul r11
+    div rcx
+    mov r11, rax
+49: mov rax, r11
+    sub rax, r13
+    cmp rax, WARM_MAX
+    jbe 42f
+    lea r11, [r13+WARM_MAX]
+42: mov rcx, [r8+16]
+    cmp r13, rcx
+    jae 45f                         # the share begins after this region
+    mov r9, [r8]
+    add r9, r13
+    mov rax, r11
+    cmp rax, rcx
+    cmova rax, rcx
+    sub rax, r13
+    add rax, 511
+    and rax, -512
+    jz 44f
+43: prefetcht1 [r9]
+    prefetcht1 [r9+64]
+    prefetcht1 [r9+128]
+    prefetcht1 [r9+192]
+    prefetcht1 [r9+256]
+    prefetcht1 [r9+320]
+    prefetcht1 [r9+384]
+    prefetcht1 [r9+448]
+    add r9, 512
+    mov edx, [rip+job_seq]
+    cmp edx, r12d
+    jne 1b
+    sub rax, 512
+    ja 43b
+44: xor r13d, r13d
+    jmp 46f
+45: sub r13, rcx
+46: cmp r11, rcx
+    jbe 50f                         # and ends in it
+    sub r11, rcx
+    add r8, 32
+    dec r14
+    jnz 42b
+50: test ebp, ebp
+    jnz 1b
+    test rsi, rsi
+    jnz 1b
+    cmp r10, 2
+    jb 1b
+    test rdi, rdi
+    jz 1b
+    mov ebp, 1
+    jmp 47b
 
 # Wake sleeping workers after job_seq changed.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
 wake:
@@ -312,26 +406,43 @@ pool_rows:
     mov esi, [rip+job_seq]
     call dyn_worker
     PROF_ON P_WAIT
-0:  mov ecx, STEAL_SPIN
+    cmp qword ptr [rip+dyn_chunk], 0
+    je 6f
 1:  mov rax, [rip+dyn_total]
     cmp [rip+rows_done], rax
     je 2f
     pause
+    jmp 1b
+6:  push rbx                        # fixed shares: wait for the word of every share to
+    push r12                        # say that its parts are done
+    push r13
+    mov r12d, [rip+job_seq]
+    shl r12, 32
+    or r12, SHARE_SUB
+    xor ebx, ebx
+0:  mov ecx, STEAL_SPIN
+1:  mov rax, rbx
+    shl rax, 7
+    lea rdx, [rip+share_w]
+    cmp [rdx+rax+8], r12
+    je 5f
+    pause
     dec ecx
     jnz 1b
-    cmp qword ptr [rip+dyn_chunk], 0
-    jne 0b
-    push rbx                        # fixed shares, and the job is not done after a while:
-    mov ebx, 1                      # a thread is held back; take the shares not yet taken
-3:  cmp rbx, [rip+pool_n]
-    jae 4f
-    mov rdi, rbx
+    xor r13d, r13d                  # not done after a while: a thread is held back; take
+3:  cmp r13, [rip+pool_n]           # the parts nobody has taken
+    jae 0b
+    mov rdi, r13
     mov esi, [rip+job_seq]
-    call share_try
-    inc rbx
+    call share_take
+    inc r13
     jmp 3b
-4:  pop rbx
-    jmp 0b
+5:  inc rbx
+    cmp rbx, [rip+pool_n]
+    jb 0b
+    pop r13
+    pop r12
+    pop rbx
 2:  PROF_OFF P_WAIT
     PROF_OFF P_JOBS
     rdtsc                           # the time of this job, booked to the current section
@@ -343,53 +454,156 @@ pool_rows:
     add [rdx+rcx*8], rax
     ret
 
-# The fixed share of thread rdi in the job of sequence esi (chunk 0 in pool_rows): rows
-# k n / t .. (k + 1) n / t of its node, for the k-th of the t threads there.  Taken with
-# one compare-and-swap on a word of that thread, which nobody else touches unless the
-# main thread takes the share over; the shared claim words made up nearly half the time
-# of a 1 MB product.  A word holds the sequence of the last job its share was taken in; a
-# caller that is behind (its sequence is older) never takes.
-# Clobbers all caller-saved registers.
-share_try:
+# The fixed share of a thread in a row job (chunk 0 in pool_rows): rows k n / t ..
+# (k + 1) n / t of its node, for the k-th of the t threads there, in SHARE_SUB parts.  A
+# word of the thread holds the sequence of the job and the parts taken so far; a part is
+# taken with one compare-and-swap on it.  The owner takes its parts in order; nobody else
+# touches the word unless a thread of the node that is done with its own share, or the
+# main thread after a wait, takes parts of it.  (One count of unclaimed rows for all
+# threads made up nearly half the time of a 1 MB product; a share in one piece left every
+# product waiting for its slowest thread.)
+#
+# share_sub: take and do one part of the share of thread rdi in the job of sequence esi.
+# Returns rax = rows done, 0 when no part is left or the caller is behind (its sequence is
+# older than the word's).  Clobbers all caller-saved registers.
+share_sub:
     push rbx
     push rbp
     push r12
     push r13
+    push r14
     mov r12d, esi
     mov rbx, rdi
     shl rdi, 7
     lea r13, [rip+share_w]
     add r13, rdi
-    mov eax, [r13]
-    mov ecx, eax
+1:  mov rax, [r13]
+    mov rcx, rax
+    shr rcx, 32
+    mov edx, eax                    # parts taken
+    cmp ecx, r12d
+    je 2f
     sub ecx, r12d
-    jns 9f                          # taken in this job, or the caller is behind
-    lock cmpxchg [r13], r12d
-    jne 9f
+    jns 9f                          # a later job: the caller is behind
+    xor edx, edx
+2:  cmp edx, SHARE_SUB
+    jae 9f
+    mov rcx, r12
+    shl rcx, 32
+    lea r14d, [rdx+1]
+    or rcx, r14
+    lock cmpxchg [r13], rcx
+    jne 1b
     cmp r12d, [rip+job_seq]         # a thread that comes late for its job must not do a
-    jne 9f                          # share of the job that runs now (it will take it again
-                                    # under that job's sequence, and then do it)
+    jne 9f                          # part of the job that runs now (it will take it again
+    dec r14                         # under that job's sequence, and then do it)
     xor ebp, ebp                    # node of the thread, rsi = its index there, rcx = threads
     mov rcx, [rip+pool_half]
     mov rsi, rbx
     cmp rbx, rcx
-    jb 1f
+    jb 3f
     mov ebp, 1
     sub rsi, rcx
     neg rcx
     add rcx, [rip+pool_n]
-1:  lea rax, [rip+dyn_rows]
+3:  lea rax, [rip+dyn_rows]
     mov rdi, [rax+rbp*8]
     call part_range
-    cmp rax, rdx
-    jae 9f
-    mov rbx, rdx
-    sub rbx, rax
+    sub rdx, rax                    # rows of the share; part r14 of it
+    mov rsi, rdx
+    imul rsi, r14
+    shr rsi, SHARE_SHIFT
+    inc r14
+    imul rdx, r14
+    shr rdx, SHARE_SHIFT
+    xor r14d, r14d
+    cmp rsi, rdx
+    jae 4f                          # (an empty part)
+    add rsi, rax
+    add rdx, rax
+    mov r14, rdx
+    sub r14, rsi
     mov rdi, rbp
-    mov rsi, rax
     call [rip+dyn_fn]
-    lock add [rip+rows_done], rbx
-9:  pop r13
+4:  mov rax, [r13+8]                # one more part of this share is done
+    mov rcx, rax
+    shr rcx, 32
+    lea rdx, [rax+1]
+    cmp ecx, r12d
+    je 5f
+    mov rdx, r12
+    shl rdx, 32
+    inc rdx
+5:  lock cmpxchg [r13+8], rdx
+    jne 4b
+    test r14, r14
+    jz 1b                           # (after an empty part: the next one)
+    mov rax, r14
+    jmp 10f
+9:  xor eax, eax
+10: pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+# All parts left of the share of thread rdi (job of sequence esi).  Returns rax = rows done.
+# Clobbers all caller-saved registers.
+share_take:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13d, esi
+    xor ebx, ebx
+1:  mov rdi, r12
+    mov esi, r13d
+    call share_sub
+    add rbx, rax
+    test rax, rax
+    jnz 1b
+    mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# A thread in a job of fixed shares: its own share, then what is left of the shares of the
+# other threads of its node.  rdi = thread index, esi = sequence of the job.
+# Clobbers all caller-saved registers.
+share_run:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, esi
+    mov r13, rdi
+    call share_take
+    mov r14, rax
+    xor ebp, ebp                    # the threads of the node: rbp .. r15 - 1
+    mov r15, [rip+pool_half]
+    cmp r13, r15
+    jb 1f
+    mov rbp, r15
+    mov r15, [rip+pool_n]
+1:  mov rbx, r13
+2:  inc rbx
+    cmp rbx, r15
+    jb 3f
+    mov rbx, rbp
+3:  cmp rbx, r13
+    je 4f
+    mov rdi, rbx
+    mov esi, r12d
+    call share_take
+    add r14, rax
+    jmp 2b
+4:  pop r15
+    pop r14
+    pop r13
     pop r12
     pop rbp
     pop rbx
@@ -398,7 +612,7 @@ share_try:
 # rdi = thread index, esi = sequence of the job.
 dyn_worker:
     cmp qword ptr [rip+dyn_chunk], 0
-    je share_try
+    je share_run
     push rbx
     push rbp
     push r12
