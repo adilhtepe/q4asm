@@ -402,8 +402,10 @@ tried).**
   for about 400 MB per pass, 14% of what a pass reads.
 
 <a id="d23"></a>**D23 - Published on GitHub (2026-12-08, the owner's request).** The
-repository goes to `github.com/adilhtepe/q4asm`, private at first; making it public is
-the owner's step. This replaces the "no remote" of [D4](#d4); pushing stays something the
+repository is `github.com/adilhtepe/q4asm`, public since the same day at the owner's word,
+after a check of every file version in its history for things that do not belong in
+public (found and removed: one path of a private notes file in the first performance
+review; the commits carry the account's GitHub no-reply address). This replaces the "no remote" of [D4](#d4); pushing stays something the
 owner asks for. The repository is in English. Attribution of AI work reads "Claude Code"
 only, without model names: the trailers of the commits made before the first push were
 rewritten to say so, which changed their hashes (nothing referred to them). Added for
