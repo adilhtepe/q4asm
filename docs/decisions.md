@@ -317,3 +317,33 @@ Third round, the four items the owner asked to have tried (2026-12-08):
   generation no faster and tiny products slower (a thread then fetches three lines
   instead of one), so the layout stays; but the speed of small products depends on such
   placement: one more 8-byte variable in `blas.s` made a 1 MB product 3.5 times slower.
+
+<a id="d22"></a>**D22 - What idle threads and the layout of shared words are worth
+(2026-12-08, ideas without a measurement behind them, which the owner asked to have
+tried).**
+- The words of the thread pool by pairs of cache lines. The processor fetches the other
+  line of a 128-byte pair along with a line it reads. With the words a job is described
+  by (read by all threads) and the words the threads write (job sequence, claims, count of
+  finished rows) in one pair, a product of 1 MB takes 2.5 to 3 times as long (measured at
+  14 places inside a page: every place that put the two lines into one pair was slow).
+  The old layout avoided that by accident. Now every word the threads write has a pair of
+  its own (`thread.s`): a 1 MB product 30% faster than with the old layout, a 2 MB one
+  5%, generation about 1%. (The attempt of [D21](#d21) to give each word a line of its own
+  had put them into pairs with each other, which is why it gained nothing.)
+- Idle threads fetch what the next product will read. The main thread works alone
+  between two products for about 8% of a pass, and the last chunks of a product end
+  apart; in both the memory bus is idle. A thread without work now prefetches (`worker`
+  in `thread.s`): the first tensor of the next product, which `mv_run` notes per product
+  of a pass and announces one product ahead, the products coming in the same order every
+  pass; and the up, gate and down matrices of the experts the first token chose, which
+  the feed-forward half announces as a list as soon as the choice is made. Only
+  prefetches: no result depends on them (state checksums unchanged).
+- Measured, four builds alternating, four runs each, cycles of 300 greedy tokens of new
+  text, plain and with drafts (another job occupied one core during these runs, so the
+  spread is 2-3%): build of [D21](#d21) 41154 and 30567; the pairs 40796 and 30065; with
+  the idle fetches of dense products 40030 and 29324; with those of the experts too 39604
+  and 29456. Together 3.8% and 3.6%.
+- Not adopted: starting each thread's fetch at the chunk it is likely to take first
+  instead of at an even share (the same); announcing the first products of the next pass
+  when a pass ends (the same).
+

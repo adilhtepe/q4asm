@@ -13,6 +13,12 @@ mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread 
 .bss
 .lcomm prof2, 32*24
 .lcomm prof, 16*8                   # section timer, see defs.inc
+.equ WARM_JOBS, 4096
+.globl mv_jobno
+.lcomm mv_jobno, 8                  # products since the start of the pass (set by the caller)
+.lcomm warm_new, 8                  # regions of the list being built
+.lcomm warm_tab, WARM_JOBS*32       # per product of a pass: start and bytes of its first
+                                    # tensor on each node, as warm_p has them
 
 .section .rodata
 e_wide:     .asciz "q4asm: a matrix row is longer than 8192 elements\n"
@@ -25,7 +31,7 @@ blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 0, 0, 0, 0
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 34, 26, 22, 18
 
 .text
-.globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run
+.globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run, warm_begin, warm_add, warm_publish
 
 # xmm0 = sum of a[i]*b[i].  rsi = a, rdx = b, rcx = n.  Clobbers rax, rcx, rdx, rsi, ymm1-ymm3.
 dot_f32:
@@ -286,10 +292,87 @@ mv_pair:
 3:  lea rsi, [rip+e_seg]
     jmp die
 
+# A list of regions for the idle threads (thread.s): warm_begin, then warm_add per region,
+# then warm_publish.  warm_add: rdi = tensor entry, rsi = first row, rdx = rows; the rows
+# are split between the nodes as mv_seg splits them.  They clobber rax, rcx, rdx, rsi, r8,
+# r9; a region past the 16th is dropped.
+warm_begin:
+    mov qword ptr [rip+warm_new], 0
+    ret
+warm_add:
+    mov r8, [rip+warm_new]
+    cmp r8, 16
+    jae 1f
+    inc qword ptr [rip+warm_new]
+    shl r8, 5
+    lea rax, [rip+warm_list]
+    add r8, rax
+    mov r9, rdx                     # rows
+    push rdi
+    push rsi
+    mov rsi, [rdi+T_DIMS]
+    mov edi, [rdi+T_TYPE]
+    call type_row_bytes             # rax = bytes per row
+    pop rsi
+    pop rdi
+    imul rsi, rax
+    add rsi, [rdi+T_DATA]
+    mov [r8], rsi
+    mov rcx, r9
+    shr rcx, 1
+    sub r9, rcx
+    imul rcx, rax
+    imul r9, rax
+    mov [r8+16], rcx
+    add rsi, rcx
+    mov [r8+8], rsi
+    mov [r8+24], r9
+1:  ret
+warm_publish:
+    mov rax, [rip+warm_new]
+    test rax, rax
+    jz 1f
+    mov [rip+warm_cnt], rax
+    inc qword ptr [rip+warm_seq]
+1:  ret
+
 # Run the current product on all threads.  Clobbers all caller-saved registers.
 # Also keeps cycles, bytes and calls per element type in prof2 (24 bytes per type).
 mv_run:
     push rbx
+    mov rax, [rip+mv_jobno]         # The products of a pass come in the same order every
+    inc qword ptr [rip+mv_jobno]    # pass.  Tell the idle threads what the next product
+    cmp rax, WARM_JOBS-2            # read in the pass before (thread.s), and note what
+    jae 5f                          # this one reads.
+    shl rax, 5
+    lea r9, [rip+warm_tab]
+    add r9, rax
+    mov r10, [r9+48]                # (nothing noted for the next one: a list set by the
+    or r10, [r9+56]                 # caller stays)
+    jz 6f
+    vmovups ymm0, [r9+32]
+    vmovups [rip+warm_list], ymm0
+    vzeroupper
+    mov qword ptr [rip+warm_cnt], 0
+    inc qword ptr [rip+warm_seq]
+6:  xor r10d, r10d
+    mov [r9+16], r10
+    mov [r9+24], r10
+    cmp qword ptr [rip+mv_nseg], 4  # (many segments: experts, chosen anew every pass)
+    ja 5f
+    mov r10, [rip+mv_segs]
+    mov r11, [rip+mv_segs+8]
+    mov rax, r11
+    shr rax, 1
+    sub r11, rax
+    imul rax, [rip+mv_rb]
+    imul r11, [rip+mv_rb]
+    mov [r9], r10
+    mov [r9+16], rax
+    add r10, rax
+    mov [r9+8], r10
+    mov [r9+24], r11
+5:
     mov rbx, [rip+mv_type]
     imul rbx, rbx, 24
     lea rax, [rip+prof2]

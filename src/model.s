@@ -1366,6 +1366,23 @@ ffn:
     DUMPW d_mwn, top_w, 8
     TPAR_END
 
+    call warm_begin                 # the idle threads fetch up and gate of the experts the
+    xor r13d, r13d                  # first token chose while the product is set up
+1:  mov rax, [rip+ws_base]
+    mov r14d, [rax+O_top_i+r13*4]
+    shl r14, 9
+    LT rdi, X_FUE
+    mov rsi, r14
+    mov edx, 512
+    call warm_add
+    LT rdi, X_FGE
+    mov rsi, r14
+    mov edx, 512
+    call warm_add
+    inc r13
+    cmp r13, 8
+    jb 1b
+    call warm_publish
     LT rdi, X_FUE                   # up and gate of the chosen experts: one product
     LT rax, X_FGE
     mov ecx, [rdi+T_TYPE]
@@ -1458,6 +1475,18 @@ ffn:
 8:  inc r13
     cmp r13, 256
     jb 4b
+    call warm_begin                 # and their down matrices while this product ends and
+    xor r13d, r13d                  # the next is set up
+81: mov rax, [rip+ws_base]
+    mov esi, [rax+O_top_i+r13*4]
+    shl rsi, 11
+    LT rdi, X_FDE
+    mov edx, D
+    call warm_add
+    inc r13
+    cmp r13, 8
+    jb 81b
+    call warm_publish
     call mv_run
     LT rdi, X_FDE                   # down of the chosen experts: one product
     call mv_begin
@@ -3141,6 +3170,7 @@ fwd_batch:
     ja .Lbatch
     mov [rip+bt_tok], rdi
     mov [rip+bt], rsi
+    mov qword ptr [rip+mv_jobno], 0 # the products are numbered from here (blas.s, mv_run)
     lea rcx, [rip+sets]             # state set per token: all versions for short batches,
     lea rdx, [rip+sv_tab]           # else two sets in turn (then the whole batch is committed)
     xor eax, eax

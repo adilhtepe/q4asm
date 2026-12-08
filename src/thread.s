@@ -10,41 +10,48 @@
 .equ STACK_SIZE, 1 << 20
 .equ SPIN, 200000                   # pause iterations before a worker sleeps
 .equ MAX_THREADS, 48
+.equ WARM_MAX, 1 << 20               # bytes an idle thread fetches of the next product
+.equ WARM_N, 16                      # regions in a target
 
 .bss
-.balign 64
+.balign 128
 .globl pool_n, pool_half
-.lcomm pool_n, 8                    # number of threads, the caller included
-.lcomm pool_half, 8                 # threads on node 0: thread indices below this
-.lcomm job_fn, 8
-.lcomm job_kind, 8                  # 0: every thread runs fn once; 1: row job
-.lcomm dyn_fn, 8                    # row job: fn(rdi = node, rsi = first row, rdx = end row)
-.lcomm dyn_rows, 16                 # rows of node 0, of node 1
-.lcomm dyn_chunk, 8
-.lcomm dyn_total, 8
-.balign 64
-.lcomm job_seq, 8                   # futex word and sequence lock: odd while a job is set up
-.balign 64
-.lcomm job_done, 8                  # threads that finished the current fn-once job
-.balign 64
-.lcomm n_sleep, 8                   # workers inside futex wait
-.balign 64
-.lcomm claim0, 8                    # row job, node 0: sequence << 32 | next unclaimed row
-.balign 64
-.lcomm claim1, 8
-.balign 64
-.lcomm rows_done, 8
+pool_n:     .skip 8                 # number of threads, the caller included
+pool_half:  .skip 8                 # threads on node 0: thread indices below this
+job_fn:     .skip 8
+job_kind:   .skip 8                 # 0: every thread runs fn once; 1: row job
+dyn_fn:     .skip 8                 # row job: fn(rdi = node, rsi = first row, rdx = end row)
+dyn_rows:   .skip 16                # rows of node 0, of node 1
+dyn_chunk:  .skip 8
+dyn_total:  .skip 8
+.balign 128
+job_seq:    .skip 8                 # futex word and sequence lock: odd while a job is set up
+job_done:   .skip 8                 # threads that finished the current fn-once job
+n_sleep:    .skip 8                 # workers inside futex wait
+.globl warm_seq, warm_cnt, warm_list
+warm_seq:   .skip 8                 # counts the targets of the idle threads (see the worker)
+warm_cnt:   .skip 8                 # 0: entry 0 of warm_list is one tensor, taken by chunks;
+                                    # n: warm_list holds n regions, taken whole
+.balign 128
+warm_list:  .skip WARM_N*32         # per region: start on node 0, on node 1, bytes on node
+                                    # 0, on node 1
+.balign 128
+claim0:     .skip 8                 # row job, node 0: sequence << 32 | next unclaimed row
+.balign 128
+claim1:     .skip 8
+.balign 128
+rows_done:  .skip 8
+.balign 128
+.globl prof_sec, prof_sj
+prof_sec:   .skip 8                 # 0 .. 5 = P_HC .. P_PLE, 6 = the rest
+prof_sj:    .skip 7*8               # cycles inside jobs, per section
+job_t0:     .skip 8
+.balign 128
 
 .section .rodata
 e_clone:    .asciz "q4asm: cannot start a worker thread\n"
 e_nthr:     .asciz "q4asm: thread count must be 1 to 48\n"
 
-.bss
-.balign 8
-.globl prof_sec, prof_sj
-.lcomm prof_sec, 8                  # 0 .. 5 = P_HC .. P_PLE, 6 = the rest
-.lcomm prof_sj, 7*8                 # cycles inside jobs, per section
-.lcomm job_t0, 8
 .text
 .globl pool_init, pool_run, pool_rows, part_range
 
@@ -118,12 +125,17 @@ worker:
     mov rdi, rbx
     call pin_self
     xor r12d, r12d                  # sequence of the last job seen
+    xor r15d, r15d                  # warm_seq of the last target fetched
 1:  mov ecx, SPIN
 2:  mov eax, [rip+job_seq]
     test al, 1
     jnz 3f
     cmp eax, r12d
     jne 4f
+    mov rax, [rip+warm_seq]
+    cmp rax, r15
+    jne 20f
+    mov eax, r12d
 3:  pause
     dec ecx
     jnz 2b
@@ -150,6 +162,85 @@ worker:
     jnz 1b
     lock inc dword ptr [rip+job_done]
     jmp 1b
+
+# Nothing to do, and a new target: the weights the next product will read.  While the main
+# thread works alone between two products, and while the last chunks of a product end,
+# the memory bus is idle; a thread without work asks for up to WARM_MAX bytes of the node's
+# part of that tensor, from the chunk it is likely to take first, so that the product
+# finds them in the cache of the processor.  Only prefetches: no result depends on it.  It looks at
+# job_seq every 512 bytes.
+20: mov r15, rax
+    mov rdx, [rip+pool_half]
+    xor esi, esi                    # node of this thread, rdi = its index there,
+    mov rdi, rbx                    # r10 = threads there
+    mov r10, rdx
+    cmp rbx, rdx
+    jb 21f
+    mov esi, 1
+    sub rdi, rdx
+    mov r10, [rip+pool_n]
+    sub r10, rdx
+21: mov r14, [rip+warm_cnt]
+    test r14, r14
+    jnz 30f
+    lea r8, [rip+warm_list]
+    mov r9, [r8+rsi*8]
+    mov rax, [r8+rsi*8+16]
+    mov r11, rax                    # bytes of the node's part
+    shl r10, 2                      # a product hands out four chunks a thread: thread k
+    jz 1b                           # starts where chunk k starts, which is likely the
+    xor edx, edx                    # first one it, or a thread next to it, will take
+    div r10
+    imul rdi, rax
+    add r9, rdi
+    sub r11, rdi
+    mov edx, WARM_MAX
+    cmp r11, rdx
+    cmova r11, rdx
+    and r11, -512
+    jle 1b
+22: prefetcht1 [r9]
+    prefetcht1 [r9+64]
+    prefetcht1 [r9+128]
+    prefetcht1 [r9+192]
+    prefetcht1 [r9+256]
+    prefetcht1 [r9+320]
+    prefetcht1 [r9+384]
+    prefetcht1 [r9+448]
+    add r9, 512
+    mov eax, [rip+job_seq]
+    cmp eax, r12d
+    jne 1b
+    sub r11, 512
+    ja 22b
+    jmp 1b
+30: mov r13, rdi                    # a list of regions: thread k of the node takes regions
+31: cmp r13, r14                    # k, k + threads, .. whole
+    jae 1b
+    mov rax, r13
+    shl rax, 5
+    lea r8, [rip+warm_list]
+    add r8, rax
+    mov r9, [r8+rsi*8]
+    mov r11, [r8+rsi*8+16]
+    and r11, -512
+    jle 33f
+32: prefetcht1 [r9]
+    prefetcht1 [r9+64]
+    prefetcht1 [r9+128]
+    prefetcht1 [r9+192]
+    prefetcht1 [r9+256]
+    prefetcht1 [r9+320]
+    prefetcht1 [r9+384]
+    prefetcht1 [r9+448]
+    add r9, 512
+    mov eax, [rip+job_seq]
+    cmp eax, r12d
+    jne 1b
+    sub r11, 512
+    ja 32b
+33: add r13, r10
+    jmp 31b
 
 # Wake sleeping workers after job_seq changed.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
 wake:
