@@ -135,7 +135,18 @@ _start:
     mov qword ptr [rip+dump_logits_only], 1
     add rbp, 8
     dec rbx
-5:  mov rdi, r14
+5:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x6b2d      # "-k <file>": the server's kept conversations outlive it
+    jne 6f
+    cmp byte ptr [rsi+2], 0
+    jne 6f
+    cmp rbx, 4
+    jb .Lusage
+    mov rax, [rbp+16]
+    mov [rip+keep_path], rax
+    add rbp, 16
+    sub rbx, 2
+6:  mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -201,6 +212,7 @@ _start:
     call model_localize
     call chat_init
     call gen_init
+    call keep_read
     mov rsi, [rbp+16]
     call parse_u64
     mov rdi, rax

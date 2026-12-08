@@ -66,6 +66,7 @@ get slower.
 | `-s <n>` | most MTP drafts per round (up to 3); 0 turns speculative decoding off | 2 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
+| `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
 
 ## Other commands
 
@@ -93,6 +94,11 @@ get slower.
 - Up to four conversations besides the current one are kept with all they have in the
   model ([D25](decisions.md#d25)): a prompt that continues one of them brings it back and
   processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB.
+  With `-k <file>` they outlive the server: it writes them to the file when it gets
+  SIGTERM or SIGINT (a request that is running ends as if its client had left) and reads
+  them at the next start. A file written for other model files or by a build with another
+  state layout is not used. Without `-k`, and after a kill or a crash, a new server
+  starts empty.
 - When the client closes the connection, the request stops (llama.cpp does the same).
 - `stop` strings, `tool_choice`, `n`, `logprobs`, `response_format` and image parts are not
   implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).

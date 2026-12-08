@@ -3,6 +3,8 @@
 
     serve_check.py <port>            against a server that is already running
     serve_check.py <port> --hostile  as above, then the malformed-request cases
+    serve_check.py <port> --keep-before <file>   a conversation whose answer goes to the file,
+    serve_check.py <port> --keep-after <file>    and the same request to the server started again
 
 Every case prints PASS or FAIL; the exit status is 1 when a case failed.  The hostile cases
 end by asking /health again: a server that died or hung fails them.
@@ -102,6 +104,32 @@ def raw(payload, shut=False, timeout=60):
 def status_of(reply):
     return int(reply.split(b" ", 2)[1]) if reply.startswith(b"HTTP/1.") else 0
 
+
+# ---- a conversation across a restart of the server (serve_run.py starts it with -k) -----------
+if "--keep-before" in sys.argv or "--keep-after" in sys.argv:
+    note = sys.argv[sys.argv.index("--keep-before" if "--keep-before" in sys.argv else "--keep-after") + 1]
+    doc = " ".join("Item %d: the shelf in aisle %d carries %d boxes." % (i, 2 * i + 3, 5 * i % 17) for i in range(130))
+    k1 = {"messages": [{"role": "system", "content": doc},
+                       {"role": "user", "content": "How many boxes does the shelf of item 9 carry? Answer with the number."}],
+          "temperature": 0, "max_tokens": 16}
+    if "--keep-before" in sys.argv:
+        r1 = chat(k1)
+        k2 = json.loads(json.dumps(k1))
+        k2["messages"] += [r1["choices"][0]["message"], {"role": "user", "content": "And item 14?"}]
+        r2 = chat(k2)
+        json.dump({"k2": k2, "p1": r1["usage"]["prompt_tokens"], "answer": r2["choices"][0]["message"]["content"]},
+                  open(note, "w"))
+        case("a conversation before the restart", r1["usage"]["prompt_tokens"] > 1500, str(r2["usage"]))
+    else:
+        was = json.load(open(note))
+        r2 = chat(was["k2"])
+        cached = r2["usage"]["prompt_tokens_details"]["cached_tokens"]
+        case("after a restart the conversation comes back from the file",
+             cached >= was["p1"], "%d cached of %d" % (cached, r2["usage"]["prompt_tokens"]))
+        case("and answers as before the restart", r2["choices"][0]["message"]["content"] == was["answer"],
+             "%r, %r" % (r2["choices"][0]["message"]["content"], was["answer"]))
+    print("T-SRV (restart): %d failed" % len(failed))
+    sys.exit(1 if failed else 0)
 
 # ---- routes -------------------------------------------------------------------------------
 case("health", alive())

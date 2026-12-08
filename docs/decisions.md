@@ -561,3 +561,19 @@ again 5.2 s with 17,119 of 17,393 tokens from the kept sequence; the other again
 That last one had not been kept, because the first session's prompt overwrote fewer than
 the 1024 tokens `PARK_MIN` then asked for, and processed 691 tokens again. Keeping a
 sequence of that size takes about 1.5 s, so the limit is 256 tokens now.
+
+Kept sequences outlive the server (the same day). Every new build installed on the
+development server would have made each session of the framework process its prompt
+again, ten minutes for 40,000 tokens. With `-k <file>` the server writes its sequences,
+the current one included, to that file when it gets SIGTERM or SIGINT, and reads them
+into the places of the kept sequences at the next start. The signal sets a flag and
+shuts the listening socket down, so that `accept` returns whether the signal came before
+or during the call; a worker thread that receives it passes it to the main thread; a
+request that is running ends as one whose client left. The file is written under another
+name and renamed. Its head holds a version of the state's meaning (`KEEP_VER`), the sizes
+of the layout and an id made of size and modification time of the model files; a file
+whose head differs is not used. T-SRV: a conversation, SIGTERM (status 0, the file is
+there), a new server, the same request: 2,406 of 2,439 prompt tokens from the cache and
+the answer of before. A server that is killed or crashes writes nothing; the next one
+starts with the file of the last orderly end, whose sequences are older but still
+sequences of the same model.

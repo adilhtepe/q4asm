@@ -9,6 +9,9 @@
 .bss
 .balign 64
 .lcomm lfd, 8
+.lcomm main_pid, 8
+.lcomm main_tid, 8
+.lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
 .lcomm req, 8                       # request bytes
 .lcomm req_len, 8
 .lcomm hbuf, 512
@@ -64,7 +67,10 @@ sock_send:
 # or an error)?  Then it is marked as gone.  -> rax = client_gone.
 # Clobbers rcx, rdx, rsi, rdi, r8, r9, r10, r11.
 client_check:
-    cmp qword ptr [rip+client_gone], 0
+    cmp qword ptr [rip+quit], 0     # the server is to end: the request ends like one whose
+    je 0f                           # client left
+    mov qword ptr [rip+client_gone], 1
+0:  cmp qword ptr [rip+client_gone], 0
     jne 1f
     sub rsp, 8
     mov eax, 45                     # recvfrom, MSG_PEEK | MSG_DONTWAIT
@@ -168,6 +174,30 @@ serve:
     xor edx, edx
     mov r10d, 8
     syscall
+    mov eax, 39                     # getpid
+    syscall
+    mov [rip+main_pid], rax
+    mov eax, 186                    # gettid
+    syscall
+    mov [rip+main_tid], rax
+    lea rax, [rip+on_term]          # SIGTERM, SIGINT: on_term, without SA_RESTART
+    mov [rsp], rax
+    mov qword ptr [rsp+8], 0x04000000   # SA_RESTORER
+    lea rax, [rip+sig_return]
+    mov [rsp+16], rax
+    mov qword ptr [rsp+24], 0
+    mov eax, 13
+    mov edi, 15
+    mov rsi, rsp
+    xor edx, edx
+    mov r10d, 8
+    syscall
+    mov eax, 13
+    mov edi, 2
+    mov rsi, rsp
+    xor edx, edx
+    mov r10d, 8
+    syscall
     add rsp, 32
     mov eax, 41                     # socket(AF_INET, SOCK_STREAM, 0)
     mov edi, 2
@@ -213,7 +243,9 @@ serve:
     mov al, 10
     call out_char
     call out_flush
-1:  mov eax, 43                     # accept
+1:  cmp qword ptr [rip+quit], 0
+    jne .Lquit
+    mov eax, 43                     # accept
     mov rdi, [rip+lfd]
     xor esi, esi
     xor edx, edx
@@ -245,9 +277,37 @@ serve:
     mov rdi, [rip+cfd]
     syscall
     jmp 1b
+.Lquit:
+    call keep_write
+    jmp exit_ok
 .Lsock:
     lea rsi, [rip+e_sock]
     jmp die
+
+# SIGTERM or SIGINT.  The kernel may hand it to any thread: a worker passes it on to the
+# main thread.  There it sets quit and shuts the listening socket down, so that accept
+# returns now and whenever it is called (the signal may come just before the call).
+on_term:
+    mov r8d, edi
+    mov eax, 186                    # gettid
+    syscall
+    cmp rax, [rip+main_tid]
+    je 1f
+    mov eax, 234                    # tgkill
+    mov rdi, [rip+main_pid]
+    mov rsi, [rip+main_tid]
+    mov edx, r8d
+    syscall
+    ret
+1:  mov qword ptr [rip+quit], 1
+    mov eax, 48                     # shutdown(lfd, SHUT_RD)
+    mov rdi, [rip+lfd]
+    xor esi, esi
+    syscall
+    ret
+sig_return:
+    mov eax, 15                     # rt_sigreturn
+    syscall
 
 # Read one request from the client and answer it.
 handle:

@@ -2,7 +2,8 @@
 .include "defs.inc"
 
 .bss
-.globl tensors, n_tensors, kvs, n_kvs, opt_list
+.globl tensors, n_tensors, kvs, n_kvs, opt_list, gguf_id
+.lcomm gguf_id, 8                   # from size and modification time of every file loaded
 .lcomm tensors, MAX_TENSORS << T_SHIFT
 .lcomm n_tensors, 8
 .lcomm kvs, MAX_KVS << K_SHIFT
@@ -44,6 +45,11 @@ gguf_load:
     syscall
     test rax, rax
     js .Lerr_open
+    mov rax, [rip+gguf_id]
+    imul rax, rax, 1000003
+    add rax, [rip+statbuf+48]
+    xor rax, [rip+statbuf+88]       # st_mtime
+    mov [rip+gguf_id], rax
     mov rsi, [rip+statbuf+48]       # st_size
     mov eax, SYS_mmap
     xor edi, edi

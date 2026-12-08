@@ -64,7 +64,10 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm park_mem, N_PARK*8
 .lcomm pk_ck, 8                     # offsets in a kept sequence, see PK_STATE
 .lcomm pk_ctx, 8
-.globl park_resumed
+.globl park_resumed, keep_path
+.lcomm keep_path, 8                 # -k: file the kept sequences are written to at the end, or 0
+.lcomm keep_fd, 8
+.lcomm keep_tmp, 1024
 .lcomm park_resumed, 8              # length of the kept sequence the last park_switch went back to, or 0
 .equ NG_BITS, 17
 .lcomm ng_tab, (1 << NG_BITS)*4     # copy drafts: hash of 4 tokens -> index after their last occurrence
@@ -81,6 +84,7 @@ g_2m24:     .float 5.9604644775390625e-8
 
 .text
 .globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next, park_switch
+.globl keep_write, keep_read
 
 # Allocate the checkpoint memory.  Call once, after model_init.
 gen_init:
@@ -392,6 +396,340 @@ park_load:
     pop r12
     pop rbx
     ret
+
+# ---- the kept sequences in a file ----
+# With -k <file> the server writes its sequences (the current one and the kept ones) to
+# that file when it is told to end, and reads them at the next start, so that a restart
+# does not make every conversation process its prompt again.  The file starts with what
+# the copies depend on (KEEP_VER, the sizes of the layout, an id of the model files);
+# when one of them differs the file is not used.  Then per sequence: its length, its ids,
+# the checkpoint tables and the committed state, the checkpoints in use, the caches of
+# its positions, each as it lies in memory (see PK_IDS).
+.equ KEEP_VER, 1                    # to be raised when a state means something else than before
+.section .rodata
+keep_magic: .ascii "q4kept01"
+keep_sfx:   .asciz ".tmp"
+keep_m1:    .asciz "q4asm: kept "
+keep_m2:    .asciz " conversations for the next start\n"
+keep_m3:    .asciz "q4asm: read "
+keep_m4:    .asciz " kept conversations\n"
+keep_m5:    .asciz "q4asm: the file of kept conversations does not fit this model or build and is not used\n"
+keep_m6:    .asciz "q4asm: the kept conversations could not be written\n"
+.text
+
+# Read (r10 = 0) or write (r10 = 1) all rdx bytes at rsi through keep_fd.
+# -> rax = 0, or -1 when that failed.  Clobbers rcx, rdx, rsi, rdi, r11.
+keep_io:
+1:  test rdx, rdx
+    jz 3f
+    push rdx
+    mov rax, r10
+    mov rdi, [rip+keep_fd]
+    mov ecx, 0x40000000             # at most 1 GiB per call
+    cmp rdx, rcx
+    cmova rdx, rcx
+    syscall
+    pop rdx
+    cmp rax, -4                     # EINTR
+    je 1b
+    test rax, rax
+    jle 2f
+    add rsi, rax
+    sub rdx, rax
+    jmp 1b
+2:  mov rax, -1
+    ret
+3:  xor eax, eax
+    ret
+
+# The 64 bytes at rdi: what a file must say to be read by this program on this model.
+keep_head:
+    mov rax, [rip+keep_magic]
+    mov [rdi], rax
+    mov qword ptr [rdi+8], KEEP_VER
+    mov qword ptr [rdi+16], MAX_CTX
+    mov qword ptr [rdi+24], N_CK
+    mov rax, [rip+state_size]
+    mov [rdi+32], rax
+    mov rax, [rip+ctx_size]
+    mov [rdi+40], rax
+    mov rax, [rip+gguf_id]
+    mov [rdi+48], rax
+    mov qword ptr [rdi+56], 0       # number of sequences
+    ret
+
+# The pieces of the kept sequence in place rbx (r13 = its memory, r12 = its length) through
+# keep_io with r10.  -> rax = 0 or -1.  Clobbers rcx, rdx, rsi, rdi, r11, r14.
+keep_seq:
+    lea rsi, [r13+PK_IDS]
+    lea rdx, [r12*4+7]
+    and rdx, -8
+    call keep_io
+    test rax, rax
+    jnz 9f
+    lea rsi, [r13+PK_CKPOS]
+    mov rdx, [rip+state_size]
+    add rdx, 2*N_CK*8
+    call keep_io
+    test rax, rax
+    jnz 9f
+    xor r14d, r14d
+1:  cmp qword ptr [r13+PK_CKPOS+r14*8], -1
+    je 2f
+    mov rdx, [rip+state_size]
+    mov rsi, rdx
+    imul rsi, r14
+    add rsi, r13
+    add rsi, [rip+pk_ck]
+    call keep_io
+    test rax, rax
+    jnz 9f
+2:  inc r14
+    cmp r14, N_CK
+    jb 1b
+    mov rsi, r13
+    add rsi, [rip+pk_ctx]
+    lea rdx, [r12+3]                # bytes of the caches of r12 positions, as ctx_save packs them
+    shr rdx, 2
+    shl rdx, 9
+    mov rax, r12
+    shl rax, 11
+    add rdx, rax
+    imul rdx, rdx, 11
+    call keep_io
+9:  ret
+
+# Write the sequences to the file of -k (to <file>.tmp, which then takes its name).
+# Nothing without -k.  Clobbers all caller-saved registers.
+keep_write:
+    cmp qword ptr [rip+keep_path], 0
+    je 9f
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 64
+    cmp qword ptr [rip+seq_n], PARK_MIN
+    jb 1f
+    mov rdi, -1                     # the current sequence is one of them
+    call park_save
+1:  mov rsi, [rip+keep_path]        # <file>.tmp
+    lea rdi, [rip+keep_tmp]
+    xor ecx, ecx
+2:  mov al, [rsi+rcx]
+    test al, al
+    jz 3f
+    mov [rdi+rcx], al
+    inc rcx
+    cmp rcx, 1000
+    jb 2b
+    jmp 8f
+3:  mov eax, [rip+keep_sfx]
+    mov [rdi+rcx], eax
+    mov byte ptr [rdi+rcx+4], 0
+    mov eax, 2                      # open(O_WRONLY | O_CREAT | O_TRUNC, 0600)
+    mov esi, 0x241
+    mov edx, 0600
+    syscall
+    test rax, rax
+    js 8f
+    mov [rip+keep_fd], rax
+    mov rdi, rsp
+    call keep_head
+    xor r15d, r15d                  # sequences, the oldest first
+    xor ecx, ecx
+4:  lea rax, [rip+park_n]
+    cmp qword ptr [rax+rcx*8], 0
+    je 5f
+    inc r15
+5:  inc ecx
+    cmp ecx, N_PARK
+    jb 4b
+    mov [rsp+56], r15
+    mov rsi, rsp
+    mov edx, 64
+    mov r10d, 1
+    call keep_io
+    test rax, rax
+    jnz 7f
+    mov [rsp], r15                  # left to write
+    mov qword ptr [rsp+8], 0        # age of the one written last
+41: cmp qword ptr [rsp], 0
+    je 6f
+    mov rbx, -1                     # the oldest of those not written yet
+    mov r8, -1
+    xor ecx, ecx
+42: lea rax, [rip+park_n]
+    cmp qword ptr [rax+rcx*8], 0
+    je 43f
+    lea rax, [rip+park_age]
+    mov rdx, [rax+rcx*8]
+    cmp rdx, [rsp+8]
+    jbe 43f
+    cmp rdx, r8
+    jae 43f
+    mov r8, rdx
+    mov rbx, rcx
+43: inc rcx
+    cmp rcx, N_PARK
+    jb 42b
+    mov [rsp+8], r8
+    lea rax, [rip+park_mem]
+    mov r13, [rax+rbx*8]
+    lea rax, [rip+park_n]
+    mov r12, [rax+rbx*8]
+    mov [rsp+16], r12
+    lea rsi, [rsp+16]
+    mov edx, 8
+    mov r10d, 1
+    call keep_io
+    test rax, rax
+    jnz 7f
+    mov r10d, 1
+    call keep_seq
+    test rax, rax
+    jnz 7f
+    dec qword ptr [rsp]
+    jmp 41b
+6:  mov eax, 3                      # close, then the file takes its name
+    mov rdi, [rip+keep_fd]
+    syscall
+    mov eax, 82                     # rename
+    lea rdi, [rip+keep_tmp]
+    mov rsi, [rip+keep_path]
+    syscall
+    test rax, rax
+    js 8f
+    lea rsi, [rip+keep_m1]
+    call out_cstr
+    mov rax, r15
+    call out_u64
+    lea rsi, [rip+keep_m2]
+    call out_cstr
+    call out_flush
+    jmp 81f
+7:  mov eax, 3
+    mov rdi, [rip+keep_fd]
+    syscall
+8:  lea rsi, [rip+keep_m6]
+    call out_cstr
+    call out_flush
+81: add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+9:  ret
+
+# Read the file of -k, if there is one, into the places of the kept sequences.  A file that
+# does not fit, or ends early, leaves none.  Call after gen_init.
+# Clobbers all caller-saved registers.
+keep_read:
+    cmp qword ptr [rip+keep_path], 0
+    je 9f
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 144
+    mov eax, 2                      # open(O_RDONLY)
+    mov rdi, [rip+keep_path]
+    xor esi, esi
+    xor edx, edx
+    syscall
+    test rax, rax
+    js 8f                           # no file: nothing to read
+    mov [rip+keep_fd], rax
+    mov rsi, rsp
+    mov edx, 64
+    xor r10d, r10d
+    call keep_io
+    test rax, rax
+    jnz 6f
+    lea rdi, [rsp+64]
+    call keep_head
+    xor ecx, ecx
+1:  mov rax, [rsp+rcx*8]
+    cmp rax, [rsp+64+rcx*8]
+    jne 6f
+    inc ecx
+    cmp ecx, 7
+    jb 1b
+    mov r15, [rsp+56]
+    cmp r15, N_PARK
+    ja 6f
+    xor ebx, ebx
+2:  cmp rbx, r15
+    jae 5f
+    lea rsi, [rsp+128]
+    mov edx, 8
+    xor r10d, r10d
+    call keep_io
+    test rax, rax
+    jnz 6f
+    mov r12, [rsp+128]
+    test r12, r12
+    jz 6f
+    cmp r12, MAX_CTX
+    ja 6f
+    lea rax, [rip+park_mem]
+    mov r13, [rax+rbx*8]
+    xor r10d, r10d
+    call keep_seq
+    test rax, rax
+    jnz 6f
+    lea rax, [rip+park_n]
+    mov [rax+rbx*8], r12
+    xor ecx, ecx                    # the clock of this program goes on after the ages read
+3:  cmp qword ptr [r13+PK_CKPOS+rcx*8], -1
+    je 4f
+    mov rax, [r13+PK_CKAGE+rcx*8]
+    cmp rax, [rip+ck_clock]
+    jbe 4f
+    mov [rip+ck_clock], rax
+4:  inc ecx
+    cmp ecx, N_CK
+    jb 3b
+    inc rbx
+    jmp 2b
+5:  xor ecx, ecx                    # the file has the oldest sequence first
+51: cmp rcx, r15
+    jae 52f
+    mov rax, [rip+ck_clock]
+    inc rax
+    mov [rip+ck_clock], rax
+    lea rdx, [rip+park_age]
+    mov [rdx+rcx*8], rax
+    inc rcx
+    jmp 51b
+52: lea rsi, [rip+keep_m3]
+    call out_cstr
+    mov rax, r15
+    call out_u64
+    lea rsi, [rip+keep_m4]
+    call out_cstr
+    call out_flush
+    jmp 7f
+6:  lea rdi, [rip+park_n]           # not usable: no kept sequences
+    xor eax, eax
+    mov ecx, N_PARK
+    rep stosq
+    lea rsi, [rip+keep_m5]
+    call out_cstr
+    call out_flush
+7:  mov eax, 3
+    mov rdi, [rip+keep_fd]
+    syscall
+8:  add rsp, 144
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+9:  ret
 
 # Append tokens to the sequence and run them through the model.
 # rsi = ids (u32), rdx = count -> rax = 0, or -1 when the context cannot hold them (then

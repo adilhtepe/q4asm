@@ -108,6 +108,8 @@ Points worth knowing:
   sequence brings it back by the reverse copy, and the model goes on exactly as if it had
   never left (`park_switch` in `gen.s`, [D25](decisions.md#d25)). An agent framework that
   runs two sessions in turn pays a second or two per change instead of the whole prompt.
+  With `-k <file>` the kept sequences are written to a file when the server is told to
+  end and read at the next start (`keep_write`, `keep_read`).
 - **One request at a time.** Others wait in the connection queue. A client that closes
   the connection stops its request.
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
