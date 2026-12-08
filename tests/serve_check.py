@@ -200,6 +200,31 @@ case("tool call, streamed, is the same",
      and tools[0]["name"] == calls[0]["function"]["name"]
      and json.loads(tools[0]["arguments"]) == args, json.dumps(tools)[:160])
 
+# ---- stop strings and tool_choice -----------------------------------------------------------------
+full = chat(q)["choices"][0]["message"]["content"]
+a = chat(dict(q, stop=["five"]))
+c = a["choices"][0]
+case("stop string ends the answer before it",
+     c["finish_reason"] == "stop" and "five" not in c["message"]["content"]
+     and full.startswith(c["message"]["content"]) and "four" in c["message"]["content"], repr(c["message"]["content"]))
+text, _, finish, _, done = stream(dict(q, stop="five"))
+case("stop string, streamed, gives the same text", text == c["message"]["content"] and finish == "stop" and done, repr(text))
+a = chat(dict(tr, tool_choice="none"))
+m = a["choices"][0]
+case("tool_choice none: no call", not m["message"].get("tool_calls") and m["finish_reason"] in ("stop", "length"),
+     repr(m["message"].get("content", ""))[:80])
+ask = {"messages": [{"role": "user", "content": "Hello, how are you today?"}], "tools": tr["tools"],
+       "temperature": 0, "max_tokens": 96}
+a = chat(dict(ask, tool_choice="required"))
+m = a["choices"][0]
+case("tool_choice required: a call", bool(m["message"].get("tool_calls")) and m["finish_reason"] == "tool_calls",
+     json.dumps(m["message"].get("tool_calls"))[:120])
+a = chat(dict(ask, tool_choice={"type": "function", "function": {"name": "shell"}}))
+m = a["choices"][0]
+calls = m["message"].get("tool_calls") or []
+case("tool_choice with a name: that function", len(calls) >= 1 and calls[0]["function"]["name"] == "shell"
+     and isinstance(json.loads(calls[0]["function"]["arguments"]), dict), json.dumps(calls)[:160])
+
 # ---- the prompt cache --------------------------------------------------------------------------
 doc = " ".join("Record %d: the depot at mile %d holds %d crates." % (i, 3 * i + 1, 7 * i % 23) for i in range(60))
 c1 = {"messages": [{"role": "system", "content": doc},

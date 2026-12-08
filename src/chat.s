@@ -45,6 +45,13 @@
 .lcomm max_new, 8
 .lcomm n_new, 8
 .lcomm n_cached, 8
+.equ STOP_N, 4                      # stop strings of a request that are used
+.equ STOP_L, 256                    # bytes of each
+.lcomm stop_s, STOP_N*STOP_L        # the stop strings, decoded
+.lcomm stop_len, STOP_N*8           # their lengths, 0 = none
+.lcomm stop_hold, 8                 # bytes of content not sent yet because a stop string may begin in them
+.lcomm stop_hit, 8                  # a stop string was written: the answer ends before it
+.lcomm tc_force, 8                  # tool_choice: 0 auto, 1 required, 2 a named function
 .lcomm ex_buf, 512                  # tool_expect: the expected text
 .lcomm ex_key, 256                  # and "<parameter=NAME>" of the parameter looked for
 .lcomm n_resumed, 8                 # length of the kept sequence this request went back to, or 0
@@ -955,6 +962,9 @@ flush_content:
     je 9f
     mov rdx, [rip+ct_p]
     mov rsi, [rip+ct_sent]
+    sub rdx, [rip+stop_hold]        # and what may be the start of a stop string
+    cmp rdx, rsi
+    jbe 9f
     call utf8_cut                   # hold back an unfinished character at the end
 cmp rdx, rsi
     jbe 9f
@@ -1393,7 +1403,212 @@ take_token:
     jae 9f
     rep movsb
     mov [rip+ct_p], rdi
+    call stop_find
     jmp flush_content
+9:  ret
+
+# A stop string in the content?  Then the content ends before it (only what was not sent
+# is looked at: stop_hold keeps that much back).  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
+stop_find:
+    xor r8d, r8d
+1:  lea rax, [rip+stop_len]
+    mov rcx, [rax+r8*8]
+    test rcx, rcx
+    jz 5f
+    mov r9, r8
+    shl r9, 8
+    lea rdi, [rip+stop_s]
+    add rdi, r9                     # the string, rcx bytes
+    mov rsi, [rip+ct_sent]
+2:  lea rax, [rsi+rcx]
+    cmp rax, [rip+ct_p]
+    ja 5f
+    xor edx, edx
+3:  cmp rdx, rcx
+    jae 4f
+    mov al, [rsi+rdx]
+    cmp al, [rdi+rdx]
+    jne 31f
+    inc rdx
+    jmp 3b
+31: inc rsi
+    jmp 2b
+4:  mov [rip+ct_p], rsi
+    mov qword ptr [rip+stop_hit], 1
+    mov qword ptr [rip+stop_hold], 0
+    ret
+5:  inc r8
+    cmp r8, STOP_N
+    jb 1b
+    ret
+
+# "stop" of the request: a string or an array of strings; the first STOP_N that are not
+# empty and shorter than STOP_L bytes are used.  Clobbers all caller-saved registers.
+req_stop:
+    push rbx
+    push r12
+    push r13
+    xor eax, eax
+    mov [rip+stop_hit], rax
+    mov [rip+stop_hold], rax
+    lea rdi, [rip+stop_len]
+    mov ecx, STOP_N
+    rep stosq
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_stop]
+    call js_get
+    test rax, rax
+    jz 9f
+    xor r12d, r12d
+    xor r13d, r13d                  # 1: an array
+    mov rbx, rax
+    cmp byte ptr [rax], '"'
+    je 2f
+    mov r13d, 1
+    mov rsi, rax
+    call js_first
+    mov rbx, rax
+1:  test rbx, rbx
+    jz 9f
+    cmp byte ptr [rbx], '"'
+    jne 3f
+2:  mov rsi, rbx                    # one string: is it short enough as written?
+    call js_skip
+    sub rax, rbx
+    cmp rax, STOP_L
+    jae 3f
+    mov rdi, r12
+    shl rdi, 8
+    lea rax, [rip+stop_s]
+    add rdi, rax
+    push rdi
+    mov rsi, rbx
+    call js_str
+    pop rax
+    sub rdi, rax
+    jz 3f
+    lea rcx, [rip+stop_len]
+    mov [rcx+r12*8], rdi
+    dec rdi
+    cmp rdi, [rip+stop_hold]
+    jbe 21f
+    mov [rip+stop_hold], rdi
+21: inc r12
+    cmp r12, STOP_N
+    jae 9f
+3:  test r13d, r13d
+    jz 9f
+    mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    jmp 1b
+9:  pop r13
+    pop r12
+    pop rbx
+    ret
+
+# "tool_choice" of the request.  "none": the request is treated as one without tools (its
+# "tools" key is made unreadable).  "required", or a function by name: the answer is made
+# to begin with a tool call (force_tool).  Clobbers all caller-saved registers.
+req_tool_choice:
+    mov qword ptr [rip+tc_force], 0
+    mov qword ptr [rip+ban_id], -1
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tool_choice]
+    call js_get
+    test rax, rax
+    jz 9f
+    mov rsi, rax
+    lea rdi, [rip+v_none]
+    call js_is_str
+    jne 2f
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    test rax, rax
+    jz 8f
+1:  dec rax                         # back to the key: its first letter becomes another
+    cmp dword ptr [rax], 0x6c6f6f74 # "tool"
+    jne 1b
+    mov byte ptr [rax], 'x'
+8:  mov eax, [rip+id_tc]            # and the model cannot open a call
+    mov [rip+ban_id], rax
+    ret
+2:  lea rdi, [rip+v_required]
+    call js_is_str
+    jne 3f
+    mov qword ptr [rip+tc_force], 1
+    ret
+3:  cmp byte ptr [rsi], '{'
+    jne 9f
+    mov qword ptr [rip+tc_force], 2
+9:  ret
+
+# After the prompt is tokenized: with tool_choice "required" the token <tool_call> is put
+# behind the prompt, with a named function also "\n<function=NAME>\n", so that the model
+# continues a tool call; the text is in the capture buffer as if the model had written it.
+# Without a tool list nothing is done.  Clobbers all caller-saved registers.
+force_tool:
+    cmp qword ptr [rip+tc_force], 0
+    je 9f
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    test rax, rax
+    jz 9f
+    mov rax, [rip+n_ids]
+    cmp rax, MAX_CTX-80
+    jae 9f
+    mov rcx, [rip+ids]
+    mov edx, [rip+id_tc]
+    mov [rcx+rax*4], edx
+    inc rax
+    mov [rip+n_ids], rax
+    mov qword ptr [rip+in_tool], 1
+    mov rax, [rip+cap]
+    mov [rip+cap_p], rax
+    cmp qword ptr [rip+tc_force], 2
+    jne 9f
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tool_choice]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+k_function]
+    call js_get
+    test rax, rax
+    jz 9f
+    mov rsi, rax
+    lea rdi, [rip+k_name]
+    call js_get
+    test rax, rax
+    jz 9f
+    cmp byte ptr [rax], '"'
+    jne 9f
+    push rbx
+    mov rbx, rax
+    mov rdi, [rip+cap]              # "\n<function=" NAME ">\n"
+    lea rsi, [rip+ex_start]
+    call cpy_cstr
+    mov rsi, rbx
+    call js_skip
+    sub rax, rbx
+    cmp rax, 200
+    jae 8f
+    mov rsi, rbx
+    call js_str
+    mov word ptr [rdi], 0x0a3e      # ">\n"
+    add rdi, 2
+    mov [rip+cap_p], rdi
+    mov rsi, [rip+cap]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov rdi, [rip+n_ids]
+    shl rdi, 2
+    add rdi, [rip+ids]
+    mov ecx, 64
+    call tok_encode
+    add [rip+n_ids], rax
+8:  pop rbx
 9:  ret
 
 # ---- drafts for the frame of a tool call ----
@@ -1898,7 +2113,9 @@ chat_complete:
     test rax, rax
     jle 7f
     mov [rip+max_new], rax
-7:  mov qword ptr [rip+f_stream], 0
+7:  call req_stop
+    call req_tool_choice
+    mov qword ptr [rip+f_stream], 0
     mov rsi, [rip+body]
     lea rdi, [rip+k_stream]
     call js_get
@@ -1931,6 +2148,7 @@ chat_complete:
     cmp qword ptr [rip+pb_over], 0
     jne .Ltoolong
     call prompt_tokens
+    call force_tool
     mov rax, [rip+n_ids]
     cmp rax, MAX_CTX-1
     jae .Ltoolong
@@ -2036,6 +2254,8 @@ chat_complete:
     je 18f
     inc qword ptr [rip+n_new]
     call take_token
+    cmp qword ptr [rip+stop_hit], 0
+    jne 18f
     call client_check               # nobody to answer: stop
     test rax, rax
     jz 16b
@@ -2050,7 +2270,8 @@ chat_complete:
     je 21f
     lea rax, [rip+fr_tool_calls]
     mov [rip+finish], rax
-21: cmp qword ptr [rip+f_stream], 0
+21: mov qword ptr [rip+stop_hold], 0
+    cmp qword ptr [rip+f_stream], 0
     je 30f
     call flush_content
     call sse_begin
@@ -2279,6 +2500,10 @@ k_seed:     .asciz "seed"
 k_max_tokens: .asciz "max_tokens"
 k_max_completion_tokens: .asciz "max_completion_tokens"
 k_stream:   .asciz "stream"
+k_stop:     .asciz "stop"
+k_tool_choice: .asciz "tool_choice"
+v_none:     .asciz "none"
+v_required: .asciz "required"
 k_stream_options: .asciz "stream_options"
 k_include_usage: .asciz "include_usage"
 r_assistant: .asciz "assistant"

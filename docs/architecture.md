@@ -114,6 +114,9 @@ Points worth knowing:
   batches and tokens: a GET is answered at once, a chat request waits in a queue, and a
   prompt that has run for ten seconds lets a waiting request go first, once
   ([D28](decisions.md#d28)). A client that closes the connection stops its request.
+- **`stop` and `tool_choice`** are handled in `chat.s`: the end of the content is held
+  back while a stop string may begin in it, and a forbidden tool call is a token that
+  `sample` may not choose ([D29](decisions.md#d29)).
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
 

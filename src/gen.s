@@ -23,6 +23,8 @@ smp_min_p:  .float 0.0
 smp_top_k:  .long 20                # 1 .. 256; other values mean 256
 rng:        .quad 0x9e3779b97f4a7c15
 spec_on:    .quad 1                 # speculative decoding with the MTP block
+.globl ban_id
+ban_id:     .quad -1                # a token sample never gives, or -1
 .globl sp_depth, sp_chain
 sp_depth:   .quad 2                 # most drafts per round (1 .. 3)
 sp_chain:   .float 0.90             # a further draft only after one at least this probable
@@ -1174,6 +1176,11 @@ sample:
     mov rsi, [rip+cur_logits]
     mov rcx, [rip+n_vocab]
     lea rdx, [rip+rng]
+    mov rax, [rip+ban_id]           # a token the caller does not want (chat.s: tool_choice
+    cmp rax, rcx                    # "none" and the token that opens a tool call)
+    jae 0f
+    mov dword ptr [rsi+rax*4], 0xff800000   # -inf
+0:
     # fall through
 # The same choice from any logits: rsi = logits, rcx = their number, rdx = address of the
 # random state to use and advance (one step per call; untouched when greedy).

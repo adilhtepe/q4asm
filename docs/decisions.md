@@ -676,3 +676,30 @@ order and what waits:
 T-SRV: during a prompt of 6,476 tokens `/health` answers in 0.16 s; a one-line request
 sent three seconds into it is answered after the quantum, the long one afterwards with
 the answer it gives alone.
+
+<a id="d29"></a>**D29 - `stop` and `tool_choice` (2026-12-08, the owner's request).** Two
+fields of the chat API that clients send and the server ignored.
+
+- `stop`: a string or an array of strings; the first four that are not empty and shorter
+  than 256 bytes are used (`req_stop` in `chat.s`). The answer ends before the first
+  place where one of them appears in the content, with `finish_reason` `stop`. A stop
+  string can be spread over several tokens, so the last bytes of the content (one less
+  than the longest stop string) are held back until the next token shows that no stop
+  string begins in them (`stop_hold`, `stop_find`); streamed and not streamed give the
+  same text. Stop strings are looked for in the content only, not in a tool call or in
+  the thinking part.
+- `tool_choice`: `"auto"` is what the server did. With `"none"` the tools are not shown
+  to the model and the token that opens a tool call cannot be sampled (`ban_id` in
+  `sample`; leaving the tools out was not enough, the model still opened a call from the
+  history of the conversation). With `"required"` the answer begins as a tool call: the
+  opening token is added to the prompt, and with a named function
+  (`{"type":"function","function":{"name":...}}`) the line that names it as well
+  (`force_tool`), so the model only writes the arguments.
+
+Neither changes a request that does not send the field: the state checksums of the test
+suites are the same. Still not implemented: `response_format`, `n`, `logprobs`, image
+parts.
+
+T-SRV: a stop string ends the answer before it, streamed and not streamed with the same
+text; `none` gives no call where `auto` gives one; `required` and a named function give
+a call to it.

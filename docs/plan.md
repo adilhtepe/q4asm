@@ -198,7 +198,7 @@ keys are not stored, so longer contexts stop with an error); block 40 (MTP) is n
 - Not covered by a test: sampled (not greedy) generation with drafts against without
   (compared by hand once), checkpoint restore beyond 2051 tokens, the answer-size limits,
   a character split across stream chunks.
-- Not implemented: `stop` strings, `tool_choice`, `response_format`, image parts; tool
+- Not implemented: `n`, `logprobs`, `response_format`, image parts; tool
   calls are not constrained by a grammar as in llama.cpp ([D11](decisions.md#d11)); one
   connection at a time.
 - The lossy option `-q` has no quality measurement; the sampler has no test against
