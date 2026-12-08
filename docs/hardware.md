@@ -7,8 +7,8 @@ into account for each of its properties, and what would have to change on anothe
 The measurements quoted here are recorded, with their dates and conditions, in
 [decisions.md](decisions.md) (D8, D9, D12, D20, D21, D22, D24) and [plan.md](plan.md); those
 files own the numbers. The complete record of the machine itself (what the system
-reports, its settings, and every constant that was tuned on it) is on the branch
-[`dl360p`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md).
+reports, its settings, and every constant that was tuned on it) is in
+[machine.md](machine.md) on this branch.
 
 ![The processor as the engine sees it](img/cache.svg)
 

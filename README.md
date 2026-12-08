@@ -1,5 +1,11 @@
 # q4asm
 
+> **Branch `dl360p`.** This is `main` plus the complete record of the machine the engine
+> was written and measured on: [docs/machine.md](docs/machine.md) (hardware, system
+> settings, paths, services, rules, and every constant tuned there), the machine's
+> [`local.mk`](local.mk) and its [service unit](deploy/q4asm.service). The source code is
+> the same as on `main`.
+
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**
 
