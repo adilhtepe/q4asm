@@ -110,8 +110,10 @@ Points worth knowing:
   runs two sessions in turn pays a second or two per change instead of the whole prompt.
   With `-k <file>` the kept sequences are written to a file when the server is told to
   end and read at the next start (`keep_write`, `keep_read`).
-- **One request at a time.** Others wait in the connection queue. A client that closes
-  the connection stops its request.
+- **One request is computed at a time**, but the server looks at new connections between
+  batches and tokens: a GET is answered at once, a chat request waits in a queue, and a
+  prompt that has run for ten seconds lets a waiting request go first, once
+  ([D28](decisions.md#d28)). A client that closes the connection stops its request.
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
 

@@ -100,5 +100,8 @@ get slower.
   state layout is not used. Without `-k`, and after a kill or a crash, a new server
   starts empty.
 - When the client closes the connection, the request stops (llama.cpp does the same).
+- One request is computed at a time. While it runs, `/health` and `/v1/models` are
+  answered, up to eight chat requests wait in the server, and a prompt that has been
+  processed for ten seconds lets a waiting request go first ([D28](decisions.md#d28)).
 - `stop` strings, `tool_choice`, `n`, `logprobs`, `response_format` and image parts are not
   implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).

@@ -651,3 +651,28 @@ pass; the text is that of plain decoding. The call of the T-SRV request (26 toke
 734 and 780 ms before, 698 and 633 ms with it (35 to 39-41 tokens/s); the same call. The
 gain is small because the copy drafts and the draft head already found most of the frame
 (17 of 19 drafts accepted before, 18 of 20 and 19 of 20 with it).
+
+<a id="d28"></a>**D28 - A second connection while a request runs (2026-12-08, the owner's
+request).** The server computed one request and looked at no other connection until it
+was done: a health check timed out during a long prompt, and a question of one line
+waited ten minutes behind a prompt of 40,000 tokens. The model still holds one sequence
+at a time, so two requests are not computed together (that would need a state per
+sequence in every block; see the notes on vLLM when they exist). What changed is the
+order and what waits:
+
+- Between the batches of a prompt and between generated tokens the server asks the
+  listening socket whether a connection waits (`side_door` in `http.s`, a `poll` without
+  waiting). If so the request is read at once; it has one second to arrive. A GET, and a
+  request that is refused, is answered then and there. A chat request goes to a queue of
+  eight; with a full queue connections stay with the system's own queue.
+- A prompt that has been processed for ten seconds (`QUANTUM`) while a request waits
+  stops at the next batch and lets it go first (`feed_check`). It is run again
+  afterwards and finds what it had processed among the kept sequences
+  ([D25](#d25)), so it loses the copy, not the work. A request gives way once; the one
+  that went first gives way after its own ten seconds, so a short request passes a long
+  prompt and two long ones do not keep interrupting each other. Generation is not
+  interrupted.
+
+T-SRV: during a prompt of 6,476 tokens `/health` answers in 0.16 s; a one-line request
+sent three seconds into it is answered after the quantum, the long one afterwards with
+the answer it gives alone.

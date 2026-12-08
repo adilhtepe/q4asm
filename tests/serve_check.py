@@ -256,6 +256,46 @@ cached = rB2["usage"]["prompt_tokens_details"]["cached_tokens"]
 case("the second conversation comes back as well",
      cached >= rB1["usage"]["prompt_tokens"] - 8, "%d cached of %d" % (cached, rB2["usage"]["prompt_tokens"]))
 
+# ---- a second connection while a request runs --------------------------------------------------
+import threading
+import time
+docL = " ".join("Note %d: the crate on pallet %d weighs %d kilograms." % (i, 4 * i + 5, 13 * i % 29) for i in range(330))
+kL = {"messages": [{"role": "system", "content": docL},
+                   {"role": "user", "content": "How many kilograms does the crate of note 6 weigh? Answer with the number."}],
+      "temperature": 0, "max_tokens": 12}
+kS = {"messages": [{"role": "user", "content": "Say the word yes."}], "temperature": 0, "max_tokens": 4}
+res = {}
+
+
+def run(name, req):
+    t0 = time.time()
+    res[name] = (chat(req), time.time() - t0)
+
+
+t0 = time.time()
+th = threading.Thread(target=run, args=("long", kL))
+th.start()
+time.sleep(3)
+h0 = time.time()
+ok = alive()
+h1 = time.time() - h0
+case("health answers while a prompt is processed", ok and h1 < 2 and th.is_alive(), "%.2f s" % h1)
+ts = threading.Thread(target=run, args=("short", kS))
+ts.start()
+ts.join()
+short_done = time.time() - t0
+still = th.is_alive()
+th.join()
+long_done = time.time() - t0
+case("a short request goes first after a while",
+     still and "yes" in res["short"][0]["choices"][0]["message"]["content"].lower() and short_done < long_done - 5,
+     "short done after %.0f s, long after %.0f s" % (short_done, long_done))
+again = chat(kL)
+case("and the long request gives the answer it gives alone",
+     res["long"][0]["choices"][0]["message"]["content"] == again["choices"][0]["message"]["content"]
+     and res["long"][0]["usage"]["prompt_tokens"] > 5000,
+     repr(res["long"][0]["choices"][0]["message"]["content"]) + " " + str(res["long"][0]["usage"]))
+
 # ---- malformed requests ------------------------------------------------------------------------
 if HOSTILE:
     post = b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"

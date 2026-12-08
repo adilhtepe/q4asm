@@ -216,7 +216,8 @@ chat_init:
     mov edi, TMP_SIZE
     call alloc
     mov [rip+tmp], rax
-    lea rax, [rip+client_check]     # a prompt is not processed for a client that left
+    lea rax, [rip+feed_check]       # a prompt is not processed for a client that left, and
+                                    # gives way to a waiting request after a while (http.s)
     mov [rip+feed_hook], rax
     mov rdi, [rip+n_vocab]
     shl rdi, 2
@@ -2118,10 +2119,13 @@ chat_complete:
     call http_reply
     jmp .Ldone
 .Lgone:
+    cmp qword ptr [rip+yielded], 0  # it only gave way: it is run again, nothing to report
+    jne 1f
     call now_ms
     mov [rip+t_prompt], rax
 .Ldone:
     call log_request
+1:
     pop r15
     pop r14
     pop r13

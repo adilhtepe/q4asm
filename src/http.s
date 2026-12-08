@@ -1,4 +1,5 @@
-# HTTP server: one request per connection, one connection at a time.
+# HTTP server: one request per connection.  One chat request is computed at a time; others
+# wait in a queue, and a connection that comes while a request runs is read at once (side_door).
 #   GET  /health                 {"status":"ok"}
 #   GET  /v1/models              the one model
 #   POST /v1/chat/completions    chat.s
@@ -14,6 +15,22 @@
 .lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
 .lcomm req, 8                       # request bytes
 .lcomm req_len, 8
+.equ PQ_N, 8                        # chat requests that can wait
+.equ QUANTUM, 10000                 # ms of prompt processing after which a waiting request goes first
+.lcomm pq_fd, PQ_N*8                # the queue, the oldest first: connection,
+.lcomm pq_buf, PQ_N*8               # request bytes,
+.lcomm pq_len, PQ_N*8               # their number,
+.lcomm pq_y, PQ_N*8                 # and whether the request may still give way (1) or has (0)
+.lcomm pq_n, 8
+.lcomm bf, (PQ_N+2)*8               # request buffers not in use
+.lcomm bf_n, 8
+.lcomm h_mode, 8                    # handle: 0 = read and answer, 1 = side door (a chat request
+                                    # is not run, rax = 1), 2 = the bytes are there (h_len)
+.lcomm h_len, 8                     # bytes of the request handle found to be a chat request
+.lcomm cur_y, 8                     # the running request may give way
+.lcomm t_run, 8                     # now_ms when it started
+.globl yielded
+.lcomm yielded, 8                   # the running request stopped to let another go first
 .lcomm hbuf, 512
 
 .section .rodata
@@ -39,7 +56,7 @@ e_sock:     .asciz "q4asm: cannot listen on that port\n"
 s_listen:   .asciz "q4asm: listening on 127.0.0.1 port "
 
 .text
-.globl serve, sock_send, http_reply, client_check
+.globl serve, sock_send, http_reply, client_check, feed_check
 
 # Send rdx bytes at rsi to the client; a failure marks the client as gone.
 # Clobbers rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11.
@@ -67,6 +84,7 @@ sock_send:
 # or an error)?  Then it is marked as gone.  -> rax = client_gone.
 # Clobbers rcx, rdx, rsi, rdi, r8, r9, r10, r11.
 client_check:
+    call side_door
     cmp qword ptr [rip+quit], 0     # the server is to end: the request ends like one whose
     je 0f                           # client left
     mov qword ptr [rip+client_gone], 1
@@ -160,9 +178,15 @@ serve:
     push r12
     push r13
     mov r12, rdi
-    mov edi, REQ_MAX
-    call alloc
-    mov [rip+req], rax
+    xor ebx, ebx                    # request buffers: one per place in the queue, one for
+1:  mov edi, REQ_MAX                # the running request, one for the side door (memory is
+    call alloc                      # used as far as a request reaches)
+    lea rcx, [rip+bf]
+    mov [rcx+rbx*8], rax
+    inc ebx
+    cmp ebx, PQ_N+2
+    jb 1b
+    mov qword ptr [rip+bf_n], PQ_N+2
     sub rsp, 32                     # ignore SIGPIPE: a closed stderr must not end the server
     mov qword ptr [rsp], 1          # SIG_IGN
     mov qword ptr [rsp+8], 0
@@ -245,37 +269,101 @@ serve:
     call out_flush
 1:  cmp qword ptr [rip+quit], 0
     jne .Lquit
-    mov eax, 43                     # accept
+    mov rax, [rip+bf_n]             # a buffer for the next request
+    dec rax
+    mov [rip+bf_n], rax
+    lea rcx, [rip+bf]
+    mov rax, [rcx+rax*8]
+    mov [rip+req], rax
+    cmp qword ptr [rip+pq_n], 0
+    je 3f
+    mov rax, [rip+bf_n]             # the oldest waiting request: its buffer instead
+    lea rcx, [rip+bf]
+    mov rdx, [rip+req]
+    mov [rcx+rax*8], rdx
+    inc rax
+    mov [rip+bf_n], rax
+    mov rax, [rip+pq_fd]
+    mov [rip+cfd], rax
+    mov rax, [rip+pq_buf]
+    mov [rip+req], rax
+    mov rax, [rip+pq_len]
+    mov [rip+h_len], rax
+    mov rax, [rip+pq_y]
+    mov [rip+cur_y], rax
+    mov rcx, [rip+pq_n]
+    dec rcx
+    mov [rip+pq_n], rcx
+    xor eax, eax
+2:  cmp rax, rcx                    # the others move up
+    jae 21f
+    lea rdx, [rip+pq_fd]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_buf]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_len]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_y]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    inc rax
+    jmp 2b
+21: mov qword ptr [rip+h_mode], 2
+    jmp 4f
+3:  mov eax, 43                     # accept
     mov rdi, [rip+lfd]
     xor esi, esi
     xor edx, edx
     syscall
     test rax, rax
-    js 1b
-    mov [rip+cfd], rax
-    mov qword ptr [rip+client_gone], 0
-    sub rsp, 16                     # 30 s to receive, 30 s for a send to make progress
-    mov qword ptr [rsp], 30
-    mov qword ptr [rsp+8], 0
-    mov eax, 54
-    mov rdi, [rip+cfd]
-    mov esi, 1
-    mov edx, 20                     # SO_RCVTIMEO
-    mov r10, rsp
-    mov r8d, 16
-    syscall
-    mov eax, 54
-    mov rdi, [rip+cfd]
-    mov esi, 1
-    mov edx, 21                     # SO_SNDTIMEO
-    mov r10, rsp
-    mov r8d, 16
-    syscall
-    add rsp, 16
+    jns 31f
+    mov rax, [rip+bf_n]             # nothing came (a signal): the buffer back, look again
+    lea rcx, [rip+bf]
+    mov rdx, [rip+req]
+    mov [rcx+rax*8], rdx
+    inc rax
+    mov [rip+bf_n], rax
+    jmp 1b
+31: mov [rip+cfd], rax
+    mov qword ptr [rip+h_mode], 0
+    mov qword ptr [rip+cur_y], 1
+4:  mov qword ptr [rip+client_gone], 0
+    mov qword ptr [rip+yielded], 0
+    mov rdi, [rip+cfd]              # 30 s to receive, 30 s for a send to make progress
+    mov esi, 30
+    call sock_timeouts
+    call now_ms
+    mov [rip+t_run], rax
     call handle
-    mov eax, 3                      # close
+    cmp qword ptr [rip+yielded], 0
+    je 5f
+    mov rax, [rip+pq_n]             # it let another go first: to the end of the queue, and
+    lea rcx, [rip+pq_fd]            # it does not give way again
+    mov rdx, [rip+cfd]
+    mov [rcx+rax*8], rdx
+    lea rcx, [rip+pq_buf]
+    mov rdx, [rip+req]
+    mov [rcx+rax*8], rdx
+    lea rcx, [rip+pq_len]
+    mov rdx, [rip+h_len]
+    mov [rcx+rax*8], rdx
+    lea rcx, [rip+pq_y]
+    mov qword ptr [rcx+rax*8], 0
+    inc rax
+    mov [rip+pq_n], rax
+    jmp 1b
+5:  mov eax, 3                      # close
     mov rdi, [rip+cfd]
     syscall
+    mov rax, [rip+bf_n]
+    lea rcx, [rip+bf]
+    mov rdx, [rip+req]
+    mov [rcx+rax*8], rdx
+    inc rax
+    mov [rip+bf_n], rax
     jmp 1b
 .Lquit:
     call keep_write
@@ -314,9 +402,16 @@ handle:
     push rbx
     push r12
     push r13
+    push r14
+    xor r14d, r14d                  # result
     xor ebx, ebx                    # bytes read
     xor r12d, r12d                  # end of the header, once found
     mov r13, -1                     # body length; -1 = the header gives none
+    cmp qword ptr [rip+h_mode], 2
+    jne 1f
+    mov rbx, [rip+h_len]            # a request that waited: its bytes are in the buffer
+    mov rax, [rip+req]
+    jmp 10f
 1:  mov rdx, REQ_MAX-1
     sub rdx, rbx
     jz 9f
@@ -329,7 +424,7 @@ handle:
     jle 9f
     add rbx, rax
     mov rax, [rip+req]
-    mov byte ptr [rax+rbx], 0
+10: mov byte ptr [rax+rbx], 0
     test r12, r12
     jnz 3f
     mov rsi, rax
@@ -430,7 +525,12 @@ handle:
     lea rdi, [rip+st_200]
     call http_reply
     jmp 9f
-6:  mov byte ptr [r12+r13], 0        # the body ends where Content-Length says
+6:  mov [rip+h_len], rbx
+    cmp qword ptr [rip+h_mode], 1
+    jne 61f
+    mov r14d, 1                     # side door: the request waits for its turn
+    jmp 9f
+61: mov byte ptr [r12+r13], 0        # the body ends where Content-Length says
     mov rsi, r12                    # the body must be one valid JSON object: what follows
     call js_valid                   # reads it without checking again
     cmp eax, 1
@@ -444,10 +544,144 @@ handle:
     call rb_cstr
     lea rdi, [rip+st_400]
     call http_reply
-9:  pop r13
+9:  mov rax, r14
+    pop r14
+    pop r13
     pop r12
     pop rbx
     ret
+
+# Receive and send timeouts of the connection rdi: rsi seconds.  Clobbers rax, rcx, rdx,
+# r8, r10, r11.
+sock_timeouts:
+    sub rsp, 16
+    mov [rsp], rsi
+    mov qword ptr [rsp+8], 0
+    mov eax, 54
+    mov esi, 1
+    mov edx, 20                     # SO_RCVTIMEO
+    mov r10, rsp
+    mov r8d, 16
+    syscall
+    mov eax, 54
+    mov esi, 1
+    mov edx, 21                     # SO_SNDTIMEO
+    mov r10, rsp
+    mov r8d, 16
+    syscall
+    add rsp, 16
+    ret
+
+# While a request runs: is another connection waiting at the listening socket?  Then its
+# request is read now (it has a second to arrive).  A GET and a request that is refused
+# are answered at once; a chat request goes to the queue.  With a full queue connections
+# stay with the system.  Keeps the running request's connection, buffer and state.
+# Clobbers all caller-saved registers.
+side_door:
+    cmp qword ptr [rip+pq_n], PQ_N
+    jae 9f
+    sub rsp, 8
+    mov rax, [rip+lfd]
+    mov [rsp], eax
+    mov dword ptr [rsp+4], 1        # POLLIN
+    mov eax, 7                      # poll, no wait
+    mov rdi, rsp
+    mov esi, 1
+    xor edx, edx
+    syscall
+    mov ecx, [rsp+4]
+    add rsp, 8
+    cmp rax, 1
+    jne 9f
+    test ecx, 0x00010000            # revents: POLLIN
+    jz 9f
+    mov eax, 43                     # accept
+    mov rdi, [rip+lfd]
+    xor esi, esi
+    xor edx, edx
+    syscall
+    test rax, rax
+    js 9f
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rax
+    mov rdi, rbx
+    mov esi, 1
+    call sock_timeouts
+    mov r12, [rip+cfd]              # the running request's
+    mov r13, [rip+req]
+    mov r14, [rip+client_gone]
+    mov rax, [rip+bf_n]
+    dec rax
+    mov [rip+bf_n], rax
+    lea rcx, [rip+bf]
+    mov rax, [rcx+rax*8]
+    mov [rip+req], rax
+    mov [rip+cfd], rbx
+    mov qword ptr [rip+client_gone], 0
+    push qword ptr [rip+h_mode]
+    push qword ptr [rip+h_len]
+    mov qword ptr [rip+h_mode], 1
+    call handle
+    mov rdx, [rip+h_len]
+    pop qword ptr [rip+h_len]
+    pop qword ptr [rip+h_mode]
+    cmp rax, 1
+    jne 1f
+    mov rax, [rip+pq_n]             # a chat request: to the end of the queue
+    lea rcx, [rip+pq_fd]
+    mov [rcx+rax*8], rbx
+    lea rcx, [rip+pq_buf]
+    mov rsi, [rip+req]
+    mov [rcx+rax*8], rsi
+    lea rcx, [rip+pq_len]
+    mov [rcx+rax*8], rdx
+    lea rcx, [rip+pq_y]
+    mov qword ptr [rcx+rax*8], 1
+    inc rax
+    mov [rip+pq_n], rax
+    jmp 2f
+1:  mov eax, 3                      # answered: close, the buffer is free again
+    mov rdi, rbx
+    syscall
+    mov rax, [rip+bf_n]
+    lea rcx, [rip+bf]
+    mov rsi, [rip+req]
+    mov [rcx+rax*8], rsi
+    inc rax
+    mov [rip+bf_n], rax
+2:  mov [rip+cfd], r12
+    mov [rip+req], r13
+    mov [rip+client_gone], r14
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+9:  ret
+
+# feed_hook of the server (called before every batch of a prompt): client_check, and a
+# prompt that has been processed for QUANTUM ms while a request waits stops here to let it
+# go first (yielded = 1; the request is run again afterwards and finds what it has done
+# among the kept sequences).  A request does that once.  -> rax != 0: stop.
+feed_check:
+    call client_check
+    test rax, rax
+    jnz 9f
+    cmp qword ptr [rip+pq_n], 0
+    je 8f
+    cmp qword ptr [rip+cur_y], 0
+    je 8f
+    call now_ms
+    sub rax, [rip+t_run]
+    cmp rax, QUANTUM
+    jb 8f
+    mov qword ptr [rip+yielded], 1
+    mov eax, 1
+    ret
+8:  xor eax, eax
+9:  ret
 
 # As mem_find, with ASCII letters compared without case (the needle is lower case).
 find_nocase:
