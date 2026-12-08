@@ -346,4 +346,23 @@ tried).**
 - Not adopted: starting each thread's fetch at the chunk it is likely to take first
   instead of at an even share (the same); announcing the first products of the next pass
   when a pass ends (the same).
+- A fixed share of the rows for products below 4 MB. With the pairs in place a 1 MB
+  product still spent 45% of all threads' time in the loop that takes chunks from the two
+  claim words. Below 4 MB (`mv_static`) every thread now takes the k-th of the t shares
+  of its node with one compare-and-swap on a word of its own (`share_try` in `thread.s`);
+  if the product is not done about 13 microseconds after the main thread finished its
+  share, the main thread takes the shares nobody took, so a thread that the system holds
+  back still does not hold the product back longer than its own share. A 1 MB product
+  43% faster; against the build with the idle fetches, alternating four times: plain
+  passes 1.8% faster, generation with drafts 0.7% (thresholds of 2 and 8 MB: less). A
+  thread that arrives late for its job must not take a share of the job that runs by
+  then; the first version did and stopped generation, which is what the check of the job
+  sequence after the swap is for.
+- Not adopted: one report of finished rows per thread instead of one per chunk (the
+  same, also with the pairs).
+- Not adopted: helper threads on the second hardware thread of every core that do
+  nothing but these fetches, so that the bus would carry the next product while the
+  threads compute. Generation with drafts took 52% longer, and still did when the helpers
+  were told to keep off the bus while a product runs: 24 more threads that watch the
+  job sequence cost more than any fetch gains.
 

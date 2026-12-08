@@ -81,9 +81,8 @@ than 24.
 Next: nothing measured is left. The four remaining items were tried on 2026-12-08
 ([D21](decisions.md#d21)); one was adopted. Ideas without a measurement behind them
 followed ([D22](decisions.md#d22)): the layout of the pool's words and prefetching by idle
-threads gave 3-4%. Still open from that list: a fixed share of the rows instead of claims
-for small products, a done flag per thread instead of one count, and the work of one
-token inside the product jobs.
+threads gave 3-4%, a fixed share of the rows for small products another 1-2%. Still
+open from that list: the work of one token inside the product jobs.
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

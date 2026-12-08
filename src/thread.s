@@ -10,6 +10,7 @@
 .equ STACK_SIZE, 1 << 20
 .equ SPIN, 200000                   # pause iterations before a worker sleeps
 .equ MAX_THREADS, 48
+.equ STEAL_SPIN, 3000               # pauses of the main thread before it takes fixed shares over
 .equ WARM_MAX, 1 << 20               # bytes an idle thread fetches of the next product
 .equ WARM_N, 16                      # regions in a target
 
@@ -41,6 +42,9 @@ claim0:     .skip 8                 # row job, node 0: sequence << 32 | next unc
 claim1:     .skip 8
 .balign 128
 rows_done:  .skip 8
+.balign 128
+share_w:    .skip MAX_THREADS*128   # per thread: the sequence of the last job in which its
+                                    # fixed share was taken (a pair of lines each)
 .balign 128
 .globl prof_sec, prof_sj
 prof_sec:   .skip 8                 # 0 .. 5 = P_HC .. P_PLE, 6 = the rest
@@ -308,11 +312,26 @@ pool_rows:
     mov esi, [rip+job_seq]
     call dyn_worker
     PROF_ON P_WAIT
-    mov rax, [rip+dyn_total]
-1:  cmp [rip+rows_done], rax
+0:  mov ecx, STEAL_SPIN
+1:  mov rax, [rip+dyn_total]
+    cmp [rip+rows_done], rax
     je 2f
     pause
-    jmp 1b
+    dec ecx
+    jnz 1b
+    cmp qword ptr [rip+dyn_chunk], 0
+    jne 0b
+    push rbx                        # fixed shares, and the job is not done after a while:
+    mov ebx, 1                      # a thread is held back; take the shares not yet taken
+3:  cmp rbx, [rip+pool_n]
+    jae 4f
+    mov rdi, rbx
+    mov esi, [rip+job_seq]
+    call share_try
+    inc rbx
+    jmp 3b
+4:  pop rbx
+    jmp 0b
 2:  PROF_OFF P_WAIT
     PROF_OFF P_JOBS
     rdtsc                           # the time of this job, booked to the current section
@@ -324,8 +343,62 @@ pool_rows:
     add [rdx+rcx*8], rax
     ret
 
+# The fixed share of thread rdi in the job of sequence esi (chunk 0 in pool_rows): rows
+# k n / t .. (k + 1) n / t of its node, for the k-th of the t threads there.  Taken with
+# one compare-and-swap on a word of that thread, which nobody else touches unless the
+# main thread takes the share over; the shared claim words made up nearly half the time
+# of a 1 MB product.  A word holds the sequence of the last job its share was taken in; a
+# caller that is behind (its sequence is older) never takes.
+# Clobbers all caller-saved registers.
+share_try:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    mov r12d, esi
+    mov rbx, rdi
+    shl rdi, 7
+    lea r13, [rip+share_w]
+    add r13, rdi
+    mov eax, [r13]
+    mov ecx, eax
+    sub ecx, r12d
+    jns 9f                          # taken in this job, or the caller is behind
+    lock cmpxchg [r13], r12d
+    jne 9f
+    cmp r12d, [rip+job_seq]         # a thread that comes late for its job must not do a
+    jne 9f                          # share of the job that runs now (it will take it again
+                                    # under that job's sequence, and then do it)
+    xor ebp, ebp                    # node of the thread, rsi = its index there, rcx = threads
+    mov rcx, [rip+pool_half]
+    mov rsi, rbx
+    cmp rbx, rcx
+    jb 1f
+    mov ebp, 1
+    sub rsi, rcx
+    neg rcx
+    add rcx, [rip+pool_n]
+1:  lea rax, [rip+dyn_rows]
+    mov rdi, [rax+rbp*8]
+    call part_range
+    cmp rax, rdx
+    jae 9f
+    mov rbx, rdx
+    sub rbx, rax
+    mov rdi, rbp
+    mov rsi, rax
+    call [rip+dyn_fn]
+    lock add [rip+rows_done], rbx
+9:  pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 # rdi = thread index, esi = sequence of the job.
 dyn_worker:
+    cmp qword ptr [rip+dyn_chunk], 0
+    je share_try
     push rbx
     push rbp
     push r12

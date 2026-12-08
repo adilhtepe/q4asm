@@ -8,6 +8,7 @@
 .data
 .balign 8
 mv_small:   .quad 1 << 18           # bytes: below this one chunk per thread
+mv_static:  .quad 4 << 20           # bytes: below this a fixed share per thread (pool_rows)
 mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread (the last
                                     # chunks of the threads end apart; smaller ones cut that wait)
 .bss
@@ -392,6 +393,12 @@ mv_run:
     mov rcx, [rip+pool_n]
     mov r8, rax                     # chunks per thread by the size of the job: small jobs
     imul r8, [rip+mv_rb]            # pay more for handing out chunks than they gain
+    xor ecx, ecx                    # (a fixed share needs a thread on either node)
+    cmp qword ptr [rip+pool_n], 2
+    jb 7f
+    cmp r8, [rip+mv_static]
+    jb 1f
+7:  mov rcx, [rip+pool_n]
     cmp r8, [rip+mv_small]
     jb 2f
     shl rcx, 1
