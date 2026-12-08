@@ -1,0 +1,218 @@
+# The development server: the complete record
+
+This file exists only on the branch `dl360p`. The branch is `main` plus everything that
+is specific to the one machine q4asm was written and measured on: its hardware as the
+system reports it, its system settings, where things are on its disks, the services that
+run there and the rules for working next to them, and every constant in the source that
+was chosen by a measurement on it.
+
+`main` describes the same machine in general terms ([hardware.md](hardware.md)) and keeps
+paths and accounts out. Nothing in the source code differs between the two branches.
+
+What is deliberately not here: network addresses, credentials, and anything about other
+users' work on the machine.
+
+Recorded 2026-12-08.
+
+## Hardware
+
+| | |
+|---|---|
+| System | HP ProLiant DL360p Gen8, BIOS P71 of 2019-05-24, host name `dl360p` |
+| Processors | 2 x Intel Xeon E5-2697 v2 @ 2.70 GHz (family 6, model 62, stepping 4, microcode 0x42e) |
+| Cores | 12 per socket, 2 hardware threads per core, 48 logical processors |
+| Clock | 1.2 to 3.5 GHz; the time-stamp counter runs at 2.7 GHz (the cycle counts of the timers) |
+| Memory | 8 x 16 GB DDR3 with ECC at 1600 MT/s: slots 1, 4, 9 and 12 of each processor, one module in each of its four channels; the other 16 slots are empty |
+| Memory per node | node 0: 64,404 MB, node 1: 64,451 MB; node distance 10 local, 20 remote |
+
+Caches of one core, from `/sys/devices/system/cpu/cpu0/cache`:
+
+| Cache | Size | Sets | Ways | Line | Shared by |
+|---|---|---|---|---|---|
+| L1 data | 32 KB | 64 | 8 | 64 | the two hardware threads of the core |
+| L1 instruction | 32 KB | 64 | 8 | 64 | the same |
+| L2 | 256 KB | 512 | 8 | 64 | the same |
+| L3 | 30,720 KB | 24,576 | 20 | 64 | all 12 cores of the socket |
+
+Numbering of the logical processors, which `pin_self` in `src/thread.s` assumes:
+
+| Node | First hardware thread of every core | Second hardware thread |
+|---|---|---|
+| 0 | 0 to 11 | 24 to 35 |
+| 1 | 12 to 23 | 36 to 47 |
+
+Thread k of q4asm runs on processor k for k below 12 and on processor 12 + (k - 12) for
+the second half of the threads; with more than 24 threads the second round uses the
+siblings.
+
+Processor flags (`/proc/cpuinfo`):
+
+    fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush dts acpi
+    mmx fxsr sse sse2 ss ht tm pbe syscall nx pdpe1gb rdtscp lm constant_tsc arch_perfmon
+    pebs bts rep_good nopl xtopology nonstop_tsc cpuid aperfmperf pni pclmulqdq dtes64
+    monitor ds_cpl vmx smx est tm2 ssse3 cx16 xtpr pdcm pcid dca sse4_1 sse4_2 x2apic popcnt
+    tsc_deadline_timer aes xsave avx f16c rdrand lahf_lm cpuid_fault epb pti intel_ppin ssbd
+    ibrs ibpb stibp tpr_shadow flexpriority ept vpid fsgsbase smep erms xsaveopt dtherm ida
+    arat pln pts vnmi md_clear flush_l1d
+
+What the engine uses of them: `avx`, `f16c`, `ssse3`, `sse4_1`, and `constant_tsc`
+for the `rdtsc` timers. What is absent and shaped the
+code: `avx2`, `fma`, `bmi1`, `bmi2`, `avx512*`.
+
+Not recorded: the state of the hardware prefetchers (reading the register needs
+privileges that were not used). The behaviour of the adjacent-line prefetcher and of the
+stream prefetcher was observed through measurements
+([D20](decisions.md#d20), [D22](decisions.md#d22)), so both are on.
+
+## System
+
+| | |
+|---|---|
+| Distribution | Ubuntu 26.04.1 LTS |
+| Kernel | Linux 7.0.0-44-generic x86_64 |
+| Transparent huge pages | `madvise` (defrag `madvise`); the engine does not ask for them, see [D20](decisions.md#d20) |
+| Explicit huge pages | none reserved |
+| Automatic NUMA balancing | off (`kernel.numa_balancing = 0`) |
+| Hardware threads | on (`smt: on`); the engine uses one per core |
+| Frequency scaling | driver `intel_cpufreq`, governor `schedutil`, turbo on |
+| Isolated processors | none |
+| `perf_event_paranoid` | 4: no performance counters for ordinary accounts, which is why every measurement of the project is a cycle count taken by the program itself |
+| Swappiness | 60 |
+
+Tools the project was built and checked with: GNU assembler and linker 2.46 (Binutils for
+Ubuntu), GNU Make 4.4.1, g++ 15.2.0 (for `tests/ref.cpp` only), Python 3.14.4.
+
+## Where things are
+
+| What | Path |
+|---|---|
+| This repository | `/home/claude/llama.cpp-ivy-bridge/output/goal40/asm-engine` (inside the git-ignored `output/` directory of a llama.cpp fork; the fork's own instructions do not govern this program) |
+| The model | `/opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf` (24,719,106,144 bytes) and `...-00002-of-00002.gguf` (11,520,258,240 bytes) |
+| The reference llama.cpp | the worktree `/home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4`, branch `goal40-qwen4` at commit `423c5e3e1`, built in `build/bin`; not to be modified |
+| gguf-py | `gguf-py` inside that worktree |
+| Reference dumps | `build/ref1`, `build/ref5` in this repository (`make refs`) |
+| Snapshots of the sources | `snapshots/` (`tools/snap.sh`), not tracked |
+
+[`local.mk`](../local.mk) holds the two paths the Makefile needs and is tracked on this
+branch, so `make check` works here without arguments.
+
+## Services
+
+| Service | Account | Address | Notes |
+|---|---|---|---|
+| q4asm | `claude` | 127.0.0.1:8189 | systemd user unit `q4asm`, installed and enabled 2026-12-07 from [`deploy/q4asm.service`](../deploy/q4asm.service), which on this branch has the real paths. `systemctl --user status q4asm`; log: `journalctl --user -u q4asm`; `systemctl --user disable --now q4asm` removes it |
+| The llama.cpp server the model is served by in production | `agent` | 127.0.0.1:8088 | `llama-server` of the fork with its own speculative decoding (`ngram-mod` and `draft-mtp`); maps the same model file. It is what the "llama.cpp" columns of [plan.md](plan.md) were measured on |
+| The test server of `make check` | whoever runs it | 127.0.0.1:8197 | started and stopped by T-SRV (`PORT=` changes it) |
+
+q4asm holds about 11 GB while it runs, plus about 2.2 GB for every conversation of 48,000
+tokens it keeps (up to four), and uses no processor time between requests.
+
+## Rules for working on this machine
+
+- **The production server is not this project's.** Nothing here may stop, restart or
+  reconfigure it, or change the model it serves. Only timings may be taken from it, never
+  the content of its conversations.
+- **q4asm is the default model of the agent framework** (OpenClaw 2026.12.4, account
+  `agent`) since 2026-12-08, at the owner's word: provider `q4asm` in its
+  `openclaw.json`, `agents.defaults.model.primary` = `q4asm/qwen4-35b-a3b`, and the
+  llama.cpp server (`dl360p-local/qwen4-35b-a3b`) as the fallback. The file as it was
+  before is next to it (`openclaw.json.bak-20261208-q4asm`). The first hour of real use is
+  what [D25](decisions.md#d25) records; the default went back to the llama.cpp server for
+  the two hours it took to build that, and to q4asm again with build e3c995f. Two test sessions through the gateway in turn: 258 s for the first prompt of 17,118 tokens, then 5 to 11 s per turn.
+- **What follows for work here.** While the unit is stopped for a measurement, the
+  framework's requests go to the fallback, and the llama.cpp server at work disturbs the
+  measurement: look at `top` first and measure when the framework is quiet. A restart of
+  the unit used to lose the conversations it holds; since build e6498cd it writes them to
+  `~/.local/state/q4asm/kept.bin` when it is stopped and reads them when it starts
+  (`-k`, [D25](decisions.md#d25); measured through the framework: 277 s for a new prompt of 17,668 tokens, 11 s for the next turn after a restart of the unit). Since build 95689bd the unit runs with `-K 600`: after ten idle minutes the file is written too ([D30](decisions.md#d30)), so a kill or a crash loses only what came after the last such writing. Without a file the next
+  prompt of every session is processed from its start: with prompts of 40,000 tokens
+  that is ten minutes each.
+- **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
+  the model file, and both get slower. Stop the unit before `make check` and before every
+  measurement (`systemctl --user stop q4asm`), start it again afterwards.
+- **Do not drop the page cache.** Others use the machine; the model file is 36 GB of it.
+- **The model file is not to be requantized or changed.** The lossy option `-q` works in
+  memory only and is off.
+- **Compare alternating runs only.** Other accounts' programs take a few percent of a
+  core at any time, and the speed drifts by 2 to 3% over a night. Two builds are compared
+  by running them in turn, four to six times each, plain (`-s 0`) and with drafts.
+- **Find processes by exact name** (`pgrep -x q4asm`). A pattern search that matches the
+  command line of the searching shell kills that shell.
+- **Commit every step that passes `make check` and push it** (`main`, then this branch
+  rebased onto it), without asking: the owner's word of 2026-12-08.
+
+## What was measured here
+
+The numbers are owned by [plan.md](plan.md) and [decisions.md](decisions.md). The ones
+that describe the machine itself:
+
+| Measurement | Value | How |
+|---|---|---|
+| Memory read by 24 threads, 12 per node | 91.5 GB/s, three runs within 1% | `tools/membw.c`, no other q4asm running |
+| The same while the q4asm service was loaded | 59 to 84 GB/s | the service's 11 GB compete for node 0 |
+| One large Q8_0 product out of the caches | 83 to 85 GB/s | `q4asm bench-mv blk.0.attn_qkv_gate.weight 20` |
+| The same product with the multiplies replaced by loads | 84.5 to 84.7 GB/s | a build made for the measurement |
+| Weights read by one pass | 2.9 GB | timers of `gen`, megabytes per weight format |
+| One pass, plain | about 47 ms (126 million cycles) | `q4asm -s 0 gen 300` on the essay prompt |
+| A further token in the same pass | 47 million cycles before [D24](decisions.md#d24); the weights it reads alone (265 MB) are a third of that | `q4asm fwd -b N` on 48 tokens |
+| The three benchmark requests through the service | generation 50.8-51.0, 30.1-31.4, 25.1-25.9 tokens/s; prompts 59-73 | `tests/bench_requests.py 8189 3`, 2026-12-08, build 307d189 |
+| The Q8_0 kernel on weights in a cache, one thread | 6.3 to 6.4 cycles per block of 32 weights and activation | `q4asm -t 1 -b 8 bench-mv blk.0.ssm_beta_alpha.weight 200` |
+| The 26 MB Q8_0 product with 1, 2, 3 and 4 activations | 280, 272, 279 and 303 million cycles for 300 products (a run per activation: 293, 312, 344) | `q4asm -b N bench-mv blk.0.attn_qkv_gate.weight 10` |
+| Start of the server | about 5 s with the file in the page cache | copies 10.5 GB of weights |
+| 48 threads against 24, batch of 32 | 13% slower | |
+| 2 MB pages for the weights | 70% slower | all pages on one node |
+
+Per-thread timing of a product of 2.2 MB with fixed shares (build with counters,
+2026-12-08): all threads start 3,500 to 4,400 cycles after the main thread begins to set
+the job up; they end, on average, 45 to 46 thousand cycles after it on both nodes; the
+product is complete at 57 to 60 thousand. The bus alone needs 66.7 thousand cycles for
+2.2 MB that are not in a cache.
+
+## Constants chosen on this machine
+
+Every one of these is in the source of both branches. They are listed here because their
+values come from measurements on this server and would have to be found again on another.
+
+| Constant | Value | Where | What it is, and what set it |
+|---|---|---|---|
+| processor map | 0-11, 12-23, then siblings +12 | `pin_self`, `src/thread.s` | the numbering above |
+| default threads | 24 | `src/main.s` | one per core; 48 measured 13% slower |
+| `SPIN` | 200,000 pauses | `src/thread.s` | how long a worker spins before it sleeps: longer than any gap between two products of a request |
+| `STEAL_SPIN` | 3,000 pauses (about 13 microseconds) | `src/thread.s` | how long the main thread waits before it takes over fixed shares nobody started |
+| `SHARE_SHIFT` | 3 (8 parts) | `src/thread.s` | parts of a fixed share; 4 and 16 measured, [D22](decisions.md#d22) |
+| spacing of shared words | 128 bytes | `src/thread.s` | the pair of lines the adjacent-line prefetcher couples, [D22](decisions.md#d22) |
+| `WARM_MAX` | 1 MB | `src/thread.s` | most an idle thread prefetches of the next product |
+| `mv_static` | 4 MB | `src/blas.s` | below this a product gives fixed shares; 2 and 8 MB measured |
+| `mv_small`, `mv_big` | 256 KB, 512 KB | `src/blas.s` | 1, 2 or 4 chunks per thread for products handed out in chunks, [D21](decisions.md#d21) |
+| `node_split` | 144 of 256 | `src/blas.s` | rows of a matrix below 4 MB that node 0 takes: node 1 starts every small product about 10 thousand cycles behind |
+| `AUX_HELPERS` | 2 (threads 1 and 2) | `src/thread.s` | cores of processor 0 that share the short calls per token with the main thread; with drafts one helper gave 2.4%, two 3.1%, [D24](decisions.md#d24) |
+| `tok_par` thresholds | 2 to 3 tokens: helpers; 4 and more: all threads | `src/model.s` | a job for all threads costs more than three short calls take |
+| `DJB_G` | 7 tokens | `src/model.s` | tokens a row of the delta-net state goes through before it is written: with the row, 8 slots of 512 bytes are the 4 KB period of L1 |
+| `Q8M_G` | 4 activations | `src/qdot.s` | activations a Q8_0 row is multiplied with while it is read from memory; 2 and 3 measured, more no longer hide behind the wait for memory, [D24](decisions.md#d24) |
+| `PF_D` | 1536 bytes | `src/qdot.s` | prefetch distance of the Q8_0 kernel across the 4 KB page boundary, [D20](decisions.md#d20) |
+| `PF_K` | 768 bytes | `src/qdot.s` | the same for the Q4_K, Q5_K and Q6_K kernels; 1536 measured slightly slower with drafts, [D22](decisions.md#d22) |
+| `ATT_CH` | 128 cells | `src/defs.inc` | cells per row of the attention score job |
+| value slices gathered | 32 dimensions | `attn_v_job`, `src/model.s` | avoids the 1024-byte stride that maps to 32 of the 512 sets of L2 |
+| `mtp_rows` | 65,536 | `src/model.s` | rows of the output layer the draft head computes |
+| `sp_depth`, `sp_chain`, `sp_min`, `sp_min2`, `sp_low` | 2, 0.90, 0.55, 0.45, 0.40 | `src/gen.s` | drafts per round and the probabilities that gate them: a draft costs about 20 ms of arithmetic here, a saved pass 47 ms, [D13](decisions.md#d13), [D21](decisions.md#d21) |
+| batch threshold for per-token work on the workers | 4 tokens | `tok_par`, `src/model.s` | below it the hand-out costs more than it saves, [D19](decisions.md#d19) |
+| `N_SETS`, `N_CK` | 17, 16 | `src/model.s`, `src/gen.s` | state versions per batch and checkpoints kept, 66 MB each: about 2.2 GB |
+
+## Keeping this branch
+
+The branch is `main` with one commit on top. After `main` moves:
+
+```bash
+git switch dl360p
+```
+
+```bash
+git rebase main
+```
+
+```bash
+git push --force-with-lease origin dl360p
+```
+
+What the commit holds: this file, `local.mk` (and its line removed from `.gitignore`), the
+real paths in `deploy/q4asm.service`, and the notice at the top of the README.
