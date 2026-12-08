@@ -42,9 +42,9 @@
 <rect x="430" y="272" width="320.94285714285706" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
 <rect x="750.9428571428571" y="272" width="61.771428571428714" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
 <text x="820.7142857142858" y="290" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">23.9 to 28.5</text>
-<text x="418" y="325" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">cheaper drafts: helper cores, state walked once per pass</text>
-<rect x="430" y="307" width="338.4" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<rect x="768.4" y="307" width="68.48571428571438" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
-<text x="844.8857142857144" y="325" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">25.2 to 30.3</text>
+<text x="418" y="325" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">cheaper drafts: helper cores, state and Q8_0 rows once per pass</text>
+<rect x="430" y="307" width="346.4571428571428" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<rect x="776.4571428571428" y="307" width="69.82857142857142" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<text x="854.2857142857142" y="325" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">25.8 to 31</text>
 <text x="30" y="384" font-size="12" fill="#6b7280" text-anchor="start" font-weight="normal">Each row is a state of the engine that passed the same checks. Ranges: prose to code. Source: docs/plan.md.</text>
 </svg>

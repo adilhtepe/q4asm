@@ -95,9 +95,9 @@ def overview():
 def speed():
     s = Svg(960, 400, "Generation speed: q4asm and llama.cpp")
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
-    rows = [("A file written again with one change", 23.3, 49.8),
-            ("New code", 16.3, 30.3),
-            ("Turkish prose", 15.4, 25.2)]
+    rows = [("A file written again with one change", 23.3, 50.9),
+            ("New code", 16.3, 31.0),
+            ("Turkish prose", 15.4, 25.8)]
     x0, x1 = 300, 900
 
     def sx(v):
@@ -249,7 +249,7 @@ def steps():
             ("row jobs per socket, private copy of the weights", 20.0, 20.0),
             ("speculative decoding with the draft head", 21.0, 26.0),
             ("attention rework, prefetching by idle threads, fixed shares", 23.9, 28.5),
-            ("cheaper drafts: helper cores, state walked once per pass", 25.2, 30.3)]
+            ("cheaper drafts: helper cores, state and Q8_0 rows once per pass", 25.8, 31.0)]
     x0, x1 = 430, 900
 
     def sx(v):

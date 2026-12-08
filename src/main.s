@@ -594,8 +594,9 @@ read_text:
     call write_all
     jmp exit_ok
 
-# q4asm bench-mv <tensor> <n> <files...>: the product of one tensor n times, placed and
-# stored as the server has it, then the timers (bytes and cycles per element type).
+# q4asm [-b N] bench-mv <tensor> <n> <files...>: the product of one tensor n times, placed
+# and stored as the server has it, then the timers (bytes and cycles per element type).
+# With -b N the product has N activations, as a segment has in a batch of N tokens.
 .Lcmd_benchmv:
     cmp rbx, 5
     jb .Lusage
@@ -627,8 +628,9 @@ read_text:
     jmp 1b
 2:  mov rdi, [r13+T_DIMS+8]
     shl rdi, 2
+    imul rdi, [rip+batch_n]
     call alloc
-    mov r15, rax                    # y
+    mov r15, rax                    # y, one vector per activation
     mov rsi, [rbp+24]
     call parse_u64
     mov r12, rax
@@ -651,9 +653,34 @@ read_text:
     mov eax, [r13+T_TYPE]
     cmp eax, [rdi+T_TYPE]
     jne 5f
+    push r12
+    push r13
+    mov r13, rdi
+    call mv_begin
+    xor r12d, r12d
+7:  mov rdi, r12
     mov rsi, r14
-    mov rdx, r15
-    call linear
+    call mv_act
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 7b
+    mov rdi, r13
+    xor esi, esi
+    mov rdx, [r13+T_DIMS+8]
+    call mv_seg
+    xor r12d, r12d
+8:  mov rsi, [r13+T_DIMS+8]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r15
+    mov rdi, r12
+    call mv_pair
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 8b
+    call mv_run
+    pop r13
+    pop r12
 5:  inc rbx
     jmp 4b
 6:  dec r12

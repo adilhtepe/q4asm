@@ -484,3 +484,40 @@ the 47, 11.5 are the main thread working alone.
   runs unchanged; `make check` passes. Through the server (`tests/bench_requests.py`,
   three runs): generation 49.6-49.9, 30.1-30.5 and 25.2-25.3 tokens/s, prompts 60-73
   (before: 48.3-48.9, 28.9-29.2 and 24.2-24.3).
+- After these steps a further token of a pass costs (`fwd -b N` on 48 tokens, millions of
+  cycles): in a pass of two tokens 41 (49 before), of three 42 each (62), of four 48 each
+  (50), of eight 50 (53). The thresholds of the drafts ([D13](#d13)) were tried against the
+  new costs, six settings on English prose, code and Turkish prose: runs with the same
+  drafts spread by 2.5%, and more drafts gained 1.4% on Turkish (13 of 30 more accepted)
+  and lost 1.1% on English (3 of 17); not changed.
+- The Q8_0 kernel for several activations (`kern_q8r_m` in `qdot.s`). The Q8_0 tensors
+  are 60% of the weights a pass reads, and the K kernels had a version for several
+  activations since [D18](#d18) while a Q8_0 row job ran `kern_q8r` once per activation
+  over the rows of its thread: the first run waits for memory, the others read the rows
+  again from a cache and are pure arithmetic on top. `bench-mv` takes `-b N` now (N
+  activations). The 26 MB product `attn_qkv_gate`, 24 threads, millions of cycles for 300
+  products: one activation 280; a run per activation 293, 312, 344, 559, 1033 and 1982
+  with 2, 3, 4, 8, 16 and 32; every step of 256 weights for each activation in turn
+  272, 279, 303, 586, 1138 and 2812. So the arithmetic of up to three more activations
+  hides behind the wait for memory, and beyond that the activations no longer stay in the
+  first-level cache with the row. `mv_rows` therefore gives the first four activations
+  (`Q8M_G`; 2 and 3 measured) to `kern_q8r_m` and the others a run each. Per activation
+  the instructions and their order are those of `kern_q8r`. Passes of `fwd -b N`: three
+  tokens 3.2% faster, four 5.7%, eight 4.3%, sixteen the same. Alternating, six runs each,
+  300 greedy tokens with drafts: 26560 to 26023 (2.0%); plain 37800 and 37607 (a path
+  plain passes do not take). The 3874-token prompt with 300 tokens after it: 178057 to
+  176230. State checksums unchanged; `make check` passes. Through the server, three runs:
+  generation 50.8-51.0, 30.1-31.4 and 25.1-25.9 tokens/s, prompts 59-73.
+- What bounds the Q8_0 kernel when the weights are in a cache, measured on one thread
+  with a 139 KB tensor and eight activations: 6.3 to 6.4 cycles per block of 32 weights
+  and activation. Builds made for the measurement, with wrong results: without `vpmaddwd`
+  4.8, without both multiplies 5.8, with the other operations moved to instructions that
+  only port 5 takes 6.9. The kernel is at what the two ports for integer vector
+  instructions of this processor do, the multiplier being one of them; with floats (8
+  products per multiply and add) the count comes out the same. Two things built on that
+  and dropped: the values of a row stored four of each of four blocks in turn, with the
+  activation in the same order, so that `vpmaddubsw` and `vpmaddwd` leave one sum per
+  block and the horizontal adds fall away: same results, same speed (6.36 against 6.23 to
+  6.42). And tiles of rows that stay in the second-level cache, each for a group of
+  activations at a time: 7.0 to 7.4 cycles per block and activation with 32 activations
+  where a run per activation takes 6.2.

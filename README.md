@@ -26,10 +26,10 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 
 | Request (generation, tokens per second) | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 | 49.8 |
-| New code | 16.3 | 30.3 |
-| Turkish prose | 15.4 | 25.2 |
-| Prompt processing | 32 to 46 | 60 to 73 |
+| A 430-token file written again with one name changed | 23.3 | 50.9 |
+| New code | 16.3 | 31.0 |
+| Turkish prose | 15.4 | 25.8 |
+| Prompt processing | 32 to 46 | 59 to 73 |
 
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;

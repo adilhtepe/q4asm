@@ -97,7 +97,11 @@ a pass ([D24](decisions.md#d24)). Two measures against it, helper threads for th
 per token of a token and its drafts and the delta rule of linear attention once per pass
 for all tokens, made generation with drafts 5.5% and prompts 6.4% faster. Through the
 server (2026-12-08, `tests/bench_requests.py`, three runs): generation 49.6-49.9,
-30.1-30.5 and 25.2-25.3 tokens/s; prompts 60-73 tokens/s.
+30.1-30.5 and 25.2-25.3 tokens/s; prompts 60-73 tokens/s. With the Q8_0 kernel for
+several activations (2.0% with drafts): 50.8-51.0, 30.1-31.4 and 25.1-25.9; a further
+token of a pass costs 41 to 50 million cycles where it cost 49 to 62. The Q8_0 kernel
+itself is at the limit of the processor's integer ports, and a change of the stored
+layout and tiles for large batches did not move it (the end of D24).
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

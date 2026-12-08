@@ -76,7 +76,7 @@ get slower.
 | `fwd-route <dump or -> <ids> <experts> <files>` | as `fwd` with the experts forced (tests) |
 | `render <request file> <files>` | the prompt a chat request becomes, as text (tests) |
 | `toolcall <request file> <text file> <files>` | the `tool_calls` element for a tool-call text of the model (tests) |
-| `bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work) |
+| `[-b N] bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work); with `-b N` each product has N activations, as in a batch of N tokens |
 | `list`, `dequant`, `test-linear`, `test-exp` | checks of the early milestones |
 
 ## Limits

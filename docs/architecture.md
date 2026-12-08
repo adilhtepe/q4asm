@@ -156,7 +156,9 @@ activations per segment:
 - matrices of one format that take the same input share a job (`prod_multi`),
 - in a batch every segment has one activation per token, so **the weights are read once
   for the whole batch**; the kernels for several activations unpack each block of weights
-  once ([D18](decisions.md#d18)).
+  once ([D18](decisions.md#d18)), and the Q8_0 kernel multiplies each piece of a row with
+  up to four activations while it is in the first-level cache
+  ([D24](decisions.md#d24)).
 
 Rows are handed out in two ways. A large product is cut into chunks that the threads of a
 socket take from a counter, and a thread that runs out helps the other socket. A product

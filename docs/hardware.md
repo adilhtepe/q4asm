@@ -41,6 +41,15 @@ kernel moves the sign of the weight onto the activation (`vpsignb`) and takes th
 value of the weight (`vpabsb`); the products are the same and fit the instruction. Eight
 blocks of 32 values are summed in integers, then scaled once in floating point.
 
+**Two ports take integer vector instructions, and the multiplier is one of them.** With
+the weights in a cache the Q8_0 kernel needs 6.3 cycles per block of 32 weights; two
+multiplies and three other integer operations per 16 bytes share those two ports. A
+float kernel would do no better: 8 products per multiply and add instead of 16 per two
+multiplies. When the weights come from memory this does not show, because the thread
+waits for memory most of the time; the kernel uses that for a batch and multiplies each
+piece of a row with up to four activations while it is there
+([D24](decisions.md#d24)).
+
 **No fused multiply-add.** Sums are a multiply followed by an add, in a fixed order. That
 order is part of the result: batches, speculative decoding and the single-token path give
 the same logits bit for bit only because every path adds in the same order
@@ -66,7 +75,9 @@ per second.
 
 The arithmetic is not what separates the two numbers: with the multiply instructions of the
 Q8_0 kernel replaced by plain loads, a large product runs at the same 84 GB/s as before
-(measured 2026-12-08). The design rules that follow from it:
+(measured 2026-12-08). That holds for the first activation of a product. A second token in
+the same pass is arithmetic the wait for memory can hide only if it is done in the same
+pass over the weights. The design rules that follow from it:
 
 - **Read every weight once, in the form it is stored in.** The kernels multiply the
   quantized rows directly with a quantized activation (integer arithmetic, as llama.cpp

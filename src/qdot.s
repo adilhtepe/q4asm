@@ -3,6 +3,9 @@
 # (rows of a tensor, an activation, a result); the rows of all segments are shared out
 # among the worker threads in one job.
 .include "defs.inc"
+.ifndef Q8M_G
+.equ Q8M_G, 4                       # activations a Q8R row is multiplied with while it is read
+.endif                              # (2 and 3 measured: slower from three and four tokens on)
 
 .equ MAX_SEG, 640                   # segments: {first row ptr, rows, pairs, first pair ptr}
 .equ MAX_PAIR, 1280                  # pairs: {y, q, d, bs}
@@ -42,7 +45,7 @@ q_ones:     .fill 8, 2, 1
 q_127:      .float 127.0
 
 .text
-.globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_n6, kern_n5, kern_n4
+.globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_q8r_m, kern_n6, kern_n5, kern_n4
 
 # Quantize a vector to int8 with one scale per block of 32 (the Q8_0 scheme):
 # d = max|x| / 127, q = round(x / d), and the sum of q per block.  rsi = x, rcx = n
@@ -127,7 +130,7 @@ mv_rows:
     push r13
     push r14
     push r15
-    sub rsp, 136
+    sub rsp, 152
     mov [rsp], rsi
     mov [rsp+8], rdx
     mov qword ptr [rsp+16], 0       # rows of this node before the current segment
@@ -176,17 +179,29 @@ mv_rows:
     mov rax, [rip+mv_kern_m]        # several activations and a kernel that takes them
     test rax, rax                   # together: one call, then the post-op per activation
     jz 3f
-    cmp qword ptr [rsp+64], 2
+    mov r11, [rsp+64]
+    cmp r11, 2
     jb 3f
-    cmp qword ptr [rsp+64], 32      # its frame holds 32 accumulators
+    cmp qword ptr [rip+mv_type], GT_Q8R
+    jne 60f
+    cmp r11, Q8M_G                  # Q8R: only the first Q8M_G activations; more do not
+    jbe 61f                         # hide behind the wait for memory, and get a pass each
+    mov r11d, Q8M_G
+    jmp 61f
+60: cmp r11, 32                     # its frame holds 32 accumulators
     ja 3f
+61: mov [rsp+136], r11
     lea rbp, [rsp+80]
     mov r12, [rsp+48]
     mov r10, [rsp+72]
-    mov r11, [rsp+64]
     call rax
     cmp qword ptr [rip+mv_post], 0
-    je 4f
+    jne 6f
+    mov rax, [rsp+136]
+    sub [rsp+64], rax
+    shl rax, 5
+    add [rsp+72], rax
+    jmp 62f
 6:  mov rcx, [rsp+72]
     mov rax, [rcx]
     mov [rsp+96], rax
@@ -204,8 +219,10 @@ mv_rows:
     mov r13, [rsp+56]
     add qword ptr [rsp+72], 32
     dec qword ptr [rsp+64]
+    dec qword ptr [rsp+136]
     jnz 6b
-    jmp 4f
+62: cmp qword ptr [rsp+64], 0
+    je 4f
 3:  mov rcx, [rsp+72]
     mov rax, [rcx]
     mov [rsp+96], rax
@@ -236,7 +253,7 @@ mv_rows:
     add qword ptr [rsp+128], 32
     dec qword ptr [rsp+24]
     jnz 1b
-    add rsp, 136
+    add rsp, 152
     pop r15
     pop r14
     pop r13
@@ -455,6 +472,121 @@ kern_q8r:
     inc r12
     cmp r12, r13
     jb 1b
+    ret
+
+# Rearranged Q8_0 rows for a segment with several activations.  kern_q8r run once per
+# activation reads the rows of a thread's part once from memory and then again from
+# whatever cache still holds them, and that second reading is not hidden behind the wait
+# for memory.  Here every step of eight blocks is done for each activation in turn while
+# its 256 weights are in the first-level cache, with the instructions of kern_q8r in their
+# order per activation, so the results are the same bit for bit.
+# rbp = view (SEG_W is read), r12 = first row, r13 = end row, r10 = the pairs of the
+# segment (32 bytes each: y, q, d, bs), r11 = their number (2 .. 32; mv_rows gives it at
+# most Q8M_G).  May clobber every register except rbp, r13 and rsp.
+.equ Q8M_ACC, 0                     # one float vector of 8 per activation
+.equ Q8M_PAIRS, 1024
+.equ Q8M_NP, 1032
+.equ Q8M_NSTEP, 1040
+.equ Q8M_FRAME, 1048
+.macro Q8M_BLK dst, off
+    vmovdqu xmm1, [r8+\off]
+    vpsignb xmm1, xmm1, [r11+\off]
+    vpabsb xmm2, [r11+\off]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+\off+16]
+    vpsignb xmm1, xmm1, [r11+\off+16]
+    vpabsb xmm3, [r11+\off+16]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd \dst, xmm2, xmm3
+.endm
+kern_q8r_m:
+    sub rsp, Q8M_FRAME
+    mov [rsp+Q8M_PAIRS], r10
+    mov [rsp+Q8M_NP], r11
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5                      # blocks of a row
+    mov rax, rbx
+    shr rax, 3
+    mov [rsp+Q8M_NSTEP], rax
+    vmovdqa xmm7, [rip+q_ones]
+1:  vxorps ymm0, ymm0, ymm0         # a row: clear the accumulators
+    mov rcx, [rsp+Q8M_NP]
+    lea r15, [rsp+Q8M_ACC]
+0:  vmovups [r15], ymm0
+    add r15, 32
+    dec rcx
+    jnz 0b
+    mov r10, r14                    # scales of the row
+    lea r11, [r14+rbx*2]            # its values
+    xor edi, edi
+2:  vcvtph2ps ymm5, xmmword ptr [r10]
+    prefetcht0 [r11+PF_D]           # the hardware stream stops at every 4 KiB page
+    prefetcht0 [r11+PF_D+64]
+    prefetcht0 [r11+PF_D+128]
+    prefetcht0 [r11+PF_D+192]
+    mov r9, [rsp+Q8M_PAIRS]
+    mov rcx, [rsp+Q8M_NP]
+    lea r15, [rsp+Q8M_ACC]
+3:  mov r8, rdi                     # an activation: q and d of this step
+    shl r8, 8
+    add r8, [r9+8]
+    mov rax, rdi
+    shl rax, 5
+    add rax, [r9+16]
+    vmulps ymm6, ymm5, [rax]        # weight scale * activation scale, eight blocks
+    Q8M_BLK xmm8, 0
+    Q8M_BLK xmm9, 32
+    Q8M_BLK xmm10, 64
+    Q8M_BLK xmm11, 96
+    Q8M_BLK xmm12, 128
+    Q8M_BLK xmm13, 160
+    Q8M_BLK xmm14, 192
+    Q8M_BLK xmm15, 224
+    vphaddd xmm8, xmm8, xmm9
+    vphaddd xmm10, xmm10, xmm11
+    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
+    vphaddd xmm12, xmm12, xmm13
+    vphaddd xmm14, xmm14, xmm15
+    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
+    vinsertf128 ymm8, ymm8, xmm12, 1
+    vcvtdq2ps ymm8, ymm8
+    vmulps ymm8, ymm8, ymm6
+    vmovups ymm0, [r15]
+    vaddps ymm0, ymm0, ymm8
+    vmovups [r15], ymm0
+    add r9, 32
+    add r15, 32
+    dec rcx
+    jnz 3b
+    add r10, 16
+    add r11, 256
+    inc rdi
+    cmp rdi, [rsp+Q8M_NSTEP]
+    jb 2b
+    mov r9, [rsp+Q8M_PAIRS]         # sums of the row to the results
+    mov rcx, [rsp+Q8M_NP]
+    lea r15, [rsp+Q8M_ACC]
+0:  vmovups ymm0, [r15]
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    mov rax, [r9]
+    vmovss [rax+r12*4], xmm0
+    add r9, 32
+    add r15, 32
+    dec rcx
+    jnz 0b
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, Q8M_FRAME
     ret
 
 # Lossy 6-bit rows (GT_N6): all f16 block scales of the row, then per block of 32

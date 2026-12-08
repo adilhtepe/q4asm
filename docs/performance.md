@@ -11,16 +11,16 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 49.8 |
-| New code | 16.3 | 30.3 |
-| Turkish prose | 15.4 | 25.2 |
-| Prompt processing | 32 to 46 | 60 to 73 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 50.9 |
+| New code | 16.3 | 31.0 |
+| Turkish prose | 15.4 | 25.8 |
+| Prompt processing | 32 to 46 | 59 to 73 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
 | Plain decoding, no drafts | | 21 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 25 to 30.
+second and more. New text runs at 26 to 31.
 
 ## The limit is the memory bus
 
@@ -31,15 +31,19 @@ threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 
 - 31 passes a second is the bound for plain decoding. The engine makes 21.
 - With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
-  tokens per second. The engine makes 25 to 30.
+  tokens per second. The engine makes 26 to 31.
 - The owner's wish of 40 tokens per second is therefore the ceiling of this server for
   new text with these weights, not a reachable speed; it is passed where text repeats its
   context.
 
-**The arithmetic is free.** With the multiply instructions of the Q8_0 kernel replaced by
-plain loads, a 26 MB product runs at 84.7 GB/s; the real kernel runs at 84 GB/s
+**The arithmetic of one token is free.** With the multiply instructions of the Q8_0 kernel
+replaced by plain loads, a 26 MB product runs at 84.7 GB/s; the real kernel runs at 84 GB/s
 (`bench-mv`, 2026-12-08). Small products (2 MB) take the time the bus needs for 2 MB.
-Faster kernels would change nothing on this machine.
+Faster kernels would change nothing for a pass of one token. The arithmetic of the
+further tokens of a pass is not free by itself: the kernel is at the limit of the
+processor's integer ports (6.3 cycles per 32 weights from a cache), and that work hides
+behind the wait for memory only when it is done while the weights are being read
+([D24](decisions.md#d24)).
 
 What separates 21 passes from 31 is time in which the bus is not full, and memory that is
 read beyond the weights. A rough account from the timers of the engine:
@@ -91,7 +95,9 @@ In the order they were made, each kept only after the same checks passed:
     against the rest: the short work per token between two products is shared with two
     neighbouring cores instead of being done by the main thread alone or handed to all
     23 workers, and the state of linear attention is walked once per pass, row by row for
-    all tokens, instead of once per token. Generation with drafts 5% faster, prompts 6%.
+    all tokens, instead of once per token. And the Q8_0 kernel multiplies a row with up
+    to four tokens' activations while it is being read, instead of reading it again from
+    a cache for each. Generation with drafts 7% faster, prompts 6%.
 
 ## What did not help
 
@@ -111,6 +117,9 @@ They are listed because the reasons are more useful than the attempts.
 | Prefetching the attention cache | nothing | the cost was a cache conflict, not latency |
 | The work per token of a token and its drafts as a job for all threads | nothing | waking 23 threads costs what the three short calls take |
 | Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
+| Q8_0 values stored so that the kernel needs no horizontal adds | nothing | the kernel is bound by the two ports for integer vector instructions, not by these adds |
+| Tiles of rows and groups of activations for large batches | slower | a run per activation over rows in the cache is already at the speed of the kernel |
+| Other thresholds for the drafts, after drafts became cheaper | within the spread | more drafts gain on one text and lose on another |
 
 ## Things worth knowing on this kind of machine
 
@@ -148,7 +157,7 @@ checksum of the model state, which tells whether a change altered any result.
 |---|---|
 | `./q4asm -s 0 gen <n> <text> <files>` | plain passes, with the timers above |
 | `./q4asm gen <n> <text> <files>` | the same with drafts, and how many were accepted |
-| `./q4asm bench-mv <tensor> <rounds> <files>` | one product, out of the caches, by weight format |
+| `./q4asm [-b N] bench-mv <tensor> <rounds> <files>` | one product, out of the caches, by weight format; with N activations |
 | `python3 tests/bench_requests.py <port> <rounds>` | three requests through the server |
 | `python3 tests/bench_long.py <port> <characters>` | a long prompt (the project's own documents, cut at that many characters) through the server, twice |
 | `build/membw 24` (`gcc -O2 -pthread -o build/membw tools/membw.c`) | what the memory delivers to 24 threads that only read |
