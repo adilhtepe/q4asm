@@ -526,6 +526,15 @@ the 47, 11.5 are the main thread working alone.
   four and five tokens the same within 1%, of eight and sixteen 2 to 4% slower. The
   limit stays at three tokens.
 
+A third form of the Q8_0 kernel for several activations was measured after D26 and
+dropped: the weights of a block of 32 and their absolute values held in registers, an
+inner loop over the activations, the sums of the blocks collected on the stack for the
+horizontal adds. It has fewer integer operations per activation than `kern_q8r_m` and is
+slower: 8.6 to 9.0 cycles per block and activation on one thread with the weights in a
+cache, against 6.5 to 6.7; the 26 MB product with 3 and 4 activations 266 and 311 million
+cycles against 250 and 286. Same results. The count of operations on the two integer
+ports does not predict this kernel; the long straight step of `kern_q8r_m` stays.
+
 <a id="d25"></a>**D25 - Several conversations are kept (2026-12-08).** The engine was made
 the default model of the agent framework on the development server and the framework was
 started again. Its first hour showed what no benchmark of this project had: two of its
