@@ -577,3 +577,7 @@ there), a new server, the same request: 2,406 of 2,439 prompt tokens from the ca
 the answer of before. A server that is killed or crashes writes nothing; the next one
 starts with the file of the last orderly end, whose sequences are older but still
 sequences of the same model.
+Through the agent framework and the service unit (build e6498cd): a turn with a new
+prompt of 17,668 tokens 277 s; `systemctl --user restart q4asm` (the file: 1.55 GB);
+the next turn of the same session 11 s, 17,669 of 17,943 prompt tokens from the kept
+sequence.
