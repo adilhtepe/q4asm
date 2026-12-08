@@ -198,4 +198,6 @@ the reference this engine was checked against, and whose GGUF format it reads.
 
 ## License
 
-No license has been chosen yet.
+[MIT](LICENSE), copyright 2026 Adil Hüsrev Tepe. The license covers the code and the
+documents of this repository; the model file the engine reads is not part of it and has
+its own terms.
