@@ -625,5 +625,14 @@ token takes none of these paths). One reading of the timers turned out wrong on 
 and is worth knowing: the jobs of the draft block are booked to the section "rest", not
 to the section its time is in, so "section minus jobs" is not serial time there.
 
-Still serial and growing with the context: the indexer of full attention (`qsa_token`),
-about 0.85 million cycles per token at 39,000 tokens (2%).
+The indexer of full attention was still serial and grew with the context. Beyond 2,051
+positions every token scored all pooled keys in a job of its own (at 39,000 tokens 5 MB of
+keys per token and block, read again for each token of the batch) and then chose the 512
+best pools on the main thread. Now `qsa_pool` keeps raw keys and pools token after token
+as before, `qsa_prep` makes the queries ready through `tok_par`, one `score_job` scores
+every pool for all tokens of the batch with the key read once, and `qsa_sel` chooses per
+token through `tok_par`. The scores have a buffer per token (3 MB, allocated at start: as
+static memory it moved the activation buffers and linear attention got 1% slower). Same
+results. The 39,000-token prompt with 300 tokens after it: attention 299,689 to 268,997
+million cycles (10%), which is 2% of the whole; at 3,874 tokens attention gains 2% and the
+whole is unchanged within the spread.

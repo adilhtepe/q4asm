@@ -107,7 +107,8 @@ Long prompts ([D26](decisions.md#d26)): about 39,000 tokens are processed at 67 
 (581 s), 3,874 at 73. The time is arithmetic of the Q8_0 and K kernels for 32 tokens per
 read of the weights. The work per token that was still serial in batches (n-gram
 embedding, input of the draft block, attention before its indexer) runs on the worker
-threads now: 1.3% on the 3,874-token prompt.
+threads now: 1.3% on the 3,874-token prompt. The indexer of full attention scores the
+pools once per batch: 2% on the 39,000-token prompt.
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

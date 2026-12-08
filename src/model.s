@@ -301,8 +301,9 @@ WSF logits, VOCAB_MAX*4
 .lcomm sc_q, 8                      # scoring job: query, pooled keys, pools of node 0
 .lcomm sc_pk, 8
 .lcomm sc_half, 8
-.lcomm q_scores, (MAX_CTX/4)*4      # score of every pool for the current token
-.lcomm q_hist, 256*4
+.lcomm q_scores, 8                  # -> score of every pool, per token of the batch (model_init)
+.lcomm sc_n, TMAX*8                 # per token: the pools it scores, 0 = it attends to every cell
+.lcomm qsa_iqn, 8                   # norm weights of the indexer query
 .lcomm q_cs, 64*4
 .lcomm tp_fn, 8                     # tok_par: the routine, tokens of node 0, two values
 .lcomm tp_r0, 8                     # a body may read (set by the routine around it)
@@ -593,6 +594,9 @@ model_init:
     mov rdi, TMAX*WS_SIZE
     call alloc
     mov [rip+ws_base], rax
+    mov edi, TMAX*(MAX_CTX/4)*4
+    call alloc
+    mov [rip+q_scores], rax
     pop r14
     pop r13
     pop r12
@@ -2379,9 +2383,38 @@ full_attn:
     call tensor_f32
     lea rdi, [rip+attn_tok]         # per token: norms, rope, its K and V into the cache
     call tok_par
-    TLOOP                           # the indexer, token after token
-    call qsa_token
+    TLOOP                           # the indexer: raw keys and pools, token after token,
+    call qsa_pool
     TNEXT
+    LT rdi, X_IQN                   # then for all tokens: the queries, one job for the scores
+    lea rdx, [rip+ple_gq]           # of the pools, and each token's choice of cells
+    call tensor_ptr
+    mov [rip+qsa_iqn], rax
+    lea rdi, [rip+qsa_prep]
+    call tok_par
+    xor eax, eax
+    xor ecx, ecx
+    lea rdx, [rip+sc_n]
+71: cmp rax, [rdx+rcx*8]
+    cmovb rax, [rdx+rcx*8]
+    inc rcx
+    cmp rcx, [rip+bt]
+    jb 71b
+    test rax, rax
+    jz 72f
+    mov rcx, [rip+cur_sp]
+    mov [rip+sc_pk], rcx
+    mov rsi, rax
+    shr rsi, 1
+    mov [rip+sc_half], rsi
+    mov rdx, rax
+    sub rdx, rsi
+    lea rdi, [rip+score_job]
+    mov ecx, 64
+    call pool_rows
+    lea rdi, [rip+qsa_sel]
+    call tok_par
+72:
     vzeroupper
     lea rdi, [rip+attn_score_job]   # three jobs on all threads: q . K of every cell,
     mov rsi, [rip+bt]
@@ -2500,13 +2533,13 @@ attn_tok:
     jb 6b
     ret
 
-# Indexer work of the token of the current TLOOP step in a full-attention block
-# (SPEC.md 9): keep its raw key, pool the keys of a finished group of 4 tokens, and list
-# the cache cells the token attends to in its workspace (sel, nsel): everything up to
-# itself while at most 512 pools are complete, else the 512 best-scoring pools and the
-# unfinished tail.  Uses rbp = workspace, r12 = index in the batch.
-# Clobbers all caller-saved registers.
-qsa_token:
+# Indexer of a full-attention block (SPEC.md 9).  qsa_pool, token after token: keep the raw
+# key of the token and pool the keys of a finished group of 4 tokens.  Then for the batch
+# (full_attn): qsa_prep, the score job, qsa_sel list the cache cells each token attends to
+# in its workspace (sel, nsel): everything up to itself while at most 512 pools are
+# complete, else the 512 best-scoring pools and the unfinished tail.
+# qsa_pool uses rbp = workspace, r12 = index in the batch; clobbers all caller-saved registers.
+qsa_pool:
     push rbx
     push r13
     push r14
@@ -2574,22 +2607,35 @@ qsa_token:
     mov rsi, r14
     mov ecx, 128
     call f16_round
-3:  lea r14, [r13+1]
+3:  pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+# Per token, through tok_par: with at most 512 complete pools the token attends to every
+# cell up to itself (sc_n = 0); else its indexer query is made ready (4 heads, normed,
+# rotated at the position, half precision) and sc_n = the pools it sees.
+qsa_prep:
+    mov r13, [rip+n_past]
+    add r13, r12
+    lea r14, [r13+1]
     shr r14, 2                      # complete pools the token sees
     lea rdi, [rbp+O_sel]
     cmp r14, 512
     ja 5f
-    xor eax, eax                    # all of them: every cell up to the token
+    xor eax, eax
 4:  mov [rdi+rax*4], eax
     inc rax
     cmp rax, r13
     jbe 4b
     mov [rbp+O_nsel], rax
-    jmp 19f
-5:  LT rdi, X_IQN                   # indexer query: 4 heads, normed, rotated at the position
-    lea rdx, [rip+gam]
-    call tensor_ptr
-    mov r15, rax
+    lea rax, [rip+sc_n]
+    mov qword ptr [rax+r12*8], 0
+    ret
+5:  lea rax, [rip+sc_n]
+    mov [rax+r12*8], r14
+    mov r15, [rip+qsa_iqn]
     xor ebx, ebx
 6:  lea rsi, [rbp+O_iq+rbx*4]
     mov rdx, rsi
@@ -2606,30 +2652,33 @@ qsa_token:
     lea rsi, [rbp+O_iq]
     mov ecx, 512
     call f16_round
-    lea rax, [rbp+O_iq]
-    mov [rip+sc_q], rax
-    mov rax, [rip+cur_sp]
-    mov [rip+sc_pk], rax
-    mov rsi, r14
-    shr rsi, 1
-    mov [rip+sc_half], rsi
-    mov rdx, r14
-    sub rdx, rsi
-    lea rdi, [rip+score_job]
-    mov ecx, 64
-    call pool_rows
+    ret
+
+# Per token, through tok_par, after the score job: the cells of the 512 best-scoring
+# pools and of the unfinished tail into sel, nsel.
+qsa_sel:
+    lea rax, [rip+sc_n]
+    mov r14, [rax+r12*8]
+    test r14, r14
+    jz 19f
+    mov r13, [rip+n_past]
+    add r13, r12
+    sub rsp, 1032
     # the 512 largest scores: radix select on the bit patterns (scores are >= 0), one byte
     # a pass from the top; r15d = the bits fixed so far, r9d = their mask, r10d = shift
-    lea rsi, [rip+q_scores]
+    mov rsi, r12
+    imul rsi, rsi, (MAX_CTX/4)*4
+    mov rax, [rip+q_scores]
+    add rsi, rax
     mov ebx, 512                    # still to take
     xor r15d, r15d
     xor r9d, r9d
     mov r10d, 24
-7:  lea rdi, [rip+q_hist]
+7:  mov rdi, rsp
     xor eax, eax
     mov ecx, 256
     rep stosd
-    lea rdi, [rip+q_hist]
+    mov rdi, rsp
     xor r8d, r8d
 8:  mov eax, [rsi+r8*4]
     mov edx, eax
@@ -2689,27 +2738,37 @@ qsa_token:
     inc rax
     jmp 17b
 18: mov [rbp+O_nsel], r8
-19: pop r15
-    pop r14
-    pop r13
-    pop rbx
-    ret
+    add rsp, 1032
+19: ret
 
-# Row job: score of pools for the indexer query (SPEC.md 9.2, step 4):
-#   sum over the 4 heads of max(q_head . key, 0), times 1 / sqrt(128).
+# Row job: score of pools for the indexer queries of the batch (SPEC.md 9.2, step 4):
+#   sum over the 4 heads of max(q_head . key, 0), times 1 / sqrt(128),
+# for every token whose sc_n is beyond the pool; the key of a pool is read once for all.
+# The scores of token t are at q_scores + t * (MAX_CTX / 4) * 4.
 # rdi = node (pools sc_half node ..), rsi = first, rdx = end.
 score_job:
+    push rbx
     mov rax, [rip+sc_half]
     imul rdi, rax
     add rsi, rdi
     add rdx, rdi
-    mov r8, [rip+sc_q]
     mov r9, rsi
     shl r9, 9
     add r9, [rip+sc_pk]
-    lea r10, [rip+q_scores]
     vxorps xmm7, xmm7, xmm7
-1:  vxorps xmm6, xmm6, xmm6
+1:  xor ebx, ebx                    # token
+4:  lea rax, [rip+sc_n]
+    cmp rsi, [rax+rbx*8]
+    jae 5f
+    mov r8, rbx
+    imul r8, r8, WS_SIZE
+    add r8, [rip+ws_base]
+    add r8, O_iq
+    mov r10, rbx
+    imul r10, r10, (MAX_CTX/4)*4
+    mov rax, [rip+q_scores]
+    add r10, rax
+    vxorps xmm6, xmm6, xmm6
     xor eax, eax                    # head
 2:  mov rcx, rax
     shl rcx, 9
@@ -2738,11 +2797,15 @@ score_job:
     jb 2b
     vmulss xmm6, xmm6, [rip+f_rs128]
     vmovss [r10+rsi*4], xmm6
+5:  inc rbx
+    cmp rbx, [rip+bt]
+    jb 4b
     add r9, 512
     inc rsi
     cmp rsi, rdx
     jb 1b
     vzeroupper
+    pop rbx
     ret
 
 # Attention of the tokens of a batch over the cache cells each attends to (sel, nsel), in
