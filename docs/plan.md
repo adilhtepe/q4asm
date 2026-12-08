@@ -103,6 +103,12 @@ token of a pass costs 41 to 50 million cycles where it cost 49 to 62. The Q8_0 k
 itself is at the limit of the processor's integer ports, and a change of the stored
 layout and tiles for large batches did not move it (the end of D24).
 
+Long prompts ([D26](decisions.md#d26)): about 39,000 tokens are processed at 67 tokens/s
+(581 s), 3,874 at 73. The time is arithmetic of the Q8_0 and K kernels for 32 tokens per
+read of the weights. The work per token that was still serial in batches (n-gram
+embedding, input of the draft block, attention before its indexer) runs on the worker
+threads now: 1.3% on the 3,874-token prompt.
+
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 
 Command: `q4asm fwd <dump file or -> <ids,comma,separated> <model files>`; it processes the

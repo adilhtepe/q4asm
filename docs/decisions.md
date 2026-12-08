@@ -581,3 +581,40 @@ Through the agent framework and the service unit (build e6498cd): a turn with a 
 prompt of 17,668 tokens 277 s; `systemctl --user restart q4asm` (the file: 1.55 GB);
 the next turn of the same session 11 s, 17,669 of 17,943 prompt tokens from the kept
 sequence.
+
+<a id="d26"></a>**D26 - Where a long prompt's time goes, and the work per token that was
+still serial (2026-12-08).** The sessions of the agent framework have prompts of 38,000 to
+49,000 tokens, ten times the longest prompt measured here before. A prompt of about
+39,000 tokens through `gen` (the project's documents, 118,000 characters; build e6498cd):
+1,569 thousand million cycles, 581 s, 67 tokens/s, against 73 at 3,874 tokens. By
+section: feed-forward 34%, linear attention 27%, full attention 19%, mixers 12%, the
+draft block and the n-gram embedding 6%. By weight format: Q8_0 42.5%, the K formats
+29.5%. Both are arithmetic, not memory: a batch of 32 reads its weights once and
+multiplies them 32 times, and the Q8_0 kernel is at the limit of the processor's integer
+ports ([D24](#d24)). Attention costs 7.75 million cycles per token at this length and
+5.5 at 3,874.
+
+What was found serial on the main thread, token after token, in batches:
+
+- the n-gram embedding (`ple_inject`): norms, the gate, a conv over the history and a
+  copy of the history (262 KB) from one state set to the next. The history a token reads
+  is now taken from the committed history and from the workspaces of the tokens before
+  it in the batch, so the tokens no longer form a chain: `ple_a` and `ple_b` run through
+  `tok_par`, each token writes the history of its own state set, and a batch that keeps
+  only its last version writes one history at the end;
+- the input of the draft block (`mtp_input`, `mtp_fill`): embedding row, two norms, the
+  four activations per token of its product: `mtp_in_a`, `mtp_in_b`, `mtp_keep`;
+- full attention before the indexer: norms, rope, rounding to half precision and the
+  token's K and V into the cache: `attn_tok`. The indexer itself stays token after
+  token (it pools keys in order).
+
+The norm weight vectors these loops fetched per token are fetched once per block. Results
+bit for bit the same (state checksums of the short and the long test prompt unchanged).
+The 3,874-token prompt: 144,879 to 142,989 million cycles (1.3%), with 300 tokens after
+it 176,034 to 173,880 (1.2%); generation after a short prompt unchanged (a pass of one
+token takes none of these paths). One reading of the timers turned out wrong on the way
+and is worth knowing: the jobs of the draft block are booked to the section "rest", not
+to the section its time is in, so "section minus jobs" is not serial time there.
+
+Still serial and growing with the context: the indexer of full attention (`qsa_token`),
+about 0.85 million cycles per token at 39,000 tokens (2%).

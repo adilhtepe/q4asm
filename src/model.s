@@ -359,6 +359,10 @@ WSF logits, VOCAB_MAX*4
 .lcomm route_n, 8                   # number of i32 entries in it
 .balign 32
 .lcomm gam, HCD*4                   # a norm weight vector
+.lcomm ple_gk, HCD*4                # PLE: norm weights of key and query (the third is gam)
+.lcomm ple_gq, HCD*4
+.lcomm mtp_ge, 8                    # mtp_input: norm weights of the embedding and of the hidden state
+.lcomm mtp_gh, 8
 .lcomm cvw, 4*HCD*4                 # conv weights [4, 8192]
 .lcomm t32a, 32*4
 .lcomm t32b, 32*4
@@ -2367,10 +2371,62 @@ full_attn:
     mov esi, O_xm
     call prod_multi
     add rsp, 48
-    TLOOP
-    LT rdi, X_AQN
+    LT rdi, X_AQN                   # the norm weights of q and of k
     lea rdx, [rip+gam]
     call tensor_f32
+    LT rdi, X_AKN
+    lea rdx, [rip+ple_gk]
+    call tensor_f32
+    lea rdi, [rip+attn_tok]         # per token: norms, rope, its K and V into the cache
+    call tok_par
+    TLOOP                           # the indexer, token after token
+    call qsa_token
+    TNEXT
+    vzeroupper
+    lea rdi, [rip+attn_score_job]   # three jobs on all threads: q . K of every cell,
+    mov rsi, [rip+bt]
+    imul rsi, rsi, ATT_NCH
+    mov rdx, rsi
+    mov ecx, 1
+    call pool_rows
+    lea rdi, [rip+attn_soft_job]    # the softmax of every head,
+    mov rsi, [rip+bt]
+    shl rsi, 3
+    mov rdx, rsi
+    mov ecx, 1
+    call pool_rows
+    lea rdi, [rip+attn_v_job]       # the weighted sum of V and the output gate
+    mov rsi, [rip+bt]
+    shl rsi, 3
+    mov rdx, rsi
+    mov ecx, 1
+    call pool_rows
+    TLOOP
+    DUMPW d_agated, dout, 4096
+    TNEXT
+    LT rdi, X_AO
+    mov esi, O_dout
+    mov edx, O_bo
+    xor ecx, ecx
+    MWARM O_R, 2*HCD*4
+    call prod_dense
+    TLOOP
+    DUMPW d_aout, bo, D
+    TNEXT
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.Lctx:
+    lea rsi, [rip+e_ctx]
+    jmp die
+
+# Work per token of a full-attention block before the indexer (through tok_par: rbp =
+# workspace, r12 = index): q and k normed and rotated, q rounded to half precision, K and V
+# of the token's position into the cache.  Touches the token's workspace and its own
+# position of the cache.
+attn_tok:
     xor ebx, ebx
 1:  lea rsi, [rbp+O_qf+rbx*4]       # 16 heads: [q (256) | gate (256)]
     mov rdx, rsi
@@ -2381,14 +2437,11 @@ full_attn:
     add rbx, 512
     cmp rbx, HCD
     jb 1b
-    LT rdi, X_AKN
-    lea rdx, [rip+gam]
-    call tensor_f32
     xor ebx, ebx
 2:  lea rsi, [rbp+O_kf+rbx*4]
     mov rdx, rsi
     mov ecx, 256
-    lea r8, [rip+gam]
+    lea r8, [rip+ple_gk]
     vmovss xmm0, [rip+f_eps]
     call rms_norm
     add rbx, 256
@@ -2445,47 +2498,7 @@ full_attn:
     add ecx, 16
     cmp ecx, 1024
     jb 6b
-    call qsa_token
-    TNEXT
-    vzeroupper
-    lea rdi, [rip+attn_score_job]   # three jobs on all threads: q . K of every cell,
-    mov rsi, [rip+bt]
-    imul rsi, rsi, ATT_NCH
-    mov rdx, rsi
-    mov ecx, 1
-    call pool_rows
-    lea rdi, [rip+attn_soft_job]    # the softmax of every head,
-    mov rsi, [rip+bt]
-    shl rsi, 3
-    mov rdx, rsi
-    mov ecx, 1
-    call pool_rows
-    lea rdi, [rip+attn_v_job]       # the weighted sum of V and the output gate
-    mov rsi, [rip+bt]
-    shl rsi, 3
-    mov rdx, rsi
-    mov ecx, 1
-    call pool_rows
-    TLOOP
-    DUMPW d_agated, dout, 4096
-    TNEXT
-    LT rdi, X_AO
-    mov esi, O_dout
-    mov edx, O_bo
-    xor ecx, ecx
-    MWARM O_R, 2*HCD*4
-    call prod_dense
-    TLOOP
-    DUMPW d_aout, bo, D
-    TNEXT
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
     ret
-.Lctx:
-    lea rsi, [rip+e_ctx]
-    jmp die
 
 # Indexer work of the token of the current TLOOP step in a full-attention block
 # (SPEC.md 9): keep its raw key, pool the keys of a finished group of 4 tokens, and list
@@ -3108,8 +3121,12 @@ ple_gather:
     pop rbx
     ret
 
-# PLE injection into the residual, block 1 only (SPEC.md 7.3), for every token in order.
-# Token t reads the history of state set t and writes that of set t + 1.
+# PLE injection into the residual, block 1 only (SPEC.md 7.3).  The history of a state set
+# is 9 columns of HCD values, the oldest first: the normed gated values of the 9 positions
+# before it.  The work per token runs through tok_par in two parts: ple_a needs nothing of
+# other tokens; ple_b reads the columns of the positions 9, 6 and 3 before its own, from
+# the committed history or from the workspace of an earlier token of the batch (all of
+# ple_a is done by then), and writes the history of its own state set.
 # Clobbers all caller-saved registers.
 ple_inject:
     push rbx
@@ -3130,14 +3147,49 @@ ple_inject:
     LT rdi, X_PCONV                 # dilated causal conv: taps at t-9, t-6, t-3, t
     lea rdx, [rip+cvw]
     call tensor_f32
-    TLOOP
-    LT rdi, X_PNK
+    LT rdi, X_PNK                   # the three norm weight vectors
+    lea rdx, [rip+ple_gk]
+    call tensor_f32
+    LT rdi, X_PNQ
+    lea rdx, [rip+ple_gq]
+    call tensor_f32
+    LT rdi, X_PNC
     lea rdx, [rip+gam]
     call tensor_f32
+    lea rdi, [rip+ple_a]
+    call tok_par
+    lea rdi, [rip+ple_b]
+    call tok_par
+    mov rax, [rip+bt]               # a batch that keeps only its last version: its history
+    cmp rax, N_SETS-1               # is the last 9 tokens' columns (ple_b wrote none)
+    jbe 2f
+    lea rcx, [rip+sv_tab]
+    mov rdi, [rcx+rax*8]
+    add rdi, O_RING
+    sub rax, 9
+    imul rax, rax, WS_SIZE
+    add rax, [rip+ws_base]
+    mov edx, 9
+1:  lea rsi, [rax+O_nv]
+    mov ecx, HCD
+    rep movsd
+    add rax, WS_SIZE
+    dec edx
+    jnz 1b
+2:  pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+# First part for one token (rbp = workspace, r12 = index): normed key and query, the gate
+# per stream, the gated value and its norm.  Touches only the token's workspace.
+ple_a:
     xor ebx, ebx
 1:  lea rsi, [rbp+O_pkey+rbx*4]
     mov rdx, rsi
-    lea rax, [rip+gam]
+    lea rax, [rip+ple_gk]
     lea r8, [rax+rbx*4]
     mov ecx, D
     vmovss xmm0, [rip+f_eps]
@@ -3145,13 +3197,10 @@ ple_inject:
     add rbx, D
     cmp rbx, HCD
     jb 1b
-    LT rdi, X_PNQ
-    lea rdx, [rip+gam]
-    call tensor_f32
     xor ebx, ebx
 2:  lea rsi, [rbp+O_R+rbx*4]
     lea rdx, [rbp+O_pq+rbx*4]
-    lea rax, [rip+gam]
+    lea rax, [rip+ple_gq]
     lea r8, [rax+rbx*4]
     mov ecx, D
     vmovss xmm0, [rip+f_eps]
@@ -3187,9 +3236,6 @@ ple_inject:
     cmp rbx, HCD
     jb 3b
     DUMPW d_ple_gv, gv, HCD
-    LT rdi, X_PNC
-    lea rdx, [rip+gam]
-    call tensor_f32
     xor ebx, ebx
 7:  lea rsi, [rbp+O_gv+rbx*4]
     lea rdx, [rbp+O_nv+rbx*4]
@@ -3201,20 +3247,46 @@ ple_inject:
     add rbx, D
     cmp rbx, HCD
     jb 7b
-    lea rcx, [rip+sv_tab]
-    mov r13, [rcx+r12*8]
-    add r13, O_RING                 # history read: columns t-9 .. t-1
-    mov r14, [rcx+r12*8+8]
-    add r14, O_RING                 # history written
+    ret
+
+# The column of the position rax before the token r12 (rax = 1 .. 9) -> rax.  Clobbers rcx.
+ple_col:
+    mov rcx, r12
+    sub rcx, rax
+    jb 1f
+    imul rcx, rcx, WS_SIZE          # a token of the batch: its normed gated value
+    add rcx, [rip+ws_base]
+    lea rax, [rcx+O_nv]
+    ret
+1:  add rcx, 9                      # before the batch: column 9 - rax + r12 of the committed history
+    imul rcx, rcx, HCD*4
+    lea rax, [rip+sv_tab]
+    mov rax, [rax]
+    lea rax, [rax+rcx+O_RING]
+    ret
+
+# Second part for one token: the conv over the history, the history of the token's state
+# set (a batch of more than N_SETS - 1 tokens keeps none but the last, ple_inject), silu,
+# and the sum into the residual.
+ple_b:
+    mov eax, 9
+    call ple_col
+    mov r9, rax
+    mov eax, 6
+    call ple_col
+    mov r10, rax
+    mov eax, 3
+    call ple_col
+    mov r11, rax
     lea r8, [rip+cvw]
     xor ecx, ecx
 8:  vmovss xmm0, [r8]
-    vmulss xmm0, xmm0, [r13+rcx*4]
+    vmulss xmm0, xmm0, [r9+rcx*4]
     vmovss xmm1, [r8+4]
-    vmulss xmm1, xmm1, [r13+rcx*4+3*HCD*4]
+    vmulss xmm1, xmm1, [r10+rcx*4]
     vaddss xmm0, xmm0, xmm1
     vmovss xmm1, [r8+8]
-    vmulss xmm1, xmm1, [r13+rcx*4+6*HCD*4]
+    vmulss xmm1, xmm1, [r11+rcx*4]
     vaddss xmm0, xmm0, xmm1
     vmovss xmm1, [r8+12]
     vmulss xmm1, xmm1, [rbp+O_nv+rcx*4]
@@ -3224,14 +3296,24 @@ ple_inject:
     inc rcx
     cmp rcx, HCD
     jb 8b
-    mov rdi, r14                    # new history: drop the oldest column, append this token
-    lea rsi, [r13+HCD*4]
-    mov ecx, 8*HCD
+    cmp qword ptr [rip+bt], N_SETS-1
+    ja 2f
+    lea rcx, [rip+sv_tab]           # the history of the set this token writes: the columns
+    mov rdi, [rcx+r12*8+8]          # of the 8 positions before it, then its own
+    add rdi, O_RING
+    mov ebx, 9
+1:  mov rax, rbx
+    dec rax
+    jz 11f
+    call ple_col
+    mov rsi, rax
+    jmp 12f
+11: lea rsi, [rbp+O_nv]
+12: mov ecx, HCD
     rep movsd
-    lea rsi, [rbp+O_nv]
-    mov ecx, HCD
-    rep movsd
-    lea rsi, [rbp+O_cv]
+    dec ebx
+    jnz 1b
+2:  lea rsi, [rbp+O_cv]
     mov ecx, HCD
     call vec_silu
     DUMPW d_ple_conv, cv, HCD
@@ -3243,12 +3325,6 @@ ple_inject:
     add ecx, 32
     cmp ecx, HCD*4
     jb 9b
-    TNEXT
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
     ret
 
 # Make block r13 (0 .. 40) the current one: its tensors and its state.
@@ -3285,17 +3361,13 @@ set_block:
 # the pair (h of position p - 1, token p) at every position p; mtp_h[0] is the hidden
 # state of the last committed position, mtp_h[t + 1] that of token t of the last batch.
 
-# Input of the MTP block for every token of the batch: R[:, s] = eh_proj [enorm(e); hnorm(h)_s].
-# Token t uses mtp_h[t].  Clobbers all caller-saved registers.
-mtp_input:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    TLOOP
+# Work per token of mtp_input (through tok_par: rbp = workspace, r12 = index).
+# The embedding of the token, normed; the hidden state, one norm over all 8192 values;
+# per stream [e ; h_s] in exs.
+mtp_in_a:
     mov rax, [rip+bt_tok]
     mov r13d, [rax+r12*4]
-    mov rbx, [rip+g_tab]            # embedding of the token, normed
+    mov rbx, [rip+g_tab]
     mov edi, [rbx+T_TYPE]
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
@@ -3306,19 +3378,13 @@ mtp_input:
     lea rdx, [rbp+O_ex]
     mov ecx, D
     call dequant
-    LT rdi, X_NEN
-    lea rdx, [rip+gam]
-    call tensor_ptr
-    mov r8, rax
+    mov r8, [rip+mtp_ge]
     lea rsi, [rbp+O_ex]
     mov rdx, rsi
     mov ecx, D
     vmovss xmm0, [rip+f_eps]
     call rms_norm
-    LT rdi, X_NHN                   # hidden state, one norm over all 8192 values
-    lea rdx, [rip+gam]
-    call tensor_ptr
-    mov r8, rax
+    mov r8, [rip+mtp_gh]
     mov rsi, r12
     shl rsi, 15
     lea rax, [rip+mtp_h]
@@ -3327,7 +3393,7 @@ mtp_input:
     mov ecx, HCD
     vmovss xmm0, [rip+f_eps]
     call rms_norm
-    xor ebx, ebx                    # per stream: [e ; h_s] in exs
+    xor ebx, ebx
 1:  mov rax, rbx
     shl rax, 14
     lea rdi, [rbp+O_exs+rax]
@@ -3342,11 +3408,9 @@ mtp_input:
     inc ebx
     cmp ebx, 4
     jb 1b
-    TNEXT
-    PROF_ON P_MATVEC
-    LT rdi, X_NEH
-    call mv_begin
-    TLOOP
+    ret
+# The four activations of the token for the product of mtp_input.
+mtp_in_b:
     xor ebx, ebx
 2:  mov rax, rbx
     shl rax, 14
@@ -3356,7 +3420,40 @@ mtp_input:
     inc ebx
     cmp ebx, 4
     jb 2b
-    TNEXT
+    ret
+# The hidden state of the token to its place in mtp_h (mtp_fill).
+mtp_keep:
+    lea rsi, [rbp+O_R]
+    lea rdi, [r12+1]
+    shl rdi, 15
+    lea rax, [rip+mtp_h]
+    add rdi, rax
+    mov ecx, HCD
+    rep movsd
+    ret
+
+# Input of the MTP block for every token of the batch: R[:, s] = eh_proj [enorm(e); hnorm(h)_s].
+# Token t uses mtp_h[t].  Clobbers all caller-saved registers.
+mtp_input:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    LT rdi, X_NEN                   # the two norm weight vectors
+    lea rdx, [rip+gam]
+    call tensor_ptr
+    mov [rip+mtp_ge], rax
+    LT rdi, X_NHN
+    lea rdx, [rip+ple_gk]
+    call tensor_ptr
+    mov [rip+mtp_gh], rax
+    lea rdi, [rip+mtp_in_a]
+    call tok_par
+    PROF_ON P_MATVEC
+    LT rdi, X_NEH
+    call mv_begin
+    lea rdi, [rip+mtp_in_b]
+    call tok_par
     LT rdi, X_NEH
     xor esi, esi
     mov rdx, [rdi+T_DIMS+8]
@@ -3390,15 +3487,8 @@ mtp_fill:
     push r12
     push r13
     PROF_ON P_PLE
-    TLOOP
-    lea rsi, [rbp+O_R]
-    lea rdi, [r12+1]
-    shl rdi, 15
-    lea rax, [rip+mtp_h]
-    add rdi, rax
-    mov ecx, HCD
-    rep movsd
-    TNEXT
+    lea rdi, [rip+mtp_keep]
+    call tok_par
     mov r13d, 40
     call set_block
     call mtp_input
