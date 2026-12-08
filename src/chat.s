@@ -2149,6 +2149,7 @@ chat_complete:
     jne .Ltoolong
     call prompt_tokens
     call force_tool
+    mov qword ptr [rip+keep_dirty], 1   # the sequences change: see -K
     mov rax, [rip+n_ids]
     cmp rax, MAX_CTX-1
     jae .Ltoolong

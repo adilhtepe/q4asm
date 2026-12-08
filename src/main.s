@@ -146,7 +146,19 @@ _start:
     mov [rip+keep_path], rax
     add rbp, 16
     sub rbx, 2
-6:  mov rdi, r14
+6:  mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x4b2d      # "-K <seconds>": and are written when it was idle that long
+    jne 61f
+    cmp byte ptr [rsi+2], 0
+    jne 61f
+    cmp rbx, 4
+    jb .Lusage
+    mov rsi, [rbp+16]
+    call parse_u64
+    mov [rip+keep_secs], rax
+    add rbp, 16
+    sub rbx, 2
+61: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]

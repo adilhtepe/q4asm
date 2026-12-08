@@ -703,3 +703,34 @@ parts.
 T-SRV: a stop string ends the answer before it, streamed and not streamed with the same
 text; `none` gives no call where `auto` gives one; `required` and a named function give
 a call to it.
+
+<a id="d30"></a>**D30 - The kept conversations after a crash (2026-12-09, the owner's
+request).** The file of `-k` ([D25](#d25)) was written only when the server was told to
+end. After a kill, a crash or a power cut it was the file of the last orderly stop, or
+none, and every conversation processed its prompt again (277 s for the 17,700 tokens of
+an OpenClaw session).
+
+`-K <seconds>`: when no connection came for that long after a chat request, the server
+writes the file as it does at its end, and goes on. The rules:
+
+- Only an idle server writes, and only when a request ran since the last writing; health
+  checks do not count.
+- The current conversation is copied to a place of its own (`park_fill`, the place after
+  the four kept ones) and written as the newest; the kept ones stay where they are, so
+  writing changes nothing the model sees. The file can therefore hold five
+  conversations; reading puts the newest in the place of the oldest.
+- A writing of an idle server gives way: it writes 64 MiB at a time and asks before each
+  piece whether a connection waits (`keep_poll`). If so, or if SIGTERM came, it drops
+  the part written and the older file stays; it tries again after the next request.
+- The file takes its name only when it is complete (`rename`), so a kill during the
+  writing leaves the older file. It is not synced: after a power cut the system decides
+  how much of the last writing exists.
+
+Cost: the file is written whole every time, 2 to 4 GB with conversations of a few
+thousand to 48,000 tokens. With a small value of `-K` an agent that asks every minute
+writes that every minute; the unit of the development machine uses 600 s.
+
+T-SRV: the server runs with `-K 5`; after a conversation it is left alone until the
+file is there, killed with SIGKILL and started again: the conversation comes back with
+2,406 of 2,439 tokens from the cache and gives the same answer. Then the same with
+SIGTERM.

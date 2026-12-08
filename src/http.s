@@ -260,6 +260,8 @@ serve:
     syscall
     test rax, rax
     js .Lsock
+    lea rax, [rip+conn_waits]
+    mov [rip+keep_poll], rax
     lea rsi, [rip+s_listen]
     call out_cstr
     mov rax, r12
@@ -313,7 +315,29 @@ serve:
     jmp 2b
 21: mov qword ptr [rip+h_mode], 2
     jmp 4f
-3:  mov eax, 43                     # accept
+3:  cmp qword ptr [rip+keep_secs], 0
+    je 30f
+    cmp qword ptr [rip+keep_dirty], 0
+    je 30f
+    sub rsp, 8                      # -K: when nothing comes for that long, the conversations
+    mov rax, [rip+lfd]              # go to the file of -k, so that a server that is killed
+    mov [rsp], eax                  # or crashes loses what came after, not everything
+    mov dword ptr [rsp+4], 1        # POLLIN
+    mov eax, 7                      # poll
+    mov rdi, rsp
+    mov esi, 1
+    imul rdx, [rip+keep_secs], 1000
+    syscall
+    add rsp, 8
+    test rax, rax
+    jnz 30f                         # a connection, or a signal
+    mov qword ptr [rip+keep_idle], 1
+    call keep_write
+    mov qword ptr [rip+keep_idle], 0
+    cmp qword ptr [rip+keep_ok], 0
+    je 30f                          # it gave way to a connection: again after the next request
+    mov qword ptr [rip+keep_dirty], 0
+30: mov eax, 43                     # accept
     mov rdi, [rip+lfd]
     xor esi, esi
     xor edx, edx
@@ -371,6 +395,21 @@ serve:
 .Lsock:
     lea rsi, [rip+e_sock]
     jmp die
+
+# -> rax != 0 when a connection waits at the listening socket (or the socket was shut
+# down, or a signal came).  Clobbers rcx, rdx, rsi, rdi, r11.
+conn_waits:
+    sub rsp, 8
+    mov rax, [rip+lfd]
+    mov [rsp], eax
+    mov dword ptr [rsp+4], 1        # POLLIN
+    mov eax, 7                      # poll, no wait
+    mov rdi, rsp
+    mov esi, 1
+    xor edx, edx
+    syscall
+    add rsp, 8
+    ret
 
 # SIGTERM or SIGINT.  The kernel may hand it to any thread: a worker passes it on to the
 # main thread.  There it sets quit and shuts the listening socket down, so that accept

@@ -61,12 +61,18 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm ck_age, N_CK*8               # counter value when it was taken
 .lcomm ck_mem, 8                    # N_CK saved states
 .lcomm ck_clock, 8
-.lcomm park_n, N_PARK*8             # length of every kept sequence, 0 = none
-.lcomm park_age, N_PARK*8           # ck_clock when it was kept
-.lcomm park_mem, N_PARK*8
+.lcomm park_n, N_PARK*8+8           # length of every kept sequence, 0 = none; the place after
+.lcomm park_age, N_PARK*8+8         # ck_clock when it was kept      the last is the copy of the
+.lcomm park_mem, N_PARK*8+8         #                                current sequence for the file
 .lcomm pk_ck, 8                     # offsets in a kept sequence, see PK_STATE
 .lcomm pk_ctx, 8
-.globl park_resumed, keep_path
+.globl park_resumed, keep_path, keep_secs, keep_dirty, keep_idle, keep_ok, keep_poll
+.lcomm keep_secs, 8                 # -K: the file is also written when the server was idle that long, 0 = not
+.lcomm keep_dirty, 8                # a request ran since the file was written
+.lcomm keep_idle, 8                 # this writing is one of an idle server: it gives way to a connection
+.lcomm keep_ok, 8                   # the last keep_write wrote the file
+.lcomm keep_abort, 8                # it gave way
+.lcomm keep_poll, 8                 # routine that says whether a connection waits (rax != 0)
 .lcomm keep_path, 8                 # -k: file the kept sequences are written to at the end, or 0
 .lcomm keep_fd, 8
 .lcomm keep_tmp, 1024
@@ -113,7 +119,7 @@ gen_init:
     lea rcx, [rip+park_mem]
     mov [rcx+rbx*8], rax
     inc ebx
-    cmp ebx, N_PARK
+    cmp ebx, N_PARK+1
     jb 1b
     pop rbx
     # fall through
@@ -295,7 +301,9 @@ park_save:
 3:  inc rcx
     cmp rcx, N_PARK
     jb 1b
-4:  lea rax, [rip+park_mem]
+4:
+.Lpark_fill:
+    lea rax, [rip+park_mem]
     mov r13, [rax+rbx*8]
     lea rsi, [rip+seq]
     lea rdi, [r13+PK_IDS]
@@ -343,6 +351,15 @@ park_save:
     pop r12
     pop rbx
     ret
+
+# A copy of the current sequence in place rdi, whatever was there.
+# Clobbers all caller-saved registers.
+park_fill:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    jmp .Lpark_fill
 
 # The kept sequence in place rdi becomes the current one; its place is free afterwards.
 # The logits of its end are not kept.  Clobbers all caller-saved registers.
@@ -428,10 +445,22 @@ keep_m6:    .asciz "q4asm: the kept conversations could not be written\n"
 keep_io:
 1:  test rdx, rdx
     jz 3f
-    push rdx
+    mov ecx, 0x40000000             # at most 1 GiB per call
+    cmp qword ptr [rip+keep_idle], 0
+    je 11f
+    push rdx                        # an idle server writes 64 MiB at a time and stops when
+    push rsi                        # a connection waits
+    call [rip+keep_poll]
+    pop rsi
+    pop rdx
+    test rax, rax
+    jz 10f
+    mov qword ptr [rip+keep_abort], 1
+    jmp 2f
+10: mov ecx, 0x4000000
+11: push rdx
     mov rax, r10
     mov rdi, [rip+keep_fd]
-    mov ecx, 0x40000000             # at most 1 GiB per call
     cmp rdx, rcx
     cmova rdx, rcx
     syscall
@@ -506,8 +535,12 @@ keep_seq:
 9:  ret
 
 # Write the sequences to the file of -k (to <file>.tmp, which then takes its name).
-# Nothing without -k.  Clobbers all caller-saved registers.
+# Nothing without -k.  The kept sequences stay as they are: the current one is copied to
+# the place after them and written as the newest.  keep_ok says whether the file was
+# written.  Clobbers all caller-saved registers.
 keep_write:
+    mov qword ptr [rip+keep_ok], 0
+    mov qword ptr [rip+keep_abort], 0
     cmp qword ptr [rip+keep_path], 0
     je 9f
     push rbx
@@ -516,10 +549,12 @@ keep_write:
     push r14
     push r15
     sub rsp, 64
+    lea rax, [rip+park_n]
+    mov qword ptr [rax+N_PARK*8], 0
     cmp qword ptr [rip+seq_n], PARK_MIN
     jb 1f
-    mov rdi, -1                     # the current sequence is one of them
-    call park_save
+    mov edi, N_PARK                 # the current sequence is one of them
+    call park_fill
 1:  mov rsi, [rip+keep_path]        # <file>.tmp
     lea rdi, [rip+keep_tmp]
     xor ecx, ecx
@@ -550,7 +585,7 @@ keep_write:
     je 5f
     inc r15
 5:  inc ecx
-    cmp ecx, N_PARK
+    cmp ecx, N_PARK+1
     jb 4b
     mov [rsp+56], r15
     mov rsi, rsp
@@ -578,7 +613,7 @@ keep_write:
     mov r8, rdx
     mov rbx, rcx
 43: inc rcx
-    cmp rcx, N_PARK
+    cmp rcx, N_PARK+1
     jb 42b
     mov [rsp+8], r8
     lea rax, [rip+park_mem]
@@ -607,6 +642,7 @@ keep_write:
     syscall
     test rax, rax
     js 8f
+    mov qword ptr [rip+keep_ok], 1
     lea rsi, [rip+keep_m1]
     call out_cstr
     mov rax, r15
@@ -618,6 +654,11 @@ keep_write:
 7:  mov eax, 3
     mov rdi, [rip+keep_fd]
     syscall
+    mov eax, 87                     # unlink: the part written is of no use
+    lea rdi, [rip+keep_tmp]
+    syscall
+    cmp qword ptr [rip+keep_abort], 0
+    jne 81f
 8:  lea rsi, [rip+keep_m6]
     call out_cstr
     call out_flush
@@ -630,7 +671,9 @@ keep_write:
 9:  ret
 
 # Read the file of -k, if there is one, into the places of the kept sequences.  A file that
-# does not fit, or ends early, leaves none.  Call after gen_init.
+# does not fit, or ends early, leaves none.  The file has the oldest sequence first and may
+# have one more than there are places: the last one then takes the place of the first.
+# Call after gen_init.
 # Clobbers all caller-saved registers.
 keep_read:
     cmp qword ptr [rip+keep_path], 0
@@ -665,7 +708,7 @@ keep_read:
     cmp ecx, 7
     jb 1b
     mov r15, [rsp+56]
-    cmp r15, N_PARK
+    cmp r15, N_PARK+1
     ja 6f
     xor ebx, ebx
 2:  cmp rbx, r15
@@ -681,14 +724,24 @@ keep_read:
     jz 6f
     cmp r12, MAX_CTX
     ja 6f
-    lea rax, [rip+park_mem]
-    mov r13, [rax+rbx*8]
+    mov rcx, rbx
+    cmp rcx, N_PARK
+    jb 21f
+    sub rcx, N_PARK
+21: lea rax, [rip+park_mem]
+    mov r13, [rax+rcx*8]
+    lea rax, [rip+park_n]           # not valid while it is read
+    mov qword ptr [rax+rcx*8], 0
     xor r10d, r10d
     call keep_seq
     test rax, rax
     jnz 6f
-    lea rax, [rip+park_n]
-    mov [rax+rbx*8], r12
+    mov r14, rbx
+    cmp r14, N_PARK
+    jb 22f
+    sub r14, N_PARK
+22: lea rax, [rip+park_n]
+    mov [rax+r14*8], r12
     xor ecx, ecx                    # the clock of this program goes on after the ages read
 3:  cmp qword ptr [r13+PK_CKPOS+rcx*8], -1
     je 4f
@@ -699,18 +752,16 @@ keep_read:
 4:  inc ecx
     cmp ecx, N_CK
     jb 3b
-    inc rbx
-    jmp 2b
-5:  xor ecx, ecx                    # the file has the oldest sequence first
-51: cmp rcx, r15
-    jae 52f
-    mov rax, [rip+ck_clock]
+    mov rax, [rip+ck_clock]         # the file has the oldest sequence first
     inc rax
     mov [rip+ck_clock], rax
     lea rdx, [rip+park_age]
-    mov [rdx+rcx*8], rax
-    inc rcx
-    jmp 51b
+    mov [rdx+r14*8], rax
+    inc rbx
+    jmp 2b
+5:  cmp r15, N_PARK
+    jbe 52f
+    mov r15d, N_PARK
 52: lea rsi, [rip+keep_m3]
     call out_cstr
     mov rax, r15

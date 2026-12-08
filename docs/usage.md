@@ -67,6 +67,7 @@ get slower.
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
+| `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
 
 ## Other commands
 
@@ -97,8 +98,10 @@ get slower.
   With `-k <file>` they outlive the server: it writes them to the file when it gets
   SIGTERM or SIGINT (a request that is running ends as if its client had left) and reads
   them at the next start. A file written for other model files or by a build with another
-  state layout is not used. Without `-k`, and after a kill or a crash, a new server
-  starts empty.
+  state layout is not used. With `-K <seconds>` it also writes the file whenever it has
+  been idle that long after a request ([D30](decisions.md#d30)); then a server that was
+  killed or crashed starts with the conversations of that moment. Without `-K` it
+  starts with those of its last orderly end, without `-k` empty.
 - When the client closes the connection, the request stops (llama.cpp does the same).
 - One request is computed at a time. While it runs, `/health` and `/v1/models` are
   answered, up to eight chat requests wait in the server, and a prompt that has been

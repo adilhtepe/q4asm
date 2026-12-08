@@ -109,7 +109,9 @@ Points worth knowing:
   never left (`park_switch` in `gen.s`, [D25](decisions.md#d25)). An agent framework that
   runs two sessions in turn pays a second or two per change instead of the whole prompt.
   With `-k <file>` the kept sequences are written to a file when the server is told to
-  end and read at the next start (`keep_write`, `keep_read`).
+  end and read at the next start (`keep_write`, `keep_read`), and with `-K <seconds>`
+  also whenever the server was idle that long after a request, in pieces between which
+  it looks for a connection ([D30](decisions.md#d30)).
 - **One request is computed at a time**, but the server looks at new connections between
   batches and tokens: a GET is answered at once, a chat request waits in a queue, and a
   prompt that has run for ten seconds lets a waiting request go first, once
