@@ -5,40 +5,46 @@
 <text x="30" y="36" font-size="17" fill="#1f2937" text-anchor="start" font-weight="600">How the speed was reached: generation of new text, tokens per second</text>
 <line x1="430.0" y1="56" x2="430.0" y2="340" stroke="#cbd5e1" stroke-width="1"/>
 <text x="430.0" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">0</text>
-<line x1="508.3333333333333" y1="56" x2="508.3333333333333" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="508.3333333333333" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">5</text>
-<line x1="586.6666666666666" y1="56" x2="586.6666666666666" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="586.6666666666666" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">10</text>
-<line x1="665.0" y1="56" x2="665.0" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="665.0" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">15</text>
-<line x1="743.3333333333333" y1="56" x2="743.3333333333333" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="743.3333333333333" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">20</text>
-<line x1="821.6666666666667" y1="56" x2="821.6666666666667" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="821.6666666666667" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">25</text>
+<line x1="497.1428571428571" y1="56" x2="497.1428571428571" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="497.1428571428571" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">5</text>
+<line x1="564.2857142857142" y1="56" x2="564.2857142857142" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="564.2857142857142" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">10</text>
+<line x1="631.4285714285714" y1="56" x2="631.4285714285714" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="631.4285714285714" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">15</text>
+<line x1="698.5714285714286" y1="56" x2="698.5714285714286" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="698.5714285714286" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">20</text>
+<line x1="765.7142857142858" y1="56" x2="765.7142857142858" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="765.7142857142858" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">25</text>
+<line x1="832.8571428571429" y1="56" x2="832.8571428571429" y2="340" stroke="#cbd5e1" stroke-width="1"/>
+<text x="832.8571428571429" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">30</text>
 <line x1="900.0" y1="56" x2="900.0" y2="340" stroke="#cbd5e1" stroke-width="1"/>
-<text x="900.0" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">30</text>
-<text x="418" y="82" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">first correct version: f32 arithmetic, 1 thread</text>
-<rect x="430" y="64" width="7.833333333333314" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="445.8333333333333" y="82" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">0.5</text>
-<text x="418" y="121" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">integer kernels on quantized rows, 24 threads</text>
-<rect x="430" y="103" width="122.20000000000005" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="560.2" y="121" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">7.8</text>
-<text x="418" y="160" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">expert products as two jobs</text>
-<rect x="430" y="142" width="161.36666666666667" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="599.3666666666667" y="160" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">10.3</text>
-<text x="418" y="199" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">vector exp, delta rule and attention heads on threads</text>
-<rect x="430" y="181" width="249.10000000000002" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="687.1" y="199" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">15.9</text>
-<text x="418" y="238" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">row jobs per socket, private copy of the weights</text>
-<rect x="430" y="220" width="313.33333333333326" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="751.3333333333333" y="238" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">20</text>
-<text x="418" y="277" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">speculative decoding with the draft head</text>
-<rect x="430" y="259" width="329.0" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<rect x="759.0" y="259" width="78.33333333333326" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
-<text x="845.3333333333333" y="277" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">21 to 26</text>
-<text x="418" y="316" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">attention rework, prefetching by idle threads, fixed shares</text>
-<rect x="430" y="298" width="374.4333333333334" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<rect x="804.4333333333334" y="298" width="72.0666666666666" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
-<text x="884.5" y="316" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">23.9 to 28.5</text>
+<text x="900.0" y="358" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">35</text>
+<text x="418" y="80" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">first correct version: f32 arithmetic, 1 thread</text>
+<rect x="430" y="62" width="6.714285714285722" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="444.7142857142857" y="80" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">0.5</text>
+<text x="418" y="115" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">integer kernels on quantized rows, 24 threads</text>
+<rect x="430" y="97" width="104.74285714285713" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="542.7428571428571" y="115" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">7.8</text>
+<text x="418" y="150" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">expert products as two jobs</text>
+<rect x="430" y="132" width="138.3142857142857" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="576.3142857142857" y="150" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">10.3</text>
+<text x="418" y="185" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">vector exp, delta rule and attention heads on threads</text>
+<rect x="430" y="167" width="213.51428571428573" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="651.5142857142857" y="185" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">15.9</text>
+<text x="418" y="220" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">row jobs per socket, private copy of the weights</text>
+<rect x="430" y="202" width="268.57142857142856" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="706.5714285714286" y="220" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">20</text>
+<text x="418" y="255" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">speculative decoding with the draft head</text>
+<rect x="430" y="237" width="282.0" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<rect x="712.0" y="237" width="67.14285714285711" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<text x="787.1428571428571" y="255" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">21 to 26</text>
+<text x="418" y="290" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">attention rework, prefetching by idle threads, fixed shares</text>
+<rect x="430" y="272" width="320.94285714285706" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<rect x="750.9428571428571" y="272" width="61.771428571428714" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<text x="820.7142857142858" y="290" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">23.9 to 28.5</text>
+<text x="418" y="325" font-size="12.5" fill="#1f2937" text-anchor="end" font-weight="normal">cheaper drafts: helper cores, state walked once per pass</text>
+<rect x="430" y="307" width="338.4" height="26" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<rect x="768.4" y="307" width="68.48571428571438" height="26" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<text x="844.8857142857144" y="325" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">25.2 to 30.3</text>
 <text x="30" y="384" font-size="12" fill="#6b7280" text-anchor="start" font-weight="normal">Each row is a state of the engine that passed the same checks. Ranges: prose to code. Source: docs/plan.md.</text>
 </svg>

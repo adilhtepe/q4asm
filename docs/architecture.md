@@ -163,6 +163,13 @@ socket take from a counter, and a thread that runs out helps the other socket. A
 below 4 MB gives every thread a fixed share, claimed without a shared counter. See
 [hardware.md](hardware.md) for why.
 
+Between two products a batch has short work for each of its tokens: norms, gates,
+activations to quantize (`tok_par`). With four or more tokens it is a row job on all
+threads. With two or three (a token and its drafts) the main thread shares it with two
+helper threads, the next cores of its processor, through a mailbox that only these three
+touch (`pool_pair` in `thread.s`): waking 23 threads for a few thousand cycles of work
+costs more than it saves ([D24](decisions.md#d24)).
+
 ### The worker thread
 
 ```mermaid
@@ -192,6 +199,11 @@ the history of the n-gram embedding.
   t + 1. Accepting the first n tokens of a batch is a pointer swap
   ([D10](decisions.md#d10)); there are 17 sets, so up to 16 drafted positions can be
   verified and accepted in part.
+- The state of linear attention is not walked once per token. In a batch the delta rule
+  of a block is one job for all tokens (`delta_job_b`): a row of the state (512 bytes) is
+  read from the first token's set, goes through the tokens in order while it sits in the
+  first-level cache, and each version that is kept is written to its set past the caches.
+  Batches of more than 16 tokens (prompts) keep only the last version.
 - A checkpoint is a copy of one set with its position.
 
 ## Speculative decoding

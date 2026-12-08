@@ -6,7 +6,7 @@
 v1:         .float 1.0
 
 .text
-.globl rms_norm, vec_silu, vec_sigmoid, vec_scale, vec_copy, tensor_f32, f16_round, swiglu
+.globl rms_norm, vec_silu, vec_sigmoid, vec_scale, vec_copy, tensor_f32, f16_round, swiglu, vec_mul
 
 # y[i] = x[i] * s [* g[i]] with s = 1 / sqrtf(mean(x^2) + eps); the sum of squares is taken
 # in double precision, as ggml does.  rsi = x, rdx = y (may be x), rcx = n (multiple of 8),
@@ -124,6 +124,17 @@ swiglu:
     add rdx, 4
     dec rcx
     jnz 2b
+    ret
+
+# g[i] *= u[i].  rsi = g, rdx = u, rcx = n, a multiple of 8.  Clobbers rcx, rdx, rsi, ymm0.
+vec_mul:
+1:  vmovups ymm0, [rsi]
+    vmulps ymm0, ymm0, [rdx]
+    vmovups [rsi], ymm0
+    add rsi, 32
+    add rdx, 32
+    sub rcx, 8
+    ja 1b
     ret
 
 # x[i] *= xmm0.  rsi = x, rcx = n > 0.  Clobbers rcx, rsi, ymm1, ymm2.

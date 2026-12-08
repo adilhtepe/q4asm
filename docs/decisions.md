@@ -415,13 +415,23 @@ tried).**
   from the cache of the same thread. Alternating, six runs each: plain 38805 to 38356
   (1.2%), with drafts 28331 to 28278 (0.2%, the batches of drafts gain only on their
   last token). State checksums unchanged by both.
+- Two small ones against the main thread's work alone. SiLU of the experts' gate outputs
+  moved into the product that computes them, as its post-operation (`post_gate_silu`),
+  so the main thread only multiplies gate and up outputs (`vec_mul`). And while the main
+  thread waits for the other threads at the end of a product, it asks for the part of
+  its own workspace it reads next (`MWARM`, `mw_ptr`): the products push it out of the
+  caches. Together, alternating, six runs each: plain 38029 to 37725 (0.8%), with drafts
+  28178 to 28014 (0.6%).
+- Tried once more and dropped: the words of the pool laid out by which thread reads them
+  together (0.1 to 0.2%, inside the spread).
 
 <a id="d23"></a>**D23 - Published on GitHub (2026-12-08, the owner's request).** The
 repository is `github.com/adilhtepe/q4asm`, public since the same day at the owner's word,
 after a check of every file version in its history for things that do not belong in
 public (found and removed: one path of a private notes file in the first performance
-review; the commits carry the account's GitHub no-reply address). This replaces the "no remote" of [D4](#d4); pushing stays something the
-owner asks for. The repository is in English. Attribution of AI work reads "Claude Code"
+review; the commits carry the account's GitHub no-reply address). This replaces the "no remote" of [D4](#d4). At first a push needed the owner's
+word each time; the same evening the owner said not to wait for it: a step that passes
+`make check` is committed and pushed. The repository is in English. Attribution of AI work reads "Claude Code"
 only, without model names: the trailers of the commits made before the first push were
 rewritten to say so, which changed their hashes (nothing referred to them). Added for
 readers: a README and the overviews `architecture.md`, `model.md`, `hardware.md`,
@@ -429,3 +439,48 @@ readers: a README and the overviews `architecture.md`, `model.md`, `hardware.md`
 and link, and the numbers stay owned by this file and [plan.md](plan.md). The systemd unit
 became a template without the paths of the development server.
 
+<a id="d24"></a>**D24 - What a drafted position costs, and two measures against it
+(2026-12-08).** Speculative decoding pays when a position added to a pass costs much less
+than a pass. Measured with `fwd -b N` on 48 tokens: a pass of one token takes 126.3 million
+cycles, and every further token of the pass adds about 47, which is 37% of a pass. The
+weights the extra token reads alone (its own experts, 265 MB) explain a third of that at
+bus speed. By section: feed-forward 19.3, linear attention 16.2 (of which the state of the
+delta rule 6 to 10 and the second activation in the Q8_0 kernel about 5), mixers 6.3; of
+the 47, 11.5 are the main thread working alone.
+
+- Helper threads (`pool_pair` in `thread.s`). The work per token between two products
+  ([D19](decisions.md#d19)) ran on the main thread for batches below four tokens, because
+  a job for all threads costs more than three short calls take; that was measured again
+  and still holds (the row job for two and three tokens: no gain). Now the main thread
+  shares these calls with threads 1 and 2, the next cores of its processor, through a
+  mailbox only they read: a count of hand-outs, the routine and the number of calls in
+  one line, the claim word and the count of finished calls in another, and a word per
+  helper for the last hand-out it has seen. A call is claimed with one compare-and-swap
+  that carries the hand-out's number, so a late helper cannot take a call of the next
+  hand-out. The helpers look at the mailbox in their spin loop and between two fetches;
+  if they sleep or are inside a product, the main thread makes all calls itself.
+  Alternating, six runs each, cycles of 300 greedy tokens with drafts: no helper 28394,
+  one 27720 (2.4%), two 27519 (3.1%).
+- The delta rule once per pass (`delta_job_b` in `model.s`). The state of a
+  linear-attention block is 32 heads of 128 rows of 128 values, 2 MB, in 30 blocks. Each
+  token of a batch walked all of it: read the set of the token before, write its own. Now
+  one job takes each row through all tokens of the batch while the row is in the
+  first-level cache, and writes every version that is kept past the caches to its set.
+  The arithmetic and its order are those of `delta_job`, which stays for passes of one
+  token and for dumps. Tokens are taken seven at a time; their queries, keys and values
+  are copied to the stack, because the same field of several workspaces falls into the
+  same cache sets, and seven slots of 512 bytes with the row fill 4 KB without any of
+  them lying 4 KB from the row. Batches of more than 16 tokens keep only the version at
+  the end of every seven. The parts of the block before and after the rule (decay and
+  write strength, the norms, the output gate) run through `tok_par`. Alternating, six
+  runs each, with drafts: 27107 before, 26824 with the job, 26640 with the parts around it
+  on the helpers (1.7%). A prompt of 3874 tokens: 154688, 147070 and 144060 (6.9%).
+- All of this section and the two small measures at the end of [D22](#d22) in one
+  series, alternating with the build before them, six runs each: with drafts 28178 to
+  26625 (5.5%); plain 38029 to 37880 (plain passes take none of the new paths; the
+  post-operation and the fetch of the main thread gave 0.8%, and the last build had three
+  runs at 37.5 to 37.6 thousand and three at 38.1 to 38.2). The 3874-token prompt 153947 to
+  144060 (6.4%), with 300 tokens after it 186396 to 176236 (5.5%). State checksums of all
+  runs unchanged; `make check` passes. Through the server (`tests/bench_requests.py`,
+  three runs): generation 49.6-49.9, 30.1-30.5 and 25.2-25.3 tokens/s, prompts 60-73
+  (before: 48.3-48.9, 28.9-29.2 and 24.2-24.3).

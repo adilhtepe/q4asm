@@ -89,7 +89,15 @@ main thread's 11% of a pass consists of. Through the server after these steps
 (2026-12-08, `tests/bench_requests.py`, two runs): generation 47.8-48.1, 28.5 and
 23.8-23.9 tokens/s; prompts 57-68 tokens/s. Two more of the same kind followed: the K
 kernels ask for their weights ahead (1.3-1.7%), and the last state of a batch is written
-past the caches (1.2% plain, 0.2% with drafts).
+past the caches (1.2% plain, 0.2% with drafts). After them: 48.3-48.9, 28.9-29.2 and
+24.2-24.3 tokens/s.
+
+Then what a drafted position costs was measured: 47 million cycles on top of the 126 of
+a pass ([D24](decisions.md#d24)). Two measures against it, helper threads for the work
+per token of a token and its drafts and the delta rule of linear attention once per pass
+for all tokens, made generation with drafts 5.5% and prompts 6.4% faster. Through the
+server (2026-12-08, `tests/bench_requests.py`, three runs): generation 49.6-49.9,
+30.1-30.5 and 25.2-25.3 tokens/s; prompts 60-73 tokens/s.
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

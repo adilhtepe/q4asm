@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D22), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D24), and those
 files own the numbers.
 
 ## Where it stands
@@ -11,16 +11,16 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 48.0 |
-| New code | 16.3 | 28.5 |
-| Turkish prose | 15.4 | 23.9 |
-| Prompt processing | 32 to 46 | 57 to 68 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 49.8 |
+| New code | 16.3 | 30.3 |
+| Turkish prose | 15.4 | 25.2 |
+| Prompt processing | 32 to 46 | 60 to 73 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
 | Plain decoding, no drafts | | 21 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 24 to 28.
+second and more. New text runs at 25 to 30.
 
 ## The limit is the memory bus
 
@@ -31,7 +31,7 @@ threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 
 - 31 passes a second is the bound for plain decoding. The engine makes 21.
 - With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
-  tokens per second. The engine makes 24 to 28.
+  tokens per second. The engine makes 25 to 30.
 - The owner's wish of 40 tokens per second is therefore the ceiling of this server for
   new text with these weights, not a reachable speed; it is passed where text repeats its
   context.
@@ -86,6 +86,12 @@ In the order they were made, each kept only after the same checks passed:
 9. **Less waste on the bus** ([D22](decisions.md#d22)). The kernels of the experts and of
    the output layer ask for their weights ahead, and the state of linear attention is
    written without first being read: 1 to 3% more.
+10. **What a draft costs** ([D24](decisions.md#d24)). A position added to a pass cost 37%
+    of a pass of its own, of which the weights it reads explain a third. Two measures
+    against the rest: the short work per token between two products is shared with two
+    neighbouring cores instead of being done by the main thread alone or handed to all
+    23 workers, and the state of linear attention is walked once per pass, row by row for
+    all tokens, instead of once per token. Generation with drafts 5% faster, prompts 6%.
 
 ## What did not help
 
@@ -103,6 +109,8 @@ They are listed because the reasons are more useful than the attempts.
 | One kernel per segment, so that matrices of different formats share a job | 1 to 4% slower | the dispatch per segment costs more than the saved job |
 | 6 or 5 bits for the Q8_0 weights | slower with drafts | unpacking costs what the smaller read saves |
 | Prefetching the attention cache | nothing | the cost was a cache conflict, not latency |
+| The work per token of a token and its drafts as a job for all threads | nothing | waking 23 threads costs what the three short calls take |
+| Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
 
 ## Things worth knowing on this kind of machine
 

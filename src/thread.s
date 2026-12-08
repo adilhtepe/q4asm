@@ -14,6 +14,7 @@
 .equ SHARE_SUB, 1 << SHARE_SHIFT
 .equ STEAL_SPIN, 3000               # pauses of the main thread before it takes fixed shares over
 .equ WARM_MAX, 1 << 20               # bytes an idle thread fetches of the next product
+.equ AUX_HELPERS, 2                  # helpers of pool_pair
 .equ WARM_N, 16                      # regions in a target
 
 .bss
@@ -48,10 +49,22 @@ rows_done:  .skip 8
 share_w:    .skip MAX_THREADS*128   # per thread: the sequence of the last job in which its
                                     # fixed share was taken (a pair of lines each)
 .balign 128
+aux_seq:    .skip 8                 # pool_pair: counts the hand-outs (the helpers watch it)
+aux_fn:     .skip 8                 # fn(rdi = index)
+aux_n:      .skip 8                 # indices 0 .. n - 1
+.balign 128
+aux_claim:  .skip 8                 # sequence << 32 | next index nobody has taken
+aux_fin:    .skip 8                 # calls finished
+.balign 128
+aux_seen:   .skip (AUX_HELPERS+1)*128   # per helper: the last hand-out it has looked at
+.balign 128
 .globl prof_sec, prof_sj
 prof_sec:   .skip 8                 # 0 .. 5 = P_HC .. P_PLE, 6 = the rest
 prof_sj:    .skip 7*8               # cycles inside jobs, per section
 job_t0:     .skip 8
+.globl mw_ptr, mw_len
+mw_ptr:     .skip 8                 # memory the main thread fetches after its part of the
+mw_len:     .skip 8                 # next row job (bytes, 0 = none); set by the caller
 .balign 128
 
 .section .rodata
@@ -59,7 +72,22 @@ e_clone:    .asciz "q4asm: cannot start a worker thread\n"
 e_nthr:     .asciz "q4asm: thread count must be 1 to 48\n"
 
 .text
-.globl pool_init, pool_run, pool_rows, part_range
+.globl pool_init, pool_run, pool_rows, part_range, pool_pair
+
+# A helper that fetches ahead must still see a hand-out of pool_pair at once.  Clobbers rdx.
+.macro AUX_CHECK
+    cmp rbx, AUX_HELPERS
+    ja 98f
+    push rax
+    mov rdx, rbx
+    shl rdx, 7
+    lea rax, [rip+aux_seen]
+    mov rdx, [rax+rdx]
+    cmp rdx, [rip+aux_seq]
+    pop rax
+    jne 1b
+98:
+.endm
 
 # Pin the calling thread to the cpu of thread index rdi.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
 pin_self:
@@ -138,7 +166,16 @@ worker:
     jnz 3f
     cmp eax, r12d
     jne 4f
-    mov rax, [rip+warm_seq]
+    cmp rbx, AUX_HELPERS            # the first threads are the helpers of pool_pair
+    ja 5f
+    mov rdx, rbx
+    shl rdx, 7
+    lea rax, [rip+aux_seen]
+    mov rdx, [rax+rdx]
+    mov rax, [rip+aux_seq]
+    cmp rax, rdx
+    jne 50f
+5:  mov rax, [rip+warm_seq]
     cmp rax, r15
     jne 20f
     mov eax, r12d
@@ -168,6 +205,38 @@ worker:
     jnz 1b
     lock inc dword ptr [rip+job_done]
     jmp 1b
+
+# A helper and a hand-out of pool_pair: take indices until none is left.  An index is
+# taken with a compare-and-swap that also checks the sequence, so a hand-out that the main
+# thread has finished alone in the meantime is left alone.
+50: mov r13, rax
+    mov rdx, rbx
+    shl rdx, 7
+    lea rcx, [rip+aux_seen]
+    mov [rcx+rdx], rax
+51: mov rax, [rip+aux_claim]
+    mov rcx, rax
+    shr rcx, 32
+    cmp ecx, r13d
+    jne 1b
+    mov edx, eax
+    cmp rdx, [rip+aux_n]
+    jae 1b
+    lea rcx, [rax+1]
+    lock cmpxchg [rip+aux_claim], rcx
+    jne 51b
+    push rbx
+    push r12
+    push r13
+    push r15
+    mov rdi, rdx
+    call [rip+aux_fn]
+    pop r15
+    pop r13
+    pop r12
+    pop rbx
+    lock inc qword ptr [rip+aux_fin]
+    jmp 51b
 
 # Nothing to do, and a new target: the weights the next product will read.  While the main
 # thread works alone between two products, and while the last chunks of a product end,
@@ -219,6 +288,7 @@ worker:
     mov eax, [rip+job_seq]
     cmp eax, r12d
     jne 1b
+    AUX_CHECK
     sub r11, 512
     ja 22b
     jmp 1b
@@ -245,6 +315,7 @@ worker:
     mov eax, [rip+job_seq]
     cmp eax, r12d
     jne 1b
+    AUX_CHECK
     sub r11, 512
     ja 32b
 33: add r13, r10
@@ -318,6 +389,7 @@ worker:
     mov edx, [rip+job_seq]
     cmp edx, r12d
     jne 1b
+    AUX_CHECK
     sub rax, 512
     ja 43b
 44: xor r13d, r13d
@@ -350,6 +422,52 @@ wake:
     mov edx, MAX_THREADS
     syscall
 1:  ret
+
+# Run fn(rdi = i) for i = 0 .. n - 1 on the calling thread and on its helpers (threads 1 ..
+# AUX_HELPERS, the next cores of the same processor), each taking the next index; returns
+# when all calls are done.  For a handful of short calls between two products: only these
+# cores touch the mailbox, where a row job wakes all threads and reads a word of each.  If
+# the helpers are asleep or busy, the caller does all calls itself.
+# fn may clobber every register.  rdi = fn, rsi = n.  Clobbers all caller-saved registers.
+pool_pair:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rip+aux_fn], rdi
+    mov [rip+aux_n], rsi
+    mov qword ptr [rip+aux_fin], 0
+    mov rax, [rip+aux_seq]
+    inc rax
+    mov rcx, rax
+    shl rcx, 32
+    mov [rip+aux_claim], rcx
+    mov [rip+aux_seq], rax
+1:  mov rax, [rip+aux_claim]
+    mov edx, eax
+    cmp rdx, [rip+aux_n]
+    jae 2f
+    lea rcx, [rax+1]
+    lock cmpxchg [rip+aux_claim], rcx
+    jne 1b
+    mov rdi, rdx
+    call [rip+aux_fn]
+    lock inc qword ptr [rip+aux_fin]
+    jmp 1b
+2:  mov rax, [rip+aux_n]
+3:  cmp [rip+aux_fin], rax
+    je 4f
+    pause
+    jmp 3b
+4:  pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
 
 # Run fn(rdi = thread index) once on every thread and wait for all of them.
 # fn follows the usual convention (rbx, rbp, r12-r15 preserved).
@@ -405,7 +523,17 @@ pool_rows:
     xor edi, edi
     mov esi, [rip+job_seq]
     call dyn_worker
-    PROF_ON P_WAIT
+    mov rcx, [rip+mw_len]           # what the caller will read once the job is done: its
+    test rcx, rcx                   # own rows have pushed it out of the caches
+    jz 7f
+    mov rax, [rip+mw_ptr]
+    mov qword ptr [rip+mw_len], 0
+8:  prefetcht0 [rax]
+    prefetcht0 [rax+64]
+    add rax, 128
+    sub rcx, 128
+    ja 8b
+7:  PROF_ON P_WAIT
     cmp qword ptr [rip+dyn_chunk], 0
     je 6f
 1:  mov rax, [rip+dyn_total]

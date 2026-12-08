@@ -95,9 +95,9 @@ def overview():
 def speed():
     s = Svg(960, 400, "Generation speed: q4asm and llama.cpp")
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
-    rows = [("A file written again with one change", 23.3, 48.0),
-            ("New code", 16.3, 28.5),
-            ("Turkish prose", 15.4, 23.9)]
+    rows = [("A file written again with one change", 23.3, 49.8),
+            ("New code", 16.3, 30.3),
+            ("Turkish prose", 15.4, 25.2)]
     x0, x1 = 300, 900
 
     def sx(v):
@@ -248,16 +248,17 @@ def steps():
             ("vector exp, delta rule and attention heads on threads", 15.9, 15.9),
             ("row jobs per socket, private copy of the weights", 20.0, 20.0),
             ("speculative decoding with the draft head", 21.0, 26.0),
-            ("attention rework, prefetching by idle threads, fixed shares", 23.9, 28.5)]
+            ("attention rework, prefetching by idle threads, fixed shares", 23.9, 28.5),
+            ("cheaper drafts: helper cores, state walked once per pass", 25.2, 30.3)]
     x0, x1 = 430, 900
 
     def sx(v):
-        return x0 + (x1 - x0) * v / 30
-    for v in range(0, 31, 5):
+        return x0 + (x1 - x0) * v / 35
+    for v in range(0, 36, 5):
         s.line(sx(v), 56, sx(v), 340, LINE, False, None, 1)
         s.text(sx(v), 358, str(v), 12, MUTED, "middle")
     for i, (name, lo, hi) in enumerate(rows):
-        y = 64 + i * 39
+        y = 62 + i * 35
         s.text(x0 - 12, y + 18, name, 12.5, INK, "end")
         s.rect(x0, y, sx(lo) - x0, 26, BLUE, rx=3)
         if hi > lo:

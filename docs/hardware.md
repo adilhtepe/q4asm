@@ -5,7 +5,7 @@ from what that server can and cannot do. This page describes the processor, what
 into account for each of its properties, and what would have to change on another machine.
 
 The measurements quoted here are recorded, with their dates and conditions, in
-[decisions.md](decisions.md) (D8, D9, D12, D20, D21, D22) and [plan.md](plan.md); those
+[decisions.md](decisions.md) (D8, D9, D12, D20, D21, D22, D24) and [plan.md](plan.md); those
 files own the numbers. The complete record of the machine itself (what the system
 reports, its settings, and every constant that was tuned on it) is on the branch
 [`dl360p`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md).
@@ -80,8 +80,11 @@ Q8_0 kernel replaced by plain loads, a large product runs at the same 84 GB/s as
   [architecture.md](architecture.md#speculative-decoding).
 - **Do not read what will only be overwritten.** The 2 MB state of a linear-attention
   block is written new with every token. Written the usual way, the processor first reads
-  every line it is about to replace; the last token of a batch writes it past the caches
-  (`vmovntps`) instead.
+  every line it is about to replace; it is written past the caches (`vmovntps`) instead.
+  For a batch that alone would not do, because the next token of the batch reads what
+  the token before it wrote. So the rule is applied row by row: a row of 512 bytes goes
+  through all tokens of the batch while it is in L1, and the state of a block is read
+  from memory once per pass, however many tokens the pass has.
 - **Do not let the bus wait.** Between two products the main thread works alone and the
   bus is idle. Threads without work ask for the weights of the next product in that time
   (`prefetcht1`), each for the slice it will read.
@@ -122,6 +125,10 @@ different sockets.
   slices of the attention cache lie exactly like that, and reading them in place fetched
   every cell eight times; the attention job now gathers its slice of every cell into one
   block first. This is part of the attention rework that made long contexts 14% faster.
+- **L1 has 64 sets of 8 lines, and the workspaces of the tokens of a batch are a
+  multiple of 4 KB apart.** The same field of eight tokens falls into the same sets. The
+  batch job of the delta rule copies the keys, queries and values of at most seven tokens
+  to its stack first, laid out so that none of them is 4 KB from the row being updated.
 - **L3 is shared and inclusive, and its content is replaced in roughly a millisecond** while weights
   stream through it. Nothing the main thread keeps between two products can be assumed to
   be in a cache; the work between products is kept short for that reason.
@@ -141,6 +148,10 @@ different sockets.
 - **A thread that the system holds back does not stall a job.** Large products are handed
   out in chunks that any thread of the node may take; for fixed shares the main thread
   takes over the share of a thread that has not started after a short wait.
+- **Short work goes to the neighbours, not to everyone.** A job for all threads costs a
+  write that 23 cores on two sockets must see and a word of each to read back. The work
+  per token between two products is a few thousand cycles; for a token and its drafts it
+  is shared with two cores of the same socket only.
 
 ## What follows from "no libc"
 

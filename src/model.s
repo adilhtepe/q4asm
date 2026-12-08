@@ -266,6 +266,14 @@ WSF logits, VOCAB_MAX*4
     jmp 79f
 78:
 .endm
+# Tell pool_rows what the main thread reads after the next product: bytes off .. off + len
+# of the first token's workspace.  Clobbers rax.
+.macro MWARM off, len
+    mov rax, [rip+ws_base]
+    add rax, \off
+    mov [rip+mw_ptr], rax
+    mov qword ptr [rip+mw_len], \len
+.endm
 .macro TPAR_END
     ret
 79:
@@ -323,6 +331,8 @@ WSF logits, VOCAB_MAX*4
 .lcomm dj_dst, 8
 .lcomm dj_ws, 8
 .lcomm dj_nt, 8                     # 1: write the state past the caches
+.lcomm djb_off, 8                   # batch delta job: offset of the block's delta-net state in a set
+.lcomm djb_all, 8                   # 1: every token's version of the state is kept
 .lcomm namebuf, 128
 .lcomm loc_new, MAX_TENSORS*8       # new address of every tensor, 0 = not copied
 .lcomm loc_both, 8
@@ -1000,8 +1010,9 @@ softmax:
     ret
 
 # Run fn (rdi) for every token of the batch: rbp = its workspace, r12 = its index (see
-# TPAR_BEGIN).  Fewer than 4 tokens, or a dump of the intermediate vectors being written:
-# the calls are made here, in order.  Clobbers all caller-saved registers.
+# TPAR_BEGIN).  One token, or a dump of the intermediate vectors being written: the calls
+# are made here, in order.  Two or three tokens: with the helper threads (pool_pair).
+# More: as a row job on all threads.  Clobbers all caller-saved registers.
 tok_par:
     push rbx
     push rbp
@@ -1010,12 +1021,12 @@ tok_par:
     push r14
     push r15
     mov [rip+tp_fn], rdi
-    cmp qword ptr [rip+bt], 4       # with fewer tokens handing the calls out costs more
-    jb 1f                           # than it saves (measured: 3 tokens 3% slower, 4 3% faster)
+    cmp qword ptr [rip+bt], 2
+    jb 1f
     cmp qword ptr [rip+dump_fd], 0
-    jl 3f
+    jl 2f
     cmp qword ptr [rip+dump_logits_only], 0
-    jne 3f
+    jne 2f
 1:  TLOOP
     push rbp
     push r12
@@ -1023,6 +1034,12 @@ tok_par:
     pop r12
     pop rbp
     TNEXT
+    jmp 9f
+2:  cmp qword ptr [rip+bt], 4       # a row job for the tokens costs more than it saves below
+    jae 3f                          # 4 tokens (measured); a token and its drafts go to the
+    lea rdi, [rip+tp_one]           # main thread and its helper
+    mov rsi, [rip+bt]
+    call pool_pair
     jmp 9f
 3:  mov rsi, [rip+bt]               # the first half of the tokens to the threads of node 0
     mov rdx, rsi
@@ -1039,6 +1056,13 @@ tok_par:
     pop rbp
     pop rbx
     ret
+# Call of pool_pair for tok_par: rdi = token.
+tp_one:
+    mov r12, rdi
+    mov rbp, rdi
+    imul rbp, [rip+ws_size]
+    add rbp, [rip+ws_base]
+    jmp [rip+tp_fn]
 # Row job of tok_par: rdi = node, rsi = first, rdx = end token of that node's half.
 tp_job:
     push rbx
@@ -1241,6 +1265,7 @@ hc_mix:
     mov esi, O_li
     mov edx, O_sgt
     lea rcx, [rip+post_sigmoid]
+    MWARM O_xn, HCD*4               # the mix of the streams reads xn again
     call prod_dense
     TPAR_BEGIN
     vbroadcastss ymm2, dword ptr [rip+f_quarter]
@@ -1462,6 +1487,8 @@ ffn:
     PROF_ON P_MATVEC
     LT rdi, X_FUE
     call mv_begin
+    lea rax, [rip+post_gate_silu]   # silu of the gate results on the threads that
+    mov [rip+mv_post], rax          # computed them
     TPAR_BEGIN
     lea rsi, [rbp+O_xm]
     mov rdi, r12
@@ -1522,10 +1549,10 @@ ffn:
     LT rdi, X_FDE                   # down of the chosen experts: one product
     call mv_begin
     TPAR_BEGIN
-    lea rsi, [rbp+O_eg]
+    lea rsi, [rbp+O_eg]             # silu(gate) * up; the silu is done (post_gate_silu)
     lea rdx, [rbp+O_eu]
     mov ecx, 8*512
-    call swiglu
+    call vec_mul
     xor r13d, r13d
 9:  mov rax, r13
     shl rax, 11
@@ -1611,6 +1638,7 @@ ffn:
     mov esi, O_eg
     mov edx, O_ex
     xor ecx, ecx
+    MWARM O_R, 2*HCD*4              # the combine and the next mixer: R and xn
     call prod_dense
     TPAR_BEGIN
     vmovss xmm0, [rbp+O_sgate]
@@ -1672,7 +1700,79 @@ lin_attn:
     LT rdi, X_SSN
     lea rdx, [rip+gam]
     call tensor_f32
+    cmp qword ptr [rip+bt], 2
+    jb 70f
+    cmp qword ptr [rip+dump_fd], 0
+    jl 72f
+    cmp qword ptr [rip+dump_logits_only], 0
+    jne 72f
+70: TLOOP                           # one token, or a pass that is dumped: token by token
+    call lin_p1
+    mov rax, [rip+cur_lidx]
+    imul rax, rax, LSTATE
+    lea rcx, [rip+sv_tab]
+    mov r13, [rcx+r12*8]
+    add r13, rax                    # state read: window, then delta-net state
+    mov r14, [rcx+r12*8+8]
+    add r14, rax                    # state written
+    lea rax, [r13+CW_SIZE]
+    mov [rip+dj_src], rax
+    lea rax, [r14+CW_SIZE]
+    mov [rip+dj_dst], rax
+    mov [rip+dj_ws], rbp
+    lea rax, [r12+1]                # the last token of the batch: nobody reads its new
+    cmp rax, [rip+bt]               # state in this pass
+    sete al
+    movzx eax, al
+    mov [rip+dj_nt], rax
+    lea rdi, [rip+delta_job]        # the 32 value heads on all threads
+    mov esi, 16
+    mov edx, 16
+    mov ecx, 1
+    call pool_rows
+    call lin_p3
+    TNEXT
+    jmp 73f
+72: lea rdi, [rip+lin_p1]           # a batch: the delta rule for all its tokens in one job
+    call tok_par
+    mov rax, [rip+cur_lidx]
+    imul rax, rax, LSTATE
+    add rax, CW_SIZE
+    mov [rip+djb_off], rax
+    xor eax, eax
+    cmp qword ptr [rip+bt], N_SETS-1
+    setbe al
+    mov [rip+djb_all], rax
+    lea rdi, [rip+delta_job_b]
+    mov esi, 16
+    mov edx, 16
+    mov ecx, 1
+    call pool_rows
+    lea rdi, [rip+lin_p3]
+    call tok_par
+73:
+    LT rdi, X_SSO
+    mov esi, O_dout
+    mov edx, O_bo
+    xor ecx, ecx
+    MWARM O_R, 2*HCD*4
+    call prod_dense
     TLOOP
+    DUMPW d_lout, bo, D
+    TNEXT
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+# Per-token parts of a linear-attention block around the delta rule.  rbp = workspace of the
+# token, r12 = its index.  Clobber rbx and all caller-saved registers; in a batch they run
+# through tok_par, so they touch only the token's workspace.
+# Before: beta and decay of the 32 value heads, L2 norm of the q and k heads.
+lin_p1:
     DUMPW d_qkvz, pz, HCD
     DUMPW d_ba, ba, 64
     xor ebx, ebx
@@ -1693,13 +1793,6 @@ lin_attn:
     jb 1b
     DUMPW d_beta, beta, 32
     DUMPW d_decay, gdec, 32
-    mov rax, [rip+cur_lidx]
-    imul rax, rax, LSTATE
-    lea rcx, [rip+sv_tab]
-    mov r13, [rcx+r12*8]
-    add r13, rax                    # state read: window, then delta-net state
-    mov r14, [rcx+r12*8+8]
-    add r14, rax                    # state written
     DUMPW d_conv_silu, cv, HCD
     xor ebx, ebx                    # L2 norm of the 16 q heads and the 16 k heads
 3:  lea rsi, [rbp+O_cv+rbx*4]
@@ -1716,21 +1809,9 @@ lin_attn:
     cmp rbx, 4096
     jb 3b
     DUMPW d_qk_l2, cv, 4096
-    lea rax, [r13+CW_SIZE]
-    mov [rip+dj_src], rax
-    lea rax, [r14+CW_SIZE]
-    mov [rip+dj_dst], rax
-    mov [rip+dj_ws], rbp
-    lea rax, [r12+1]                # the last token of the batch: nobody reads its new
-    cmp rax, [rip+bt]               # state in this pass
-    sete al
-    movzx eax, al
-    mov [rip+dj_nt], rax
-    lea rdi, [rip+delta_job]        # the 32 value heads on all threads
-    mov esi, 16
-    mov edx, 16
-    mov ecx, 1
-    call pool_rows
+    ret
+# After: norm of the 32 output heads and the output gate.
+lin_p3:
     DUMPW d_delta, dout, 4096
     xor ebx, ebx
 4:  lea rsi, [rbp+O_dout+rbx*4]
@@ -1751,21 +1832,6 @@ lin_attn:
     cmp ecx, 4096*4
     jb 5b
     DUMPW d_lfinal, dout, 4096
-    TNEXT
-    LT rdi, X_SSO
-    mov esi, O_dout
-    mov edx, O_bo
-    xor ecx, ecx
-    call prod_dense
-    TLOOP
-    DUMPW d_lout, bo, D
-    TNEXT
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
     ret
 
 # Post-op of the hc `up` product: sigmoid of the finished part of the gate vector.
@@ -1775,6 +1841,26 @@ post_sigmoid:
     mov rax, [rbp+SEG_Y]
     lea rsi, [rax+rsi*4]
     jmp vec_sigmoid
+
+# Post-op of the product of the chosen experts' up and gate matrices: silu in place on the
+# rows of a gate result (a result inside eg of a token's workspace); up results are left.
+# rbp = view, rsi = first row, rdx = end row.
+post_gate_silu:
+    mov rcx, rdx
+    sub rcx, rsi
+    jbe 1f
+    mov r8, [rbp+SEG_Y]
+    mov rax, r8
+    sub rax, [rip+ws_base]
+    xor edx, edx
+    mov r9, WS_SIZE
+    div r9                          # rdx = offset of the result in the workspace
+    sub rdx, O_eg
+    cmp rdx, 8*512*4
+    jae 1f
+    lea rsi, [r8+rsi*4]
+    jmp vec_silu
+1:  ret
 
 # Post-op of the merged qkv / gate product of a linear-attention block (SPEC.md 5, steps
 # 3, 4 and the gate of step 9).  Rows below 8192 are conv channels: the causal conv of
@@ -1852,6 +1938,7 @@ post_qkvz:
 #   out[j] = dot(M'_j, q) / sqrt(128).
 # Reads the state at dj_src, writes the new state at dj_dst; q, k, v, beta, decay and the
 # output are in the workspace dj_ws.  rdi = node (heads 16 node ..), rsi = first, rdx = end.
+# For a pass of one token and for passes that are dumped; batches use delta_job_b.
 delta_job:
     push rbx
     push rbp
@@ -1964,6 +2051,256 @@ delta_job:
     pop r12
     pop rbp
     pop rbx
+    ret
+
+# Row job: the gated delta rule (as delta_job) for all tokens of a batch.  For each value
+# head and each row of its state, the row goes through the tokens in order while it is in
+# the first-level cache: it is read from the set of the first token once, and each version
+# that is kept is written past the caches to its set.  Tokens are taken DJB_G at a time
+# (their q, k, v and outputs are copied to the stack, so that the same offsets in several
+# workspaces do not fight for the same cache lines); between two groups the row goes
+# through its set.  When the batch does not keep every version (djb_all = 0), only the
+# version at the end of a group is written.
+# rdi = node (heads 16 node ..), rsi = first, rdx = end.
+.equ DJB_G, 7                       # tokens per group: with the row, 8 slots of 512 bytes = 4 KiB,
+                                    # so no q or k slot is 4 KiB from the row (store-to-load aliasing)
+.equ DJB_ROW, 0
+.equ DJB_K, 512
+.equ DJB_DEC, 4096                  # 7 floats
+.equ DJB_BETA, 4096+32
+.equ DJB_DST, 4096+64               # 7 pointers: the head's state in the set a token writes, or 0
+.equ DJB_SRC, 4096+128              # row of the state the group reads
+.equ DJB_G0, 4096+136               # first token of the group
+.equ DJB_LNT, 4096+144              # 1: the group's last version is not read again in this pass
+.equ DJB_SP, 4096+152
+.equ DJB_Q, 4608
+.equ DJB_V, 8192
+.equ DJB_OUT, 8192+3584
+.equ DJB_FRAME, 8192+2*3584
+.macro DJB_UPD row, st
+    xor ecx, ecx
+1:  vmulps ymm2, ymm7, [r13+rcx]
+    vmulps ymm3, ymm6, [r15+rcx]
+    vaddps ymm2, ymm2, ymm3
+.if \row
+    vmovaps [rsp+rcx], ymm2
+.endif
+.if \st == 1
+    vmovups [r9+rcx], ymm2
+.endif
+.if \st == 2
+    vmovntps [r9+rcx], ymm2
+.endif
+    vmulps ymm2, ymm2, [r14+rcx]
+    vaddps ymm0, ymm0, ymm2
+    vmulps ymm4, ymm7, [r13+rcx+32]
+    vmulps ymm5, ymm6, [r15+rcx+32]
+    vaddps ymm4, ymm4, ymm5
+.if \row
+    vmovaps [rsp+rcx+32], ymm4
+.endif
+.if \st == 1
+    vmovups [r9+rcx+32], ymm4
+.endif
+.if \st == 2
+    vmovntps [r9+rcx+32], ymm4
+.endif
+    vmulps ymm4, ymm4, [r14+rcx+32]
+    vaddps ymm1, ymm1, ymm4
+    add ecx, 64
+    cmp ecx, 512
+    jb 1b
+.endm
+delta_job_b:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, rsp
+    sub rsp, DJB_FRAME+64
+    and rsp, -64
+    mov [rsp+DJB_SP], rax
+    shl rdi, 4
+    lea r12, [rsi+rdi]
+    lea rbp, [rdx+rdi]
+10: mov qword ptr [rsp+DJB_G0], 0   # a head
+11: mov r10, [rip+bt]               # a group of tokens: r10 = its size
+    sub r10, [rsp+DJB_G0]
+    cmp r10, DJB_G
+    jbe 12f
+    mov r10d, DJB_G
+12: mov rax, [rsp+DJB_G0]
+    lea rcx, [rip+sv_tab]
+    mov r13, [rcx+rax*8]
+    add r13, [rip+djb_off]
+    mov rdx, r12
+    shl rdx, 16
+    add r13, rdx
+    mov [rsp+DJB_SRC], r13
+    add rax, r10
+    cmp rax, [rip+bt]
+    sete al
+    movzx eax, al
+    or rax, [rip+djb_all]
+    mov [rsp+DJB_LNT], rax
+    xor r11d, r11d
+13: mov rax, [rsp+DJB_G0]           # a token of the group: its inputs to the stack
+    add rax, r11
+    lea rcx, [rip+sv_tab]
+    mov r9, [rcx+rax*8+8]
+    add r9, [rip+djb_off]
+    mov rdx, r12
+    shl rdx, 16
+    add r9, rdx
+    lea rdx, [r11+1]
+    cmp rdx, r10
+    je 14f                          # the last of the group is always written
+    cmp qword ptr [rip+djb_all], 0
+    jne 14f
+    xor r9d, r9d
+14: mov [rsp+DJB_DST+r11*8], r9
+    imul rdi, rax, WS_SIZE
+    add rdi, [rip+ws_base]
+    vmovss xmm0, [rdi+O_dec+r12*4]
+    vmovss [rsp+DJB_DEC+r11*4], xmm0
+    vmovss xmm0, [rdi+O_beta+r12*4]
+    vmovss [rsp+DJB_BETA+r11*4], xmm0
+    mov r8, r11
+    shl r8, 9
+    mov rax, r12
+    and eax, 15
+    shl eax, 9
+    lea rsi, [rdi+rax+O_cv]         # q
+    lea rdx, [rsp+r8+DJB_Q]
+    call djb_cp
+    lea rsi, [rdi+rax+O_cv+D*4]     # k
+    lea rdx, [rsp+r8+DJB_K]
+    call djb_cp
+    mov rax, r12
+    shl rax, 9
+    lea rsi, [rdi+rax+O_cv+4096*4]  # v of the head
+    lea rdx, [rsp+r8+DJB_V]
+    call djb_cp
+    inc r11
+    cmp r11, r10
+    jb 13b
+    xor ebx, ebx
+20: mov r13, [rsp+DJB_SRC]          # a row: first from the set, then from the stack
+    xor r11d, r11d
+21: mov rax, r11
+    shl rax, 9
+    lea r15, [rsp+rax+DJB_K]
+    lea r14, [rsp+rax+DJB_Q]
+    vbroadcastss ymm7, dword ptr [rsp+DJB_DEC+r11*4]
+    vxorps ymm0, ymm0, ymm0
+    vxorps ymm1, ymm1, ymm1
+    xor ecx, ecx
+22: vmovups ymm2, [r13+rcx]
+    vmulps ymm2, ymm2, [r15+rcx]
+    vaddps ymm0, ymm0, ymm2
+    vmovups ymm3, [r13+rcx+32]
+    vmulps ymm3, ymm3, [r15+rcx+32]
+    vaddps ymm1, ymm1, ymm3
+    add ecx, 64
+    cmp ecx, 512
+    jb 22b
+    vaddps ymm0, ymm0, ymm1
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss xmm0, xmm0, xmm7         # decay * dot(M_j, k)
+    lea rdx, [rsp+rax+DJB_V]
+    vmovss xmm1, [rdx+rbx*4]
+    vsubss xmm1, xmm1, xmm0
+    vmulss xmm1, xmm1, [rsp+DJB_BETA+r11*4]
+    vshufps xmm1, xmm1, xmm1, 0
+    vinsertf128 ymm6, ymm1, xmm1, 1 # delta
+    vxorps ymm0, ymm0, ymm0
+    vxorps ymm1, ymm1, ymm1
+    mov r9, [rsp+DJB_DST+r11*8]
+    mov rdx, rbx
+    shl rdx, 9
+    lea rcx, [r11+1]
+    cmp rcx, r10
+    je 26f
+    test r9, r9
+    jz 25f
+    add r9, rdx
+    test r9, 31
+    jnz 24f
+    DJB_UPD 1, 2
+    jmp 29f
+24: DJB_UPD 1, 1
+    jmp 29f
+25: DJB_UPD 1, 0
+    jmp 29f
+26: add r9, rdx                     # the last token of the group: the row is not needed again
+    test r9, 31
+    jnz 27f
+    cmp qword ptr [rsp+DJB_LNT], 0
+    je 27f
+    DJB_UPD 0, 2
+    jmp 29f
+27: DJB_UPD 0, 1
+29: vaddps ymm0, ymm0, ymm1
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss xmm0, xmm0, [rip+f_rs128]
+    lea rdx, [rsp+rax+DJB_OUT]
+    vmovss [rdx+rbx*4], xmm0
+    mov r13, rsp                    # DJB_ROW
+    inc r11
+    cmp r11, r10
+    jb 21b
+    add qword ptr [rsp+DJB_SRC], 512
+    inc ebx
+    cmp ebx, 128
+    jb 20b
+    xor r11d, r11d
+30: mov rax, [rsp+DJB_G0]           # the outputs of the head to the workspaces
+    add rax, r11
+    imul rdi, rax, WS_SIZE
+    add rdi, [rip+ws_base]
+    mov rax, r12
+    shl rax, 9
+    lea rdx, [rdi+rax+O_dout]
+    mov r8, r11
+    shl r8, 9
+    lea rsi, [rsp+r8+DJB_OUT]
+    call djb_cp
+    inc r11
+    cmp r11, r10
+    jb 30b
+    mov rax, [rsp+DJB_G0]
+    add rax, r10
+    mov [rsp+DJB_G0], rax
+    cmp rax, [rip+bt]
+    jb 11b
+    inc r12
+    cmp r12, rbp
+    jb 10b
+    sfence
+    mov rsp, [rsp+DJB_SP]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+# Copy 512 bytes from rsi to rdx.  Clobbers rcx, ymm0.
+djb_cp:
+    xor ecx, ecx
+1:  vmovups ymm0, [rsi+rcx]
+    vmovups [rdx+rcx], ymm0
+    add ecx, 32
+    cmp ecx, 512
+    jb 1b
     ret
 
 # Rotate the first 64 dims of a vector with a cos / sin table (SPEC.md 10).
@@ -2135,6 +2472,7 @@ full_attn:
     mov esi, O_dout
     mov edx, O_bo
     xor ecx, ecx
+    MWARM O_R, 2*HCD*4
     call prod_dense
     TLOOP
     DUMPW d_aout, bo, D

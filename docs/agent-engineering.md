@@ -43,7 +43,7 @@ Status and next steps: [plan.md](plan.md).
 | `src/main.s` | `_start`, options (`-t` threads, `-b` batch), command dispatch, the single-tensor benchmark `bench-mv` |
 | `src/gguf.s` | Maps a GGUF file; fills the tensor table and the metadata table |
 | `src/dequant.s` | Dequantization to f32 for F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL |
-| `src/thread.s` | Worker threads (raw `clone`, pinned), `pool_run` (every thread once), `pool_rows` (row jobs per NUMA node with stealing), what an idle thread prefetches ([D22](decisions.md#d22)) |
+| `src/thread.s` | Worker threads (raw `clone`, pinned), `pool_run` (every thread once), `pool_rows` (row jobs per NUMA node with stealing), `pool_pair` (short calls shared with two helper threads, [D24](decisions.md#d24)), what an idle thread prefetches ([D22](decisions.md#d22)) |
 | `src/blas.s` | Products: `mv_begin` / `mv_act` / `mv_seg` / `mv_pair` / `mv_run`, `linear`, `dot_f32`, per-type timing |
 | `src/qdot.s` | Activation quantization, the row job `mv_rows`, integer kernels (Q8_0 rearranged, Q4_K, Q5_K, Q6_K) and the f32 fallback kernel |
 | `src/math.s`, `src/math2.s` | `expf`, `vexp8`, `sigmoidf`, `siluf`, `softplusf`, `sincos` |
@@ -119,7 +119,8 @@ forward pass is in [plan.md](plan.md).
 - Version control: this directory is its own git repository, `build/` excluded
   ([D4](decisions.md#d4)), branch `main`, published on GitHub since 2026-12-08
   ([D23](decisions.md#d23)). Commit every step that passes `make check` (owner's decision,
-  2026-12-08); push when the owner asks; no pull requests. Commit trailers and documents
+  2026-12-08) and push it, `main` and the rebased `dl360p`, without asking (the owner's
+  word the same day); no pull requests. Commit trailers and documents
   name the tool as "Claude Code" only.
 - Before an edit made by a script, run `tools/snap.sh <label>`: it packs the sources into
   `snapshots/`, so that work since the last commit survives a script that goes wrong.
@@ -137,7 +138,7 @@ Default for matching development tasks (owner's choice, 2026-12-07):
 | Verify only | `agent-engineering:verify-change` |
 | Analyze a change | `agent-engineering:review-change` |
 | Correct review findings | `agent-engineering:remediate-findings` |
-| Authorized commit | `agent-engineering:publish-change` (commit; push only when the owner asks; no pull requests) |
+| Authorized commit | `agent-engineering:publish-change` (commit and push of a step that passed `make check`; no pull requests) |
 
 Skill selection authorizes nothing by itself: no commit, no test run during review, no
 production change.
