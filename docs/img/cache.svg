@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="What the kernels and the thread pool know about the processor">
+<title>What the kernels and the thread pool know about the processor</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="419" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="30" y="36" font-size="17" fill="#1f2937" text-anchor="start" font-weight="600">The processor as the engine sees it (Xeon E5-2697 v2, one of two sockets)</text>
+<rect x="40" y="60" width="420" height="92" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="250.0" y="82" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">One core</text>
+<text x="250.0" y="101" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">AVX for floats (8 wide), SSE-width integers (16 bytes)</text>
+<text x="250.0" y="117" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">no AVX2, no FMA, no gather; F16C for half floats</text>
+<rect x="40" y="166" width="200" height="86" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="140.0" y="188" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">L1 data: 32 KB</text>
+<text x="140.0" y="207" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">one activation and</text>
+<text x="140.0" y="223" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">the row in flight</text>
+<rect x="260" y="166" width="200" height="86" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+<text x="360.0" y="188" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">L2: 256 KB</text>
+<text x="360.0" y="207" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">512 sets of 8 lines;</text>
+<text x="360.0" y="223" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">a thread's next slice</text>
+<rect x="40" y="266" width="420" height="76" rx="8" fill="#ffedd5" stroke="#ea580c" stroke-width="1.5"/>
+<text x="250.0" y="288" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">L3: 30 MB, shared by the 12 cores, inclusive</text>
+<text x="250.0" y="307" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">replaced in about a millisecond while weights stream through</text>
+<rect x="500" y="60" width="420" height="92" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="1.5"/>
+<text x="710.0" y="82" font-size="15" fill="#1f2937" text-anchor="middle" font-weight="600">Memory</text>
+<text x="710.0" y="101" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">4 channels of DDR3-1600 per socket</text>
+<text x="710.0" y="117" font-size="12.5" fill="#6b7280" text-anchor="middle" font-weight="normal">91.5 GB/s for both sockets, measured</text>
+<text x="500" y="184" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">The stream prefetcher stops at every 4 KB page:</text>
+<text x="500" y="203" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   the kernels ask for the weights 1.5 KB ahead.</text>
+<text x="500" y="226" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">The adjacent-line prefetcher couples lines in pairs of 128 bytes:</text>
+<text x="500" y="245" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   every word several threads write has a pair of its own.</text>
+<text x="500" y="268" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">Slices 1024 bytes apart fall into 32 of the 512 sets of L2:</text>
+<text x="500" y="287" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   attention gathers them into one block first.</text>
+<text x="500" y="310" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">Two hardware threads of a core share its caches:</text>
+<text x="500" y="329" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   one thread per core is faster than two (48 threads: 13% slower).</text>
+<text x="40" y="372" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">A pass reads 2.9 GB of weights, a hundred times the L3 cache of a socket: nearly every byte comes from memory,</text>
+<text x="40" y="390" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">so the design goal is one sentence: keep all eight memory channels busy all the time, and waste none of what they deliver.</text>
+</svg>

@@ -1,0 +1,164 @@
+# The machine q4asm is written for
+
+q4asm is not a portable engine. It is written for one server, and most of its design follows
+from what that server can and cannot do. This page describes the processor, what was taken
+into account for each of its properties, and what would have to change on another machine.
+
+The measurements quoted here are recorded, with their dates and conditions, in
+[decisions.md](decisions.md) (D8, D9, D12, D20, D21, D22) and [plan.md](plan.md); those
+files own the numbers. The complete record of the machine itself (what the system
+reports, its settings, and every constant that was tuned on it) is on the branch
+[`dl360p`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md).
+
+![The processor as the engine sees it](img/cache.svg)
+
+## The target
+
+| | |
+|---|---|
+| Processors | 2 x Intel Xeon E5-2697 v2 (Ivy Bridge-EP, 2013), 2.7 GHz |
+| Cores | 12 per socket, 24 in total; two hardware threads per core (48 logical processors) |
+| Vector instructions | AVX (256-bit floating point), F16C, SSE4.2 and older. No AVX2, no FMA, no AVX-512 |
+| Caches | 32 KB L1 data and 256 KB L2 per core; 30 MB L3 per socket, shared and inclusive |
+| Memory | 2 NUMA nodes of 64 GB; 4 channels of DDR3-1600 per socket, all eight populated |
+| System | Linux x86-64 |
+
+The model, for scale: the weights that one pass reads are 2.9 GB, a hundred times the L3
+cache of a socket. The whole private copy of the weights is 10.5 GB.
+
+## What follows from the instruction set
+
+**Floating point is 8 wide, integers are 16 bytes wide.** AVX has 256-bit registers for
+floats only; 256-bit integer instructions came with AVX2. So norms, activations and the
+attention arithmetic use `ymm` registers, and every integer kernel works in `xmm` registers
+with the VEX-encoded SSSE3 and SSE4.1 instructions: `vpmaddubsw` and `vpmaddwd` for the
+products, `vpshufb` and `vpmovsxbw` to unpack scales, `vpsadbw` for sums. This is rule
+[R2](standards.md#r2) of the project.
+
+**The multiply of the Q8_0 kernel is built around `vpmaddubsw`.** That instruction
+multiplies unsigned bytes by signed bytes. Weights and activations are both signed, so the
+kernel moves the sign of the weight onto the activation (`vpsignb`) and takes the absolute
+value of the weight (`vpabsb`); the products are the same and fit the instruction. Eight
+blocks of 32 values are summed in integers, then scaled once in floating point.
+
+**No fused multiply-add.** Sums are a multiply followed by an add, in a fixed order. That
+order is part of the result: batches, speculative decoding and the single-token path give
+the same logits bit for bit only because every path adds in the same order
+(test T-BATCH in [testing.md](testing.md)).
+
+**No gather instruction.** Table rows (embeddings, the n-gram hash table) are fetched with
+ordinary address arithmetic. The exponential function is a vector polynomial of its own
+(`vexp8` in `math2.s`), used by softmax, sigmoid and SiLU, eight values at a time.
+
+**F16C is the one modern extension the processor has, and it is used a lot.** The block
+scales of Q8_0 weights are half floats (`vcvtph2ps`, eight scales per instruction), and the
+attention keys and values are kept as half floats, which halves what full attention reads
+from its cache on a long context.
+
+## What follows from the memory bus
+
+This is the property that decides the speed. A program that only reads memory
+(`tools/membw.c`), with 24 threads placed as the engine places them, gets 91.5 GB/s from
+the eight memory channels.
+One pass reads 2.9 GB, so 31 passes per second is the bound for any lossless engine on this
+machine, whatever its arithmetic costs. q4asm runs a pass in about 47 ms, which is 21 passes
+per second.
+
+The arithmetic is not what separates the two numbers: with the multiply instructions of the
+Q8_0 kernel replaced by plain loads, a large product runs at the same 84 GB/s as before
+(measured 2026-12-08). The design rules that follow from it:
+
+- **Read every weight once, in the form it is stored in.** The kernels multiply the
+  quantized rows directly with a quantized activation (integer arithmetic, as llama.cpp
+  does). A dequantized copy of the weights would be four times the bytes.
+- **Make the stream simple.** At start the weights are copied into private memory. Q8_0
+  rows are rearranged on the way: all block scales of a row first, then all values, so the
+  values are one unbroken stream and the scales convert eight at a time. The copy is
+  lossless.
+- **Get more tokens out of one read.** A batch of several positions reads the weights once.
+  Speculative decoding turns that into speed: see
+  [architecture.md](architecture.md#speculative-decoding).
+- **Do not let the bus wait.** Between two products the main thread works alone and the
+  bus is idle. Threads without work ask for the weights of the next product in that time
+  (`prefetcht1`), each for the slice it will read.
+
+## What follows from two sockets
+
+Each socket has its own memory channels. Memory of one socket read from the other is
+slower and uses the other socket's channels, so:
+
+- Every matrix is split in two: the first half of its rows lives in the memory of socket 0,
+  the second half in the memory of socket 1 (for matrices below 4 MB, 56% and 44%: the
+  threads of socket 1 start every small product a few microseconds behind, because the
+  activation and the lines the results go to live on socket 0). The copy at start is made by the threads that
+  will later read the rows, which is what places the pages.
+- Threads are pinned, one per core, 12 on each socket. A product is one job over the rows
+  of a matrix; a thread takes rows of its own socket first.
+- What has to cross the sockets is kept small: the quantized activation (a few kilobytes,
+  prepared once per product by the main thread) and the results.
+
+![How a matrix is placed and read](img/numa.svg)
+
+Large pages (2 MB) were tried for the weights and rejected: the kernel took them from
+whichever node had free blocks, all weights landed on one socket and a pass took 70%
+longer. The expert matrices are also smaller than 2 MB, and their two halves belong to
+different sockets.
+
+## What follows from the caches and the prefetchers
+
+- **The stream prefetcher stops at every 4 KB page.** The Q8_0 kernel therefore asks for
+  the weights 1536 bytes ahead itself. Worth 2 to 3% on a matrix that is not in the caches.
+- **The adjacent-line prefetcher couples cache lines in pairs of 128 bytes.** A word that
+  one thread writes and a word that another thread reads must not share such a pair, or
+  every write pulls the neighbour's line away. Every shared word of the thread pool has a
+  pair of its own. Getting this right was worth more than 3% together with the prefetching
+  by idle threads.
+- **L2 has 512 sets.** Data that lies 1024 bytes apart falls into 32 of them. The value
+  slices of the attention cache lie exactly like that, and reading them in place fetched
+  every cell eight times; the attention job now gathers its slice of every cell into one
+  block first. This is part of the attention rework that made long contexts 14% faster.
+- **L3 is shared and inclusive, and its content is replaced in roughly a millisecond** while weights
+  stream through it. Nothing the main thread keeps between two products can be assumed to
+  be in a cache; the work between products is kept short for that reason.
+- **Small products are handed out without a shared counter.** For a matrix below 4 MB each
+  thread has a fixed share of the rows and claims it with one compare-and-swap on a word of
+  its own. A counter that 24 threads on two sockets update made up nearly half the time of
+  a 1 MB product.
+
+## What follows from the cores
+
+- **One thread per core.** The two hardware threads of a core share its caches and its
+  memory requests; 48 threads were 13% slower than 24.
+- **Threads are raw `clone` threads that spin before they sleep.** A product lasts tens of
+  microseconds to a few milliseconds and there are about 490 of them per pass, so workers
+  wait for the next one in a `pause` loop and go to sleep (futex) only after a long idle
+  time. The server uses no processor time between requests.
+- **A thread that the system holds back does not stall a job.** Large products are handed
+  out in chunks that any thread of the node may take; for fixed shares the main thread
+  takes over the share of a thread that has not started after a short wait.
+
+## What follows from "no libc"
+
+The program is a static binary of about 140 KB that talks to the kernel through system
+calls only (`mmap`, `clone`, `futex`, `sched_setaffinity`, sockets, files). There is no
+allocator, no runtime and no start-up code that the project does not own. This was the
+owner's wish ([D1](decisions.md#d1), [D7](decisions.md#d7)); its practical side is that
+every instruction on the path of a token is in `src/`.
+
+## Running it on another machine
+
+It runs unchanged on a Linux x86-64 machine with AVX, F16C, SSSE3 and SSE4.1, enough
+memory for the model (about 11 GB for the private copy, on top of the mapped file) and the
+same processor numbering: logical processors 0 to 11 on the first node, 12 to 23 on the
+second, hardware-thread siblings from 24 up. `-t` sets the number of threads.
+
+What a different machine would ask for:
+
+| Machine | What to change |
+|---|---|
+| Other core counts or numbering | `pin_self` and the node split in `src/thread.s`, which are fixed for 2 x 12 |
+| One socket | Nothing has to change, but the split of every matrix in two halves buys nothing |
+| AVX2 | 256-bit integer kernels in `src/qdot.s`: half the instructions per byte. On this server it would not help, because the bus is the limit; on a machine with faster memory it would |
+| AVX-512 with VNNI | The same, with one instruction for the multiply-and-add |
+| Faster memory, or more channels | Nothing; this is where the engine would gain most |
+| Another model | The forward pass in `src/model.s` follows one architecture ([SPEC.md](../SPEC.md)). The kernels, the thread pool, the tokenizer and the server are general |

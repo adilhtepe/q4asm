@@ -81,8 +81,13 @@ than 24.
 Next: nothing measured is left. The four remaining items were tried on 2026-12-08
 ([D21](decisions.md#d21)); one was adopted. Ideas without a measurement behind them
 followed ([D22](decisions.md#d22)): the layout of the pool's words and prefetching by idle
-threads gave 3-4%, a fixed share of the rows for small products another 1-2%. Still
-open from that list: the work of one token inside the product jobs.
+threads gave 3-4%, a fixed share of the rows for small products another 1-2%, fetches
+aligned with those shares, an uneven split of small matrices and shares in eight parts
+another 0.2-1%. The last item of that list, the work of one token inside the product
+jobs, was measured instead of built: see the end of [D22](decisions.md#d22) for what the
+main thread's 11% of a pass consists of. Through the server after these steps
+(2026-12-08, `tests/bench_requests.py`, two runs): generation 47.8-48.1, 28.5 and
+23.8-23.9 tokens/s; prompts 57-68 tokens/s.
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

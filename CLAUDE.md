@@ -8,5 +8,8 @@ outcome. Use `deliver-change` for full implementation; use the relevant phase sk
 narrower requests. Explicit task limits and project authorities govern. Report a missing
 skill; do not treat this reference as permission to install or publish.
 
-Commit every step that passes `make check` to the local repository (owner's decision,
-2026-12-08; before that: only when asked). Never push.
+Commit every step that passes `make check` (owner's decision, 2026-12-08). The repository
+is on GitHub since that day ([D23](docs/decisions.md#d23)): push when the owner asks.
+Attribution of AI work says "Claude Code" only, in commit trailers
+(`Co-Authored-By: Claude Code <noreply@anthropic.com>`) and in documents; no model names.
+The repository is in English.

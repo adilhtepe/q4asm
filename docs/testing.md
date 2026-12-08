@@ -1,0 +1,119 @@
+# Testing
+
+How it is known that 13,000 lines of assembly compute the same model as llama.cpp. This
+page explains the approach. The table of test identities with their state is in
+[agent-engineering.md](agent-engineering.md#verification), the acceptance criteria of the
+forward pass and their measured results are in [plan.md](plan.md), and those files own
+them.
+
+## The rule
+
+Every kernel and every layer is compared with an independent oracle before other code
+depends on it ([R5](standards.md#r5)). The expected values never come from q4asm itself.
+
+```mermaid
+flowchart LR
+    subgraph oracle [Independent references]
+        py["gguf-py<br/>(the format's own reader)"]
+        ll["llama.cpp<br/>(tests/ref.cpp, linked<br/>against its libraries)"]
+        jj["jinja2<br/>(renders the chat template<br/>stored in the model file)"]
+    end
+    subgraph chain [What each one establishes]
+        f["file reader, dequantizers"]
+        t["tokenizer"]
+        fw["forward pass: every intermediate<br/>vector of all 40 blocks, the logits"]
+        c["chat template, tool calls"]
+    end
+    subgraph self [Then q4asm against itself]
+        b["batches = single tokens,<br/>bit for bit"]
+        s["speculative decoding =<br/>plain decoding, token for token"]
+        srv["the server over HTTP"]
+    end
+    py --> f
+    ll --> t
+    ll --> fw
+    jj --> c
+    fw --> b --> s --> srv
+```
+
+The order matters. The single-token forward pass is tied to llama.cpp directly. Batches
+are then tied to the single-token path, speculative decoding to plain decoding, and the
+server to all of them, so every fast path leads back to the reference.
+
+## What "the same as llama.cpp" can mean
+
+Not identical bits. Both programs quantize activations and multiply in integers, but they
+split their sums differently, and float sums depend on their order. llama.cpp does not
+reproduce itself bit for bit between two batch sizes either ([D6](decisions.md#d6)).
+
+So the forward pass is compared with tolerances that were fixed before the first
+comparison: every intermediate vector within 5% in relative norm, the same eight experts
+chosen in every block, the same most likely token at every position. Where a criterion
+could only be met up to a near tie, the deviation is written down with its cause
+([plan.md](plan.md)), and the owner accepted it.
+
+The second line of evidence is statistical: on a 2600-token text the perplexity of q4asm
+lies inside or next to the range of llama.cpp's own two results, and the two programs
+agree on the most likely token about as often as llama.cpp agrees with itself.
+
+Inside q4asm the standard is stricter. A batch must give the same logits **bit for bit**
+as the tokens one at a time, and speculative decoding must give the same tokens and the
+same state as plain decoding. Every change made for speed was held to that: the checksum
+of the model state that `gen` prints did not change through any of the optimizations of
+[performance.md](performance.md).
+
+## The suite
+
+```bash
+make check
+```
+
+| Test | What it proves | Against |
+|---|---|---|
+| T-TOK | The tokenizer on 28 texts: Turkish, code, white space, numbers, CJK, emoji, long pieces without a break | llama.cpp's tokenizer |
+| T-CHAT | The prompt that 13 chat requests become; which of 60 tool-call parameter values are sent as JSON | the model file's own template rendered by jinja2; llama.cpp's parsing rule |
+| T-FWD1 | One token: the intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps |
+| T-FWD5 | Five tokens with state, the experts forced to llama.cpp's choice | llama.cpp node dumps |
+| T-FWD5B | The same five tokens as one batch | llama.cpp node dumps |
+| T-FWD5F | Five tokens, free choice of experts: the most likely token | llama.cpp logits |
+| T-BATCH | 48 tokens one at a time, 5 at a time and 16 at a time: identical logits, compared byte by byte | q4asm one token at a time |
+| T-SPEC | Greedy generation with 1, 2 and 3 drafts per round against none, five prompts, one beyond 2051 tokens: tokens, later logits, attention keys | q4asm without drafts |
+| T-SRV | The server: routes, streaming against non-streaming, limits, seeds, UTF-8, tool calls, the prompt cache and its checkpoints, and about 45 malformed or hostile requests after which it must still answer | the protocol |
+
+The run takes about 30 minutes, most of it T-SPEC and T-SRV, which generate text.
+
+Run by hand, not part of `make check`:
+
+| Test | What it proves |
+|---|---|
+| T-LIST, T-DEQUANT | The tensor table and one tensor per weight format, bit for bit, against gguf-py |
+| T-PPL | Perplexity and agreement on a 2600-token text against llama.cpp with two batch sizes (`tests/nll_check.py`; it writes a 2.6 GB dump) |
+
+## What the suite needs
+
+- The two split files of the model: `MODEL`, their path without `-00001-of-00002.gguf`.
+- For the reference data, a built llama.cpp tree that implements the `qwen4exp`
+  architecture, and its `gguf-py`: `W`. `make build/ref` compiles `tests/ref.cpp` against
+  it, and `make refs` writes the reference dumps once (it loads the model in llama.cpp,
+  about two minutes).
+- Both paths go on the command line (`make check MODEL=... W=...`) or into `local.mk`
+  (copy `local.mk.example`). The branch `dl360p` carries the `local.mk` of the development
+  server.
+- Python 3. T-CHAT installs jinja2 into a private environment under `build/`.
+- T-SRV starts a server of its own on port 8197 (`PORT=` changes it). Only one q4asm
+  should run at a time: two do not fit the memory of one socket.
+
+## What is not covered
+
+Kept current in the open items of [plan.md](plan.md). The ones a reader should know:
+sampled (not greedy) generation with drafts is compared with plain generation only by
+hand; the sampler itself has no test against llama.cpp's; some server cases judge what
+the model answers, so another model file can fail them.
+
+## Reviews
+
+The first version of the forward pass and, later, the server, generation, threads,
+tokenizer and kernels were each reviewed independently of their author; the findings and
+what was done about each are listed in [plan.md](plan.md). The first performance review,
+written when the engine still ran on one thread, is kept as a record in
+[reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md).

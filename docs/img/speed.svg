@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="Generation speed: q4asm and llama.cpp">
+<title>Generation speed: q4asm and llama.cpp</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/></marker></defs>
+<rect x="0.5" y="0.5" width="959" height="399" rx="12" fill="#ffffff" stroke="#cbd5e1"/>
+<text x="30" y="36" font-size="17" fill="#1f2937" text-anchor="start" font-weight="600">Generation speed on the same server, tokens per second</text>
+<line x1="300.0" y1="62" x2="300.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="300.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">0</text>
+<line x1="420.0" y1="62" x2="420.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="420.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">10</text>
+<line x1="540.0" y1="62" x2="540.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="540.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">20</text>
+<line x1="660.0" y1="62" x2="660.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="660.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">30</text>
+<line x1="780.0" y1="62" x2="780.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="780.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">40</text>
+<line x1="900.0" y1="62" x2="900.0" y2="300" stroke="#cbd5e1" stroke-width="1"/>
+<text x="900.0" y="318" font-size="12" fill="#6b7280" text-anchor="middle" font-weight="normal">50</text>
+<text x="286" y="108" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">A file written again with one change</text>
+<rect x="300" y="78" width="279.6" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
+<text x="587.6" y="94" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">23.3</text>
+<rect x="300" y="104" width="576.0" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="884.0" y="120" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">48.0</text>
+<text x="286" y="184" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">New code</text>
+<rect x="300" y="154" width="195.60000000000002" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
+<text x="503.6" y="170" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">16.3</text>
+<rect x="300" y="180" width="342.0" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="650.0" y="196" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">28.5</text>
+<text x="286" y="260" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">Turkish prose</text>
+<rect x="300" y="230" width="184.8" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
+<text x="492.8" y="246" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">15.4</text>
+<rect x="300" y="256" width="286.79999999999995" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="594.8" y="272" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">23.9</text>
+<line x1="792.0" y1="56" x2="792.0" y2="300" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text x="784.0" y="66" font-size="12" fill="#dc2626" text-anchor="end" font-weight="normal">what the memory bus allows for new text: 41</text>
+<rect x="300" y="340" width="14" height="14" rx="2" fill="#94a3b8" stroke="none" stroke-width="1"/>
+<text x="320" y="352" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">llama.cpp server (with its own speculative decoding)</text>
+<rect x="640" y="340" width="14" height="14" rx="2" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="660" y="352" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">q4asm</text>
+<text x="30" y="382" font-size="12" fill="#6b7280" text-anchor="start" font-weight="normal">Three requests through the HTTP endpoint, temperature 0, 24 threads. llama.cpp measured 2026-12-07, q4asm 2026-12-08.</text>
+</svg>

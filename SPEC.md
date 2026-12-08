@@ -1,7 +1,7 @@
 # qwen4exp forward pass - implementation specification
 
 Scope: text-only inference, one sequence, a batch of N >= 1 new tokens appended to a persistent state.
-Source of truth: the worktree `output/goal40/src-qwen4` (branch goal40-qwen4, commit 423c5e3e1).
+Source of truth: a llama.cpp tree with the `qwen4exp` architecture (branch goal40-qwen4, commit 423c5e3e1).
 Model file: `Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-0000{1,2}-of-00002.gguf`.
 
 References of the form `qwen4exp.cpp:N` are to `src/models/qwen4exp.cpp`. Other files are named in full.

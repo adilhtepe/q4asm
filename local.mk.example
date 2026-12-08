@@ -1,0 +1,5 @@
+# Copy to local.mk and set the paths of your machine (local.mk is not tracked on main).
+# A built llama.cpp tree that implements the qwen4exp architecture:
+W := /path/to/llama.cpp
+# The model's split files without "-00001-of-00002.gguf":
+MODEL := /path/to/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL

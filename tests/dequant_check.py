@@ -6,7 +6,9 @@ Prints one line per tensor: type, element count, bit-identical or the largest di
 """
 import subprocess, sys
 import numpy as np
-sys.path.insert(0, "/home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4/gguf-py")
+import os
+if os.environ.get("GGUF_PY"):       # gguf-py of a llama.cpp tree; else an installed gguf package
+    sys.path.insert(0, os.environ["GGUF_PY"])
 from gguf import GGUFReader
 from gguf.quants import dequantize
 

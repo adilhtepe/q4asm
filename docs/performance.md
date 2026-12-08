@@ -1,0 +1,143 @@
+# Performance
+
+Where the time of a token goes, what made the engine faster, what did not, and where the
+limit is. This page tells the story; the measurements with their dates and conditions are
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D22), and those
+files own the numbers.
+
+## Where it stands
+
+![Generation speed: q4asm and llama.cpp](img/speed.svg)
+
+| | llama.cpp server | q4asm |
+|---|---|---|
+| A 430-token file written again with one name changed | 23.3 tokens/s | 48.0 |
+| New code | 16.3 | 28.5 |
+| Turkish prose | 15.4 | 23.9 |
+| Prompt processing | 32 to 46 | 57 to 68 |
+| A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
+| Plain decoding, no drafts | | 21 passes/s |
+
+Generation speed depends on the text. Text that repeats its context (an edit, a file
+written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
+second and more. New text runs at 24 to 28.
+
+## The limit is the memory bus
+
+![Where the time of one pass goes](img/budget.svg)
+
+One pass reads 2.9 GB of weights. A program that does nothing but read memory, with 24
+threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
+
+- 31 passes a second is the bound for plain decoding. The engine makes 21.
+- With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
+  tokens per second. The engine makes 24 to 28.
+- The owner's wish of 40 tokens per second is therefore the ceiling of this server for
+  new text with these weights, not a reachable speed; it is passed where text repeats its
+  context.
+
+**The arithmetic is free.** With the multiply instructions of the Q8_0 kernel replaced by
+plain loads, a 26 MB product runs at 84.7 GB/s; the real kernel runs at 84 GB/s
+(`bench-mv`, 2026-12-08). Small products (2 MB) take the time the bus needs for 2 MB.
+Faster kernels would change nothing on this machine.
+
+What separates 21 passes from 31 is time in which the bus is not full, and memory that is
+read beyond the weights. A rough account from the timers of the engine:
+
+| Where | Share of a pass |
+|---|---|
+| The main thread alone between two products (norms, the router's choice, quantizing activations) | 11%, measured; idle threads use part of it to prefetch |
+| Start and end of about 490 products, 5 microseconds each by a fit over products of all sizes | about 6% |
+| Products run at 74 to 84 GB/s instead of 91.5 | about 8% |
+| Jobs that are not products: the state of linear attention read and written, attention over its cache | about 7% |
+
+There is one way around the bus: read fewer bytes per token. Speculative decoding does it
+without loss. Storing the Q8_0 weights with fewer bits does it with loss: at 4 bits
+generation is 11% faster and the perplexity 4 to 13% higher
+([D14](decisions.md#d14)); the option exists (`-q`), is off, and was not adopted.
+
+## How the speed was reached
+
+![How the speed was reached](img/steps.svg)
+
+In the order they were made, each kept only after the same checks passed:
+
+1. **Integer kernels on the quantized rows** ([D8](decisions.md#d8)). The first correct
+   version dequantized every row to f32 and ran on one thread: 0.5 tokens/s. Quantizing the
+   activation once per product and multiplying in integers, on 24 threads: 7.8.
+2. **Fewer, larger jobs.** The 8 experts of a block as one job instead of 16: 10.3.
+3. **Nothing heavy on the main thread.** A vector `exp`, the delta rule of linear
+   attention and the attention heads on the worker threads: 15.9.
+4. **The two sockets** ([D9](decisions.md#d9)). A private copy of the weights with each
+   half of every matrix on the socket that reads it, Q8_0 rows rearranged into one
+   stream, element-wise work after a product done inside its job: 20.
+5. **Speculative decoding** ([D13](decisions.md#d13), [D17](decisions.md#d17)). Drafts
+   from the model's own draft head, and copy drafts on text that repeats: 21 to 26 on new
+   text, 40 and more on rewritten text.
+6. **Batches without waste** ([D18](decisions.md#d18), [D19](decisions.md#d19)). Kernels
+   that unpack a block of weights once for several tokens; the per-token work of a batch
+   on the worker threads. Prompts went from 49 to 65 tokens/s.
+7. **Attention over a long context** ([D20](decisions.md#d20)). After a 3874-token
+   prompt, 14% faster: scores, softmax and the weighted sum as three jobs that share the
+   reads, and the value slices gathered before they are summed.
+8. **The thread pool itself** ([D21](decisions.md#d21), [D22](decisions.md#d22)). Shared
+   words laid out by pairs of cache lines, idle threads that prefetch the next product,
+   fixed shares for small products: about 6% together.
+
+## What did not help
+
+Each of these was built and measured, and is recorded with its numbers in the decisions.
+They are listed because the reasons are more useful than the attempts.
+
+| Tried | Result | Why |
+|---|---|---|
+| 2 MB pages for the weights | 70% slower | the kernel placed them all on one socket |
+| 48 threads | 13% slower | two hardware threads share a core's caches and requests |
+| Helper threads on the sibling hardware threads that only prefetch | 52% slower | 24 more threads watching the job word cost more than any fetch gains |
+| Finer chunks, per-socket counters, no stealing between sockets | within 0.5% | the bus is the limit, not the hand-out |
+| Fewer rows of the output layer for drafts | nothing | the draft head is already cheap |
+| An uneven split of large matrices between the sockets | nothing | both sockets are equally fast on large products |
+| One kernel per segment, so that matrices of different formats share a job | 1 to 4% slower | the dispatch per segment costs more than the saved job |
+| 6 or 5 bits for the Q8_0 weights | slower with drafts | unpacking costs what the smaller read saves |
+| Prefetching the attention cache | nothing | the cost was a cache conflict, not latency |
+
+## Things worth knowing on this kind of machine
+
+- **Measure the bus first.** The limit was found with a small program that only reads
+  memory. No work on the kernels could have moved it, and knowing it early decides where
+  the effort goes.
+- **A shared counter is expensive across sockets.** Twenty-four threads taking chunks
+  from one word spent nearly half the time of a 1 MB product on that word.
+- **Cache lines come in pairs.** With the adjacent-line prefetcher on, a word one thread
+  writes disturbs readers of the neighbouring line too. A 1 MB product was 2.5 to 3 times
+  slower with an unlucky layout.
+- **Strides of 1024 bytes are bad for a 256 KB L2 with 512 sets.**
+- **Compare alternating runs only.** The speed of this server drifts by 2 to 3% over a
+  night; two builds are compared by running them in turn, several times.
+
+## Measuring
+
+The engine has timers built in (`rdtsc` around the sections of a pass). `gen` prints them:
+
+    ./q4asm -s 0 gen 300 "Write a detailed essay about ..." <split 1> <split 2>
+
+    Mcycles: hc 5425 lin 13285 att 3869 ffn 10733 head 4598 ple 1185 (matvec 33900) total 38816 in-jobs 34513 waiting-for-others 6021
+    in jobs (hc lin att ffn head ple rest): 3848 12626 3584 8961 4572 463 449
+    type 31: Mcycles 18729 MB 548363 calls 108768
+
+The first line is millions of cycles per section (mixers, linear attention, full
+attention, feed-forward, output layer, n-gram embedding), the time inside products, the
+total, the time inside jobs and the time the main thread waited for the other threads.
+The second line is the part of every section that ran inside jobs; the difference is the
+work of the main thread alone. The `type` lines give cycles, megabytes read and calls per
+weight format, from which the bus speed of every kernel follows. `gen` also prints a
+checksum of the model state, which tells whether a change altered any result.
+
+| Command | Measures |
+|---|---|
+| `./q4asm -s 0 gen <n> <text> <files>` | plain passes, with the timers above |
+| `./q4asm gen <n> <text> <files>` | the same with drafts, and how many were accepted |
+| `./q4asm bench-mv <tensor> <rounds> <files>` | one product, out of the caches, by weight format |
+| `python3 tests/bench_requests.py <port> <rounds>` | three requests through the server |
+| `python3 tests/bench_long.py <port> <characters>` | a long prompt (the project's own documents, cut at that many characters) through the server, twice |
+| `build/membw 24` (`gcc -O2 -pthread -o build/membw tools/membw.c`) | what the memory delivers to 24 threads that only read |

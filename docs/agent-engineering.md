@@ -1,16 +1,16 @@
 # Project workflow guide
 
-Scope: this directory (`asm-engine`), the q4asm program. It sits inside the git-ignored
-`output/` directory of a llama.cpp fork; that repository's own instructions govern the fork,
-not this program, except where this guide names them.
+Scope: this repository, the q4asm program.
 Purpose: find the current project authorities. This map grants no execution permissions.
 
 ## What q4asm is
 
 An inference engine for one model, Qwen4-35B-A3B (GGUF, architecture `qwen4exp`), written
 from scratch in x86-64 assembly: GNU as, Intel syntax, Linux, static, no libc. It is a
-standalone command-line program. It does not replace the llama.cpp server that serves the
-model in production, and nothing here may stop, restart or reconfigure that server.
+standalone command-line program. It shares nothing with a llama.cpp installation on the same
+machine, and work here must not stop, restart or reconfigure other services of that machine.
+The rules and the layout of the development server are on the branch `dl360p`
+(`docs/machine.md`).
 
 Goal, in order (owner's decision, 2026-12-07): first produce the same tokens as llama.cpp;
 after that, reach the speed of llama.cpp on the same model and machine.
@@ -31,8 +31,9 @@ Status and next steps: [plan.md](plan.md).
 | Commands, options, server routes | Running the program | [usage.md](usage.md) |
 | Checks and test identities | Verifying a change | [Verification](#verification) below |
 | Environment | Running anything | [Environment](#environment) below |
-| Performance findings | Speed work (milestone M7) | [perf-review-2026-12-07.md](../perf-review-2026-12-07.md) |
-| Fork instructions | Only if code is moved into the fork repository | `CLAUDE.md` and `AGENTS.md` at the fork's root |
+| Performance findings of the first version | History of the speed work (milestone M7) | [reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md) |
+| Overviews for readers (no requirements, no numbers of their own) | Introducing the project; keep them in step when the sources above change | [README.md](../README.md), [architecture.md](architecture.md), [model.md](model.md), [hardware.md](hardware.md), [performance.md](performance.md), [testing.md](testing.md); figures: `tools/figures.py` writes `docs/img/` |
+| The development server | Running or measuring there | Branch `dl360p`: `docs/machine.md` (hardware, system, paths, services, rules), `local.mk` |
 
 ## Code map
 
@@ -89,11 +90,12 @@ reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
 T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md).
 
-Reference data: `tests/ref.cpp` built against the fork's llama.cpp libraries (`make
-build/ref`) produces token ids, logits and every named intermediate tensor for a token list;
+Reference data: `tests/ref.cpp` built against the libraries of a llama.cpp tree that
+implements the architecture (`make build/ref`, the tree is `W` of the Makefile) produces token ids, logits and every named intermediate tensor for a token list;
 `make refs` writes `build/ref1` and `build/ref5` (it loads the model in llama.cpp, about
 two minutes). `make check-fwd` runs T-FWD1, T-FWD5 and T-FWD5F against them. The other
-reference tests hard-code the location of gguf-py.
+reference tests take the location of gguf-py from `GGUF_PY` (the Makefile sets it to
+`$(W)/gguf-py`).
 
 Limit stated by the specification: bit-exact logits against llama.cpp are not reachable from
 the mathematics alone (SPEC.md section 14, point 1). The acceptance criterion for the
@@ -104,18 +106,21 @@ forward pass is in [plan.md](plan.md).
 - Toolchain: GNU binutils (`as`, `ld`) on Linux x86-64. Processor level: AVX and F16C only
   ([R2](standards.md#r2)).
 - The model is two GGUF split files outside this directory; their location is passed on the
-  command line and is not recorded here.
-- The machine is shared with a production inference server that maps the same model file.
-  Runs here compete with it for processors and memory bandwidth. Do not drop the page cache.
+  command line (`MODEL` of the Makefile for the checks, set in `local.mk`).
+- Measurements need a quiet machine: other programs compete for processors and memory
+  bandwidth, and only alternating runs of two builds compare. One q4asm at a time. Do not
+  drop the page cache of a machine that others use.
 - `build/` holds objects, the reference tool and reference dumps; it is generated and can be
   rebuilt, but the dumps take a model load each.
 
 ## Work and collaboration
 
 - Requirements owner: SPEC.md for mathematics, plan.md for milestones. No hosted tracker.
-- Version control: this directory gets its own local git repository, `build/` excluded
-  ([D4](decisions.md#d4)), branch `main`. Commit every step that passes `make check` (owner's decision, 2026-12-08);
-  no remote, no push, no pull requests.
+- Version control: this directory is its own git repository, `build/` excluded
+  ([D4](decisions.md#d4)), branch `main`, published on GitHub since 2026-12-08
+  ([D23](decisions.md#d23)). Commit every step that passes `make check` (owner's decision,
+  2026-12-08); push when the owner asks; no pull requests. Commit trailers and documents
+  name the tool as "Claude Code" only.
 - Before an edit made by a script, run `tools/snap.sh <label>`: it packs the sources into
   `snapshots/`, so that work since the last commit survives a script that goes wrong.
 
@@ -132,7 +137,7 @@ Default for matching development tasks (owner's choice, 2026-12-07):
 | Verify only | `agent-engineering:verify-change` |
 | Analyze a change | `agent-engineering:review-change` |
 | Correct review findings | `agent-engineering:remediate-findings` |
-| Authorized commit | `agent-engineering:publish-change` (commit only; push and pull requests are out of scope here) |
+| Authorized commit | `agent-engineering:publish-change` (commit; push only when the owner asks; no pull requests) |
 
 Skill selection authorizes nothing by itself: no commit, no test run during review, no
 production change.
@@ -150,7 +155,7 @@ Workflow selection: Default for matching tasks (selected by the owner, 2026-12-0
 | `make check` as the single check command | Accepted | This guide, Verification | Requirement accepted; the target is not written |
 | Requirements owners (SPEC.md, plan.md) | Accepted | Owner's answer | Mathematics and milestones |
 | Decision record | Accepted | [decisions.md](decisions.md) | Significant trade-offs only |
-| Own local git repository | Accepted | [D4](decisions.md#d4) | Created 2026-12-07; no remote |
+| Own git repository | Accepted | [D4](decisions.md#d4), [D23](decisions.md#d23) | Created 2026-12-07; on GitHub since 2026-12-08 |
 | Goal order: correctness, then llama.cpp speed | Accepted | [D3](decisions.md#d3) | Whole program |
 | Default workflow routing | Accepted | This guide, Workflow routing | Development tasks in this directory |
 | In-program timer and benchmark command | Proposed | perf-review PERF-004 | Speed work only; blocks nothing now |

@@ -1,0 +1,237 @@
+# Architecture
+
+How a chat request becomes tokens, from the socket down to the rows of a matrix. This
+page is an overview; the routines are documented where they are defined (rule
+[R3](standards.md#r3)), the code map with one line per file is in
+[agent-engineering.md](agent-engineering.md#code-map), and the reasons for the design are
+in [decisions.md](decisions.md).
+
+![From a chat request to the two processor sockets](img/overview.svg)
+
+## The modules
+
+```mermaid
+flowchart TB
+    subgraph front [Server]
+        http["http.s<br/>socket, request, routes"]
+        json["json.s<br/>read and write JSON"]
+        chat["chat.s<br/>chat template, tools,<br/>prefix reuse, streaming"]
+        tok["tok.s<br/>tokenizer (BPE)"]
+    end
+    subgraph gen [Generation]
+        g["gen.s<br/>token sequence, sampler,<br/>drafts, checkpoints"]
+    end
+    subgraph fwd [Forward pass]
+        model["model.s<br/>40 blocks, output layer, draft head,<br/>state sets, weight placement"]
+        vec["vec.s, math.s, math2.s<br/>norms, exp, SiLU, sigmoid"]
+    end
+    subgraph kern [Products]
+        blas["blas.s<br/>a product as a job"]
+        qdot["qdot.s<br/>integer kernels per weight format"]
+        thr["thread.s<br/>pinned threads, row jobs"]
+    end
+    subgraph base [Base]
+        gguf["gguf.s<br/>maps the model file"]
+        deq["dequant.s<br/>weights to f32 (reference path)"]
+        util["util.s, io.s<br/>memory, strings, output"]
+    end
+    http --> json --> chat
+    chat --> tok
+    chat --> g --> model
+    model --> vec
+    model --> blas --> qdot
+    blas --> thr
+    model --> gguf
+    model --> deq
+```
+
+`main.s` holds `_start`, the options and the commands (`serve`, `gen`, `fwd`,
+`tokenize`, `bench-mv` and the test commands of [usage.md](usage.md)).
+
+## Start-up
+
+1. `gguf.s` maps the two split files and fills a table of tensors and metadata. Nothing
+   is read yet.
+2. `tok.s` builds the tokenizer from the vocabulary and merge tables in the file.
+3. `model.s` looks up the tensors of every block by name and checks their shapes and
+   types. A missing or misshapen tensor ends the program with a message
+   ([R4](standards.md#r4)).
+4. `thread.s` starts 23 worker threads and pins all 24 to their cores.
+5. `model_localize` copies the weights that products read (10.5 GB) into private memory.
+   Each thread copies the rows it will later read, so the pages land on its socket; Q8_0
+   rows are rearranged on the way (see [hardware.md](hardware.md)). The two lookup tables
+   (token embeddings and the n-gram table) stay in the mapped file.
+
+This takes about five seconds when the file is in the page cache.
+
+## The life of a request
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant H as http.s / json.s
+    participant T as chat.s
+    participant G as gen.s
+    participant M as model.s
+    C->>H: POST /v1/chat/completions
+    H->>T: parsed request
+    T->>T: render the chat template, tokenize
+    T->>G: prompt tokens
+    G->>G: keep the common prefix with the last request,<br/>or go back to a state checkpoint
+    loop the rest of the prompt, in batches
+        G->>M: fwd_batch (up to 32 tokens)
+    end
+    loop until end of turn or max_tokens
+        G->>M: fwd_batch (the token and its drafts)
+        M-->>G: logits per position, new drafts
+        G->>G: sample, accept the drafts that match
+        G-->>T: accepted tokens
+        T-->>C: text or tool call (server-sent events when streaming)
+    end
+    T-->>C: finish reason and usage
+```
+
+Points worth knowing:
+
+- **The chat template is written out in assembly** and compared with the template stored
+  in the model file by the test T-CHAT. Tool definitions go into the prompt as the
+  template writes them; the model's tool calls are parsed back into OpenAI `tool_calls`
+  ([D11](decisions.md#d11)).
+- **Prefix reuse.** The token sequence and the model state of the last request are kept.
+  A prompt that continues it processes only the new tokens. A prompt that shares only a
+  part goes back to a state checkpoint inside the common part: one is saved every 256
+  tokens of a prompt and one at its end, and the 16 most recent are kept.
+- **One request at a time.** Others wait in the connection queue. A client that closes
+  the connection stops its request.
+- **Hostile input.** Sizes are checked where data enters; a malformed request gets a
+  400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
+
+## The forward pass
+
+`fwd_batch` takes 1 to 32 consecutive tokens and computes the logits of the positions
+asked for. The mathematics is [SPEC.md](../SPEC.md); [model.md](model.md) explains it in
+plain words.
+
+```mermaid
+flowchart LR
+    e["embedding<br/>4 residual streams"] --> b
+    subgraph b ["for each of the 40 blocks"]
+        direction LR
+        m1["mix"] --> at["attention half<br/>(linear or full)"] --> c1["combine"] --> m2["mix"] --> ff["feed-forward<br/>(8 of 256 experts<br/>+ shared expert)"] --> c2["combine"]
+    end
+    b --> h["output mixer<br/>and output layer"] --> l["logits"]
+    b --> d["draft head<br/>(block 40)"] --> dr["draft of the<br/>following token"]
+```
+
+Everything heavy in it is a matrix-vector product, about 490 of them per pass. The rest
+(norms, gates, the router's choice, quantizing activations) is short element-wise work on
+vectors of a few thousand values.
+
+### A product is a job
+
+```mermaid
+sequenceDiagram
+    participant M as main thread
+    participant W as 23 worker threads
+    participant B as memory bus
+    Note over W: spinning, prefetching the weights<br/>of this product (announced earlier)
+    M->>M: quantize the activation x to int8 (once)
+    M->>W: publish the job: matrix, x, where y goes
+    par every thread, the main thread included
+        W->>B: read its rows of the matrix
+        W->>W: integer dot product per row, write y
+        W->>W: post-operation on its part of y (sigmoid, gate ...)
+    end
+    W-->>M: all rows done
+    M->>M: short work on y (norm, choice of experts ...)
+    Note over W: meanwhile: prefetch the weights<br/>of the next product
+```
+
+The interface in `blas.s` is `mv_begin` (pick the kernel for the weight format), `mv_act`
+(prepare an activation), `mv_seg` (a range of rows of a tensor), `mv_pair` (an activation
+and a result for the segment) and `mv_run`. One job may hold several segments and several
+activations per segment:
+
+- the 8 chosen experts of the feed-forward half are 16 segments of one job (up and gate),
+- matrices of one format that take the same input share a job (`prod_multi`),
+- in a batch every segment has one activation per token, so **the weights are read once
+  for the whole batch**; the kernels for several activations unpack each block of weights
+  once ([D18](decisions.md#d18)).
+
+Rows are handed out in two ways. A large product is cut into chunks that the threads of a
+socket take from a counter, and a thread that runs out helps the other socket. A product
+below 4 MB gives every thread a fixed share, claimed without a shared counter. See
+[hardware.md](hardware.md) for why.
+
+### The worker thread
+
+```mermaid
+stateDiagram-v2
+    [*] --> Spin
+    Spin --> Work: a new job is published
+    Work --> Spin: its rows are done
+    Spin --> Prefetch: the next product is announced
+    Prefetch --> Spin: its slice is requested
+    Prefetch --> Work: a new job is published
+    Spin --> Sleep: nothing for a long time
+    Sleep --> Spin: woken through a futex
+```
+
+The order of the products is the same in every pass, so the engine remembers what each
+product read and announces it one product ahead. The experts change with every token;
+they are announced as soon as the router has chosen them.
+
+## State and its versions
+
+The model carries state from token to token: the keys and values of full attention, the
+fixed-size state of linear attention (2 MB per block), two short convolution windows, and
+the history of the n-gram embedding.
+
+- Keys and values are written by absolute position. Rejecting a token needs no undo.
+- Everything else lives in **state sets**. In a batch, token t reads set t and writes set
+  t + 1. Accepting the first n tokens of a batch is a pointer swap
+  ([D10](decisions.md#d10)); there are 17 sets, so up to 16 drafted positions can be
+  verified and accepted in part.
+- A checkpoint is a copy of one set with its position.
+
+## Speculative decoding
+
+![Speculative decoding](img/speculative.svg)
+
+Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
+[D17](decisions.md#d17), [D21](decisions.md#d21)):
+
+- **The draft head.** Block 40 of the model file proposes the token after the next one
+  from the residual of the last block. It computes only the first 65,536 rows of the
+  output layer, where the frequent tokens are; a miss costs speed, never correctness. A
+  second draft is chained only when the first is at least 0.90 probable.
+- **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
+  draft head agrees with what followed them there, the following tokens are proposed: 4,
+  then 9, then 15 per pass while every draft is accepted.
+
+The verifying pass computes every position with the same arithmetic, in the same order, as
+a pass for a single token would. The token the sampler picks at a position is the token
+plain decoding would have picked; with a temperature above zero the draft is drawn with
+the random number the target will use there. So the text is identical, and the test
+T-SPEC checks exactly that. When too few drafts are accepted, drafting pauses for a while.
+
+## Memory
+
+| What | Size | Where |
+|---|---|---|
+| The model file | 2 splits, mapped read-only | page cache |
+| Private copy of the weights | 10.5 GB | half on each socket, by rows |
+| Workspace of a token | about 1.7 MB, one per position of a batch | main thread's socket |
+| State sets | 17 sets of about 66 MB | written by the threads that update them |
+| Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 98,304 tokens |
+| Checkpoints | 16 copies of a state set | allocated at start |
+
+There is no allocator: memory comes from `mmap`, everything is allocated at
+start, and nothing is freed while the program runs.
+
+## Errors
+
+A failure ends the program through `die` with a message that starts with `q4asm: `
+([R4](standards.md#r4)). The exception is the server's request path, where bad input from
+a client is answered with an HTTP error and the server continues. No routine returns a
+wrong result silently: sizes, types and block multiples are checked where the data enters.

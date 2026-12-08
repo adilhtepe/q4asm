@@ -1,6 +1,7 @@
 # Using q4asm
 
-Build: `make` in the directory of the Makefile (needs GNU `as` and `ld` only).
+Build: `make` in the directory of the Makefile (needs GNU `as` and `ld` only). The checks
+need two paths, see [testing.md](testing.md#what-the-suite-needs).
 
 Model files: the two splits of Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL, given on every
 command line as `<split 1> <split 2>`.
@@ -25,7 +26,7 @@ in the model file), thinking off. The `model` field of a request is not checked.
 Each request prints one line on stderr: prompt tokens, how many came from the cache, the
 times, tokens per second, and the drafts accepted so far.
 
-Connecting OpenClaw (the owner decides; production is not changed by this project): add
+Connecting an agent framework: any client of the OpenAI chat API works. For OpenClaw, add
 this provider under `models.providers` of `openclaw.json` and name
 `q4asm/qwen4-35b-a3b` where a model is chosen:
 
@@ -38,7 +39,7 @@ this provider under `models.providers` of `openclaw.json` and name
     }
 
 Tried on 2026-12-07 with OpenClaw 2026.12.4 in a state directory of its own
-(`OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`; the production profile was not touched):
+(`OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`):
 `openclaw agent --local` read a file with its tool and answered from it, two requests, the
 second with 11585 of 11605 prompt tokens from the cache. The first request of a new
 server processes OpenClaw's system prompt of about 11600 tokens, which took four to
@@ -46,9 +47,11 @@ five minutes in that trial; since [D20](decisions.md#d20) a prompt of 14477 toke
 249 s (58 tokens/s), so about three and a half minutes are to be expected (OpenClaw itself
 was not run again after D20).
 
-As a service: `deploy/q4asm.service` is a systemd user unit for port 8189. It is installed
-and enabled for the account `claude` since 2026-12-07 (`systemctl --user status q4asm`,
-log: `journalctl --user -u q4asm`); `systemctl --user disable --now q4asm` removes it. It
+As a service: `deploy/q4asm.service` is a systemd user unit for port 8189; put the paths
+of the binary and of the model files into it, copy it to `~/.config/systemd/user/` and
+enable it (`systemctl --user enable --now q4asm`; state: `systemctl --user status q4asm`,
+log: `journalctl --user -u q4asm`; `systemctl --user disable --now q4asm` removes it). On
+the development server it runs this way since 2026-12-07. The server
 holds about 11 GB of memory while it runs and uses no processor time between requests.
 Two q4asm servers at once do not fit the memory of the first processor socket and both
 get slower.
@@ -57,7 +60,7 @@ get slower.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-t <n>` | threads | 24 (one per core of this server) |
+| `-t <n>` | threads | 24 (one per core of the target server) |
 | `-b <n>` | tokens per batch for `fwd` | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3); 0 turns speculative decoding off | 2 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |

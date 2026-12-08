@@ -365,4 +365,50 @@ tried).**
   threads compute. Generation with drafts took 52% longer, and still did when the helpers
   were told to keep off the bus while a product runs: 24 more threads that watch the
   job sequence cost more than any fetch gains.
+- Idle fetches aligned with the fixed shares. Per-thread timing of the products with
+  fixed shares (a build with counters, 300 greedy tokens) showed the threads of a node
+  ending in the order of their index, 31 to 49 thousand cycles after the start on node 0
+  and 39 to 56 thousand on node 1: every idle thread began its fetch in the first quarter
+  of the tensor, so only the first threads found their share in their cache. A thread now
+  asks for its own share of all segments of the next product (up to four, noted per
+  product by `mv_run`), and the workers of node 0 then for a piece of the main thread's
+  share, which has no time to fetch its own. After it: 40 to 43 thousand on node 0, 49 to
+  51 thousand on node 1.
+- An uneven split of the matrices below 4 MB: 144 of 256 rows to node 0 (`node_split`;
+  `model_localize` places them so, `t_split` holds the rows per tensor). The threads of
+  node 1 ended every small product about 10 thousand cycles after those of node 0: they
+  fetch the activation, and write results into lines, that live on the other processor.
+  With the split both nodes end at 45 to 46 thousand.
+- Fixed shares in eight parts (`share_sub`, `share_run`): a thread that is done with its
+  share takes parts of the other threads of its node, and the parts done are counted in a
+  word of the share (the line of its owner), no longer in the one count of rows that all
+  threads added to at the end of every product. A product ends on average 59.3 thousand
+  cycles after its start with 4 parts, 57.5 with 8, 60.3 with 16 (62 before).
+- The three together, alternating with the build before them, six runs each, cycles of
+  300 greedy tokens: plain 39023 to 38950 (0.2%), with drafts 28976 to 28680 (1.0%); the
+  first two alone 38887 and 28833. State checksums unchanged, `make check` passes.
+- What the counters showed besides, and why little is left in this direction. Products of
+  2.2 MB take 64 to 80 thousand cycles; the bus needs 66.7 thousand for 2.2 MB at 91.5
+  GB/s, so the small products are at the bound as well, and a faster hand-out cannot gain
+  more than the spread of their ends. The Q8_0 kernel with its multiplies replaced by
+  plain loads runs a 26 MB product (`bench-mv` on `attn_qkv_gate`) at 84.7 and 84.5 GB/s,
+  the real kernel at 83.0 and 84.7: the arithmetic costs nothing. Of the 11% of a pass
+  in which the main thread works alone, quantizing activations is 3.3% and the norms
+  2.2%; called a second time on the same data the first runs 1.8 times and the second
+  about 3 times as fast, so about half of that time is the main thread fetching its own
+  workspace again after a product has pushed it out of the caches. The rest: SiLU of the
+  expert outputs with their quantizing 1.8%, the last step of the mixers 1%, the weighted sum of the expert
+  outputs 0.8%, the router's choice and the combine steps 0.4% each. Idle threads ask
+  for about 400 MB per pass, 14% of what a pass reads.
+
+<a id="d23"></a>**D23 - Published on GitHub (2026-12-08, the owner's request).** The
+repository goes to `github.com/adilhtepe/q4asm`, private at first; making it public is
+the owner's step. This replaces the "no remote" of [D4](#d4); pushing stays something the
+owner asks for. The repository is in English. Attribution of AI work reads "Claude Code"
+only, without model names: the trailers of the commits made before the first push were
+rewritten to say so, which changed their hashes (nothing referred to them). Added for
+readers: a README and the overviews `architecture.md`, `model.md`, `hardware.md`,
+`performance.md` and `testing.md` with figures drawn by `tools/figures.py`; they explain
+and link, and the numbers stay owned by this file and [plan.md](plan.md). The systemd unit
+became a template without the paths of the development server.
 
