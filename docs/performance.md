@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D30), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D32), and those
 files own the numbers.
 
 ## Where it stands
@@ -14,13 +14,16 @@ files own the numbers.
 | A 430-token file written again with one name changed | 23.3 tokens/s | 50.9 |
 | New code | 16.3 | 31.0 |
 | Turkish prose | 15.4 | 25.8 |
+| A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
+| A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 59 to 73 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
 | Plain decoding, no drafts | | 21 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 26 to 31.
+second and more. New text runs at 26 to 31, and at 38 when the server generated similar
+text before, in any conversation ([D32](decisions.md#d32)).
 
 ## The limit is the memory bus
 

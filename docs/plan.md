@@ -27,6 +27,7 @@ Owner's goal: [D7](decisions.md#d7).
 | speculative decoding with the MTP block (same output) | 21-26 |
 | copy drafts, on text that repeats its context ([D17](decisions.md#d17)), K-quant kernels for several activations ([D18](decisions.md#d18)) | 40 on a file written again; 22-26 on new text |
 | per-token work of a batch on the worker threads ([D19](decisions.md#d19)) | 44.7 on a file written again; prompts 65 |
+| copy drafts from earlier answers of the server ([D32](decisions.md#d32)) | 38 on a task done before in another conversation, 56 on a request asked again |
 
 Where a token's time goes now (millions of cycles, about 147 in total): hyper-connection
 mixers 21, linear attention 50, full attention 12, feed-forward 40-46, output layer 15.

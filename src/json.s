@@ -559,14 +559,74 @@ esc_put:
     ret
 
 # Write rdx bytes at rsi to rdi as the inside of a JSON string (at most six times as
-# long).  Returns rdi = end.  Clobbers rax, rcx, rdx, rsi, r8.
+# long).  A byte that is not part of a UTF-8 character becomes U+FFFD: the model can
+# produce such bytes (a token that is the first half of a character, then one that does
+# not complete it), and what the server sends must be JSON.  Returns rdi = end.
+# Clobbers rax, rcx, rdx, rsi, r8.
 js_esc:
     add rdx, rsi
 1:  cmp rsi, rdx
     jae 9f
-    mov al, [rsi]
+    movzx eax, byte ptr [rsi]
+    cmp al, 0x80
+    jae 2f
     inc rsi
     call esc_put
+    jmp 1b
+2:  mov ecx, 1                      # bytes that must follow, and what the first of them may be
+    mov r8d, 0xbf80                 # (low byte: least, next byte: most)
+    cmp al, 0xc2
+    jb 7f
+    cmp al, 0xe0
+    jb 3f
+    mov ecx, 2
+    jne 21f
+    mov r8d, 0xbfa0
+21: cmp al, 0xed
+    jne 22f
+    mov r8d, 0x9f80
+22: cmp al, 0xf0
+    jb 3f
+    mov ecx, 3
+    jne 23f
+    mov r8d, 0xbf90
+23: cmp al, 0xf4
+    ja 7f
+    jne 3f
+    mov r8d, 0x8f80
+3:  lea rax, [rsi+rcx]
+    cmp rax, rdx
+    jae 7f
+    mov al, [rsi+1]
+    cmp al, r8b
+    jb 7f
+    shr r8d, 8
+    cmp al, r8b
+    ja 7f
+    cmp ecx, 2
+    jb 5f
+    mov al, [rsi+2]
+    and al, 0xc0
+    cmp al, 0x80
+    jne 7f
+    cmp ecx, 3
+    jb 5f
+    mov al, [rsi+3]
+    and al, 0xc0
+    cmp al, 0x80
+    jne 7f
+5:  inc ecx
+6:  mov al, [rsi]
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz 6b
+    jmp 1b
+7:  mov word ptr [rdi], 0xbfef      # not UTF-8: U+FFFD in its place
+    mov byte ptr [rdi+2], 0xbd
+    add rdi, 3
+    inc rsi
     jmp 1b
 9:  ret
 

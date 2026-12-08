@@ -29,6 +29,7 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 | A 430-token file written again with one name changed | 23.3 | 50.9 |
 | New code | 16.3 | 31.0 |
 | Turkish prose | 15.4 | 25.8 |
+| A task the server did before, in a new conversation | | 37.8 |
 | Prompt processing | 32 to 46 | 59 to 73 |
 
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. The llama.cpp server
@@ -46,7 +47,8 @@ against plain decoding by the test suite.
 server delivers 91.5 GB/s. That allows 31 passes a second and, with drafts, about 41
 tokens per second of new text if the arithmetic cost nothing. The 40 tokens per second
 the owner asked for are reached and passed where text repeats its context (edits, files
-written again), not on new text. [docs/performance.md](docs/performance.md) tells that
+written again) or what the server generated before, not on text that is new in both
+senses. [docs/performance.md](docs/performance.md) tells that
 story with its measurements.
 
 ## How it works
@@ -154,7 +156,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D30) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D32) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

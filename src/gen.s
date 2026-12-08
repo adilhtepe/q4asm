@@ -84,6 +84,11 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm cp_len, 8                    # drafts of its last round
 .lcomm cp_base, 8                   # index the drafts of this round were copied from
 .lcomm cp_round, 8                  # the drafts of this round are copies
+.equ CORP_BITS, 20
+.lcomm corp, 8                      # the tokens generated so far, in all conversations (1 << CORP_BITS of them, then
+.lcomm corp_n, 8                    # from the start again), and how many
+.lcomm corp_tab, 8                  # hash of 4 tokens -> index after their last occurrence there
+.lcomm cp_corp, 8                   # the running copy reads there, not in the sequence
 .globl ext_ids, ext_n
 .lcomm ext_ids, 64*4                # tokens the caller expects next (chat.s: the frame of a tool call)
 .lcomm ext_n, 8                     # their number; taken once by gen_next
@@ -104,6 +109,12 @@ gen_init:
     imul rdi, rdi, N_CK
     call alloc
     mov [rip+ck_mem], rax
+    mov edi, (1 << CORP_BITS)*4+64
+    call alloc
+    mov [rip+corp], rax
+    mov edi, (1 << CORP_BITS)*4
+    call alloc
+    mov [rip+corp_tab], rax
     mov rax, [rip+state_size]       # memory of the kept sequences (used as they grow)
     add rax, PK_STATE
     mov [rip+pk_ck], rax
@@ -937,13 +948,102 @@ ng_find:
 8:  xor eax, eax
 9:  ret
 
-# Copy up to rcx tokens of the sequence from index rdi on as drafts behind the token at
-# rbp; stops at the end of the sequence and in front of an end token (r14, r15).
-# -> rax = drafts written.  Clobbers rdx, rsi, r8.
+# ---- the corpus ----
+# A conversation often produces what another one produced: an agent that runs the same
+# task again in a new session, an answer that is asked for again.  The copy drafts above
+# find text of the sequence only, so every generated token also goes to one long list, and
+# when the sequence has no place to copy from, the list is asked.  As with every draft, a
+# wrong one costs time and never changes the text.
+
+# Slot of corp_tab for the four tokens that end at index rcx of the tokens at rsi -> rax.
+corp_slot:
+    mov eax, [rsi+rcx*4-12]
+    imul eax, eax, 0x9e3779b1
+    xor eax, [rsi+rcx*4-8]
+    imul eax, eax, 0x85ebca6b
+    xor eax, [rsi+rcx*4-4]
+    imul eax, eax, 0xc2b2ae35
+    xor eax, [rsi+rcx*4]
+    imul eax, eax, 0x27d4eb2f
+    shr eax, 32-CORP_BITS
+    ret
+
+# Append the rcx tokens at rsi.  A full list starts again; entries of corp_tab for what is
+# overwritten stay (corp_find checks what it reads).
+# Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
+corp_add:
+    mov rdi, [rip+corp]
+    mov rdx, [rip+corp_n]
+    lea rax, [rdx+rcx]
+    cmp rax, 1 << CORP_BITS
+    jbe 1f
+    xor edx, edx
+1:  test rcx, rcx
+    jz 4f
+2:  mov eax, [rsi]
+    mov [rdi+rdx*4], eax
+    cmp rdx, 3
+    jb 3f
+    mov r8, rsi
+    mov r9, rcx
+    mov rsi, rdi
+    mov rcx, rdx
+    call corp_slot
+    mov rsi, [rip+corp_tab]
+    lea ecx, [rdx+1]
+    mov [rsi+rax*4], ecx
+    mov rsi, r8
+    mov rcx, r9
+3:  inc rdx
+    add rsi, 4
+    dec rcx
+    jnz 2b
+4:  mov [rip+corp_n], rdx
+    ret
+
+# Where in the corpus did the last three committed tokens and the token at seq[seq_n]
+# occur?  -> rax = index there of the token that followed them, or 0.
+# Clobbers rcx, rdx, rsi, rdi.
+corp_find:
+    mov rcx, [rip+seq_n]
+    xor eax, eax
+    cmp rcx, 3
+    jb 9f
+    lea rsi, [rip+seq]
+    call corp_slot
+    mov rdi, [rip+corp_tab]
+    mov eax, [rdi+rax*4]
+    cmp rax, 4
+    jb 8f
+    cmp rax, [rip+corp_n]
+    jae 8f
+    mov rdi, [rip+corp]
+    mov edx, [rdi+rax*4-16]
+    cmp edx, [rsi+rcx*4-12]
+    jne 8f
+    mov edx, [rdi+rax*4-12]
+    cmp edx, [rsi+rcx*4-8]
+    jne 8f
+    mov edx, [rdi+rax*4-8]
+    cmp edx, [rsi+rcx*4-4]
+    jne 8f
+    mov edx, [rdi+rax*4-4]
+    cmp edx, [rsi+rcx*4]
+    je 9f
+8:  xor eax, eax
+9:  ret
+
+# Copy up to rcx tokens of the sequence (of the corpus when cp_corp is set) from index rdi
+# on as drafts behind the token at rbp; stops at the end of the sequence (the corpus) and
+# in front of an end token (r14, r15).  -> rax = drafts written.  Clobbers rdx, rsi, r8.
 cp_fill:
     lea rsi, [rip+seq]
     mov rdx, [rip+seq_n]
-    xor eax, eax
+    cmp qword ptr [rip+cp_corp], 0
+    je 0f
+    mov rsi, [rip+corp]
+    mov rdx, [rip+corp_n]
+0:  xor eax, eax
 1:  cmp rax, rcx
     jae 2f
     lea r8, [rdi+rax]
@@ -1048,7 +1148,10 @@ gen_next:
     je 21f
     mov qword ptr [rip+cp_src], -1
     lea rcx, [rip+seq]
-    cmp [rcx+rax*4], ebx
+    cmp qword ptr [rip+cp_corp], 0
+    je 220f
+    mov rcx, [rip+corp]
+220:cmp [rcx+rax*4], ebx
     jne 21f
     mov rcx, [rip+seq_n]            # the batch is built in place
     lea rbp, [rip+seq]
@@ -1084,6 +1187,11 @@ gen_next:
     add rsp, 16
     cmp rax, -1
     je 9f
+    mov rcx, [rip+seq_n]
+    lea rsi, [rip+seq]
+    lea rsi, [rsi+rcx*4-4]
+    mov ecx, 1
+    call corp_add
     mov rax, rbx
     jmp 9f
 4:  mov rax, [rip+seq_n]            # the batch is built in place: token, then drafts
@@ -1108,13 +1216,21 @@ gen_next:
 50: test r12, r12
     jnz 501f
     mov r13d, eax                   # the first draft: does a copy start with it?
+    mov qword ptr [rip+cp_corp], 0
     call ng_find
     test rax, rax
-    jz 500f
+    jz 503f
     lea rcx, [rip+seq]
     cmp [rcx+rax*4], r13d
+    je 504f
+503:call corp_find                  # not in this sequence: in what was generated before?
+    test rax, rax
+    jz 500f
+    mov rcx, [rip+corp]
+    cmp [rcx+rax*4], r13d
     jne 500f
-    mov [rip+cp_base], rax
+    mov qword ptr [rip+cp_corp], 1
+504:mov [rip+cp_base], rax
     mov rdi, rax
     mov ecx, 4
     call cp_fill
@@ -1204,7 +1320,9 @@ gen_next:
     mov qword ptr [rip+sp_cool], 24
     vmovss xmm0, [rip+g_06]
     vmovss [rip+sp_ema], xmm0
-82:
+82: mov rsi, rbp                    # what is committed goes to the corpus
+    lea rcx, [r13+1]
+    call corp_add
     lea rdi, [r13+1]
     call fwd_commit
     lea rdi, [r13+1]

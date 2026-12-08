@@ -734,3 +734,65 @@ T-SRV: the server runs with `-K 5`; after a conversation it is left alone until 
 file is there, killed with SIGKILL and started again: the conversation comes back with
 2,406 of 2,439 tokens from the cache and gives the same answer. Then the same with
 SIGTERM.
+
+<a id="d31"></a>**D31 - Bytes of the model that are not UTF-8 (2026-12-09).** A request
+for a Python script, at temperature 0, gave an answer that no JSON reader accepted: the
+model wrote a comment line of box-drawing characters as token 21910 (a space and the
+first two bytes of `─`) followed by token 54907 (eight whole `─`), where the third byte
+(token 222) should have come first. The server copied the bytes into the JSON string.
+
+It is the model, not the engine: `tests/ref.cpp` gives the same most likely token on the
+same ids, in one batch and token by token, and the llama.cpp server of the reference
+build generates the same two tokens for the same request (54907 with probability 0.94,
+222 with 0.04), with f32 and with f16 key and value caches. (The production server, with
+its own speculative decoding and a cached prefix, continued with 222 here; that is
+another computation of the state, not the plain decoding q4asm is measured against.)
+
+What changed is the writing of JSON strings (`js_esc`): a byte that is not part of a
+well-formed UTF-8 character is written as U+FFFD, which is what llama.cpp's server does
+when it serialises such a string. An unfinished character at the end of a stream chunk
+is still held back until the next token; it is replaced only
+when the next bytes show that it will not be completed.
+
+T-SRV: that request, streamed and not, is valid UTF-8 and the same text.
+
+<a id="d32"></a>**D32 - What vLLM does, and copy drafts from earlier answers
+(2026-12-09, the owner's request: read vLLM, try what it has).** vLLM
+(`vllm-project/vllm`, read on that day) was gone through for what could make this engine
+faster or more capable under its rule that the text stays that of plain decoding.
+
+| vLLM | Here |
+|---|---|
+| Continuous batching: the tokens of several requests in one step, a request joins and leaves between steps | Not built. It is the largest gain for several clients at once (a second token of a pass costs 37 to 40 Mcycles against 126 for a pass of its own), but every block would need its state per sequence. One request at a time with a queue ([D28](#d28)) stays. |
+| Suffix decoding: drafts from the longest match in the request's own text and in a list of earlier responses | The first half are the copy drafts ([D17](#d17)). The second half was built, below. |
+| Adaptive number of drafts from measured acceptance and the cost of a step | The copy drafts already grow 4, 9, 15 while they are accepted, the drafts of the MTP block have thresholds that were measured ([D24](#d24)) and a pause when few are accepted. Not changed. |
+| Verification of drafts by rejection sampling (same distribution, another sample) | Not taken: q4asm accepts a draft only when it is the token its own sampler picks with the random number of that position, so the text is the same, not only its distribution. |
+| Structured output: a grammar masks the logits; a draft that the grammar forbids is cut before the pass | Not built; `response_format` is not implemented. |
+| Prefix caching by hashed blocks, key/value offload to files | Covered by the checkpoints, the kept conversations and their file ([D25](#d25), [D30](#d30)). |
+| Chunked prefill only when another request waits | The same rule as the quantum of [D28](#d28). |
+
+**Built: the corpus.** Every generated token also goes to one list of 2^20 tokens (4 MB,
+then from the start again) with a table from four tokens to the place after their last
+occurrence (`corp_add`, `corp_find` in `gen.s`). When the sequence itself has no place to
+copy from, the list is asked; the condition is the one of the copy drafts (the draft of
+the MTP block must be the token that followed there), and so are the lengths. A draft is
+verified like every other, so the text does not change; T-SPEC and the checksums of the
+suites are the same.
+
+One server, the same task in different conversations, 400 tokens each at temperature 0,
+before and after:
+
+| Request | before | with the corpus |
+|---|---|---|
+| a script, first conversation | 31.3 tokens/s | 31.1 |
+| the same task, another system prompt (another conversation, another text) | 30.5 | 37.8 |
+| the first request again | 32.1 | 56.1 |
+| Turkish prose, nothing in common | 22.1 | 24.9 |
+| the task with two words changed | 31.5 | 38.2 |
+
+The texts are the same in both columns. The gain is where an agent does again what it
+did: a task repeated in a new session, an answer asked for again, code like code it
+wrote before. Text unlike anything generated before is not slower (the two runs of the
+Turkish text differ by the noise of the machine). The list is not written to the file of
+`-k`: a server that starts has none. On a server for several users the list would let
+one learn from timing what another was answered; this one serves a single owner.

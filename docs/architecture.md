@@ -237,7 +237,9 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   second draft is chained only when the first is at least 0.90 probable.
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
-  then 9, then 15 per pass while every draft is accepted.
+  then 9, then 15 per pass while every draft is accepted. When the sequence has no such
+  place, a list of everything the server generated before, in any conversation, is asked
+  in the same way (`corp_find`, [D32](decisions.md#d32)).
 
 The verifying pass computes every position with the same arithmetic, in the same order, as
 a pass for a single token would. The token the sampler picks at a position is the token

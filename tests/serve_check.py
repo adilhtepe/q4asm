@@ -209,6 +209,24 @@ case("stop string ends the answer before it",
      and full.startswith(c["message"]["content"]) and "four" in c["message"]["content"], repr(c["message"]["content"]))
 text, _, finish, _, done = stream(dict(q, stop="five"))
 case("stop string, streamed, gives the same text", text == c["message"]["content"] and finish == "stop" and done, repr(text))
+# The model answers this request with a token that is the first two bytes of a box-drawing
+# character and then a token that does not complete it (llama.cpp gives the same tokens).
+u8 = {"messages": [{"role": "system", "content": "You are a helpful assistant."},
+                   {"role": "user", "content": "Write a Python script that reads a CSV file of sales (date, region, "
+                    "product, amount) and prints the total per region and per month. Use argparse, handle a missing "
+                    "file and bad rows, and include a main guard."}], "temperature": 0, "max_tokens": 75}
+status, out = call("POST", "/v1/chat/completions", u8)
+try:
+    whole = json.loads(out.decode("utf-8"))["choices"][0]["message"]["content"]
+    ok = True
+except ValueError as e:
+    whole, ok = str(e), False
+case("an answer with a broken character is valid UTF-8", status == 200 and ok, "%d U+FFFD" % whole.count("\ufffd"))
+try:
+    text = stream(u8)[0]
+except ValueError as e:
+    text = str(e)
+case("and streamed it is the same text", ok and text == whole, repr(text[-30:]))
 a = chat(dict(tr, tool_choice="none"))
 m = a["choices"][0]
 case("tool_choice none: no call", not m["message"].get("tool_calls") and m["finish_reason"] in ("stop", "length"),

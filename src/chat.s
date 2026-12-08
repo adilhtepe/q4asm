@@ -966,7 +966,7 @@ flush_content:
     cmp rdx, rsi
     jbe 9f
     call utf8_cut                   # hold back an unfinished character at the end
-cmp rdx, rsi
+    cmp rdx, rsi
     jbe 9f
     push rsi
     push rdx
