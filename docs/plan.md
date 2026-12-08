@@ -54,7 +54,10 @@ With the attention rework of [D20](decisions.md#d20) (2026-12-08, same three req
 two runs, `tests/bench_requests.py`): generation 46.3 and 46.8, 26.4 and 27.1, 22.2 and 22.6
 tokens/s. The gain of D20 grows with the context: after a 3874-token prompt, prompt
 processing went from 58 to 66 tokens/s and generation from 19.8 to 22.6 tokens/s
-(`gen` on the command line, cycles of the forward passes). Through the server, a prompt of 14477
+(`gen` on the command line, cycles of the forward passes). After
+[D21](decisions.md#d21), later the same night and on a slower stretch of the server:
+46.5-46.8, 27.1-27.2 and 22.1-22.3 tokens/s; the build before it, alternating with it:
+46.2-46.3, 26.8 and 22.0. Through the server, a prompt of 14477
 tokens (`tests/bench_long.py`): 249 s, 58 tokens/s, then 300 tokens at 20.7 tokens/s; the
 same request again takes the prompt from the cache and generates at 22.0 tokens/s.
 
@@ -75,14 +78,11 @@ perplexity 4 to 13% higher ([D14](decisions.md#d14)).
 48 threads (both hardware threads of every core) were tried on a batch of 32: 13% slower
 than 24.
 
-Next, each worth about a percent (measured shares of the time of generation; the
-measures of [D21](decisions.md#d21) are behind us): (1) the work of one token between the
-products runs on the main thread (quantizing activations 2.3%, norms 1.9%, the rest of
-the feed-forward half 1.3%); (2) a Q8_0 kernel for several activations (a third of the
-processor time of a prompt, where the weights are read once for 32 tokens); (3) a rule
-for the second draft that uses the probability of that draft, since 0.90 for the first
-helps code and costs Turkish; (4) a kernel per segment instead of per product, so that
-products of different element types can share a job too (about 120 more jobs a pass).
+Next: nothing measured is left. The four remaining items were tried on 2026-12-08
+([D21](decisions.md#d21)); one was adopted. What still costs time and has no remedy in
+sight: the main thread waits about 9% of a pass for the last chunk of each product, the
+work of one token between the products takes about 8%, and the kernels reach 82-88% of
+the raw read speed of the memory.
 
 ## M4 slices and acceptance (fixed 2026-12-07, before the first comparison)
 

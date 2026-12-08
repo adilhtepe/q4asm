@@ -16,8 +16,9 @@ rng:        .quad 0x9e3779b97f4a7c15
 spec_on:    .quad 1                 # speculative decoding with the MTP block
 .globl sp_depth, sp_chain
 sp_depth:   .quad 2                 # most drafts per round (1 .. 3)
-sp_chain:   .float 0.99             # a further draft only after one at least this probable
+sp_chain:   .float 0.90             # a further draft only after one at least this probable
 sp_min:     .float 0.55             # a first draft below this probability is dropped
+sp_min2:    .float 0.45             # a further draft below this probability is left out
 sp_low:     .float 0.40             # running acceptance below this pauses drafting
 sp_ema:     .float 0.8              # running share of rounds whose first draft was right
 
@@ -340,11 +341,12 @@ gen_begin:
 # The next token of the sequence -> rax; -1 when the context is full.  rdi = first end
 # token id, rsi = second end token id: an end token is returned without being processed.
 # With spec_on, drafts are verified together with the token.  Drafts of the MTP block: up
-# to sp_depth of them, a further one only when the last round accepted all its drafts and
-# the draft before it is at least sp_chain probable.  Copy drafts: when the last four
-# tokens occurred before in the sequence and the MTP block's draft is the token that
-# followed them there, the 4 tokens that followed are the drafts; while every draft of a
-# round is accepted the copy goes on with 9 and then 15 a round.
+# to sp_depth of them, a further one only when the last round accepted all its drafts, the
+# draft before it is at least sp_chain probable and it is itself at least sp_min2 probable.
+# Copy drafts: when the last four tokens occurred before in the sequence and the MTP
+# block's draft is the token that followed them there, the 4 tokens that followed are the
+# drafts; while every draft of a round is accepted the copy goes on with 9 and then 15 a
+# round.
 # Each draft the target's own sample agrees with is a token that cost no pass of its own;
 # the tokens are those of plain sampling, because a batch computes each position exactly
 # as a single pass does.  Clobbers all caller-saved registers.
@@ -467,9 +469,15 @@ gen_next:
 500:mov eax, r13d
 501:vmovss xmm0, [rip+sp_p]
     test r12, r12
-    jnz 51f
+    jnz 502f
     vucomiss xmm0, [rip+sp_min]     # a flat first draft is not worth a wider pass
     jb 3b
+    jmp 51f
+502:vucomiss xmm0, [rip+sp_min2]    # nor is a flat further one: the round goes on with
+    jae 51f                         # the drafts before it
+    lea rdi, [r12+1]
+    call mtp_draft_end
+    jmp 60f
 51: mov [rbp+r12*4+4], eax
     inc r12
     inc qword ptr [rip+sp_drafts]

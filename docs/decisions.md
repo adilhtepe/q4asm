@@ -131,7 +131,8 @@ arithmetic as a single pass. Choices: the draft head computes only the first 655
 of the output layer (low ids are the frequent tokens; a miss costs speed only); with a
 positive temperature the draft is drawn with the random number the target will use at that
 position; a second draft is chained only on a run of accepted drafts and when the first
-is at least 0.99 probable; a first draft below 0.55 is dropped; when the running
+is at least 0.99 probable (since [D21](#d21): 0.90, and the second draft itself at least
+0.45); a first draft below 0.55 is dropped; when the running
 acceptance falls below 0.40 drafting pauses for 24 tokens. Measured: 67-87% of drafts
 accepted; generation 21-26 tokens/s against 20 plain. Deeper chains were slower on prose.
 The MTP cache holds, at every position, the pair (hidden state of the position before,
@@ -283,8 +284,36 @@ long one, with the state checksums unchanged. Measured and not adopted:
 - Multiplying f32 rows where they lie instead of copying them first: 2% on the router
   product alone, nothing overall.
 - The lossy option, see [D14](#d14).
-- Draft thresholds (300 greedy tokens each of an essay, of Turkish prose and of code,
-  alternating runs): a second draft after a first of probability 0.90 instead of 0.99
-  makes code 3% faster and Turkish 1% slower, the essay the same; a first draft from
-  0.45 instead of 0.55, three drafts instead of two, or both: no gain or slower. The
-  defaults stay. Acceptance of the drafts in these runs: essay 81%, Turkish 59%, code 87%.
+- Draft thresholds, first sweep (300 greedy tokens each of an essay, of Turkish prose and
+  of code, alternating runs): a second draft after a first of probability 0.90 instead of
+  0.99 makes code 3% faster and Turkish 1% slower, the essay the same; a first draft from
+  0.45 instead of 0.55, three drafts instead of two, or both: no gain or slower.
+  Acceptance of the drafts in these runs: essay 81%, Turkish 59%, code 87%.
+
+Third round, the four items the owner asked to have tried (2026-12-08):
+- Adopted, the rule for the second draft: it is made after a first draft of probability
+  0.90 (before: 0.99) and kept only if its own probability is at least 0.45 (`sp_chain`,
+  `sp_min2` in `gen.s`; before, a second draft was always kept). Against the old rule,
+  baseline measured six times: code 4.3% faster, the essay 0.7%, Turkish unchanged
+  (`gen` on raw prompts). Through the chat endpoint, the two builds alternating twice
+  (`tests/bench_requests.py`): 46.2 to 46.6, 26.8 to 27.1 and 22.0 to 22.2 tokens/s,
+  about 1% each. A floor of 0.60 to 0.90 costs Turkish 2%, because drafts of that
+  probability are often right there; three drafts instead of two change nothing. (The
+  numbers of the endpoint drift by 2-3% over a night on this server; only runs that
+  alternate compare.)
+- Not adopted, a kernel per segment so that tensors of different types share a job
+  (router, shared expert; q, k, v, indexer; q-k-v-z with beta-alpha): correct, 80 jobs a
+  pass less, but the larger bookkeeping per segment costs as much as the jobs save in
+  generation (within 0.5%) and makes a long prompt 4% slower.
+- Not adopted, a Q8_0 kernel for several activations: the single kernel spends 5.5
+  operations per 16 weights (load, sign, absolute value, two multiply-adds); sharing the
+  absolute values between activations saves none of them once the load of the stored
+  values is counted, and widening to 16 bits costs 6. Not written.
+- Not adopted, the divisions of the activation quantizer eight at a time: same values,
+  no measurable change (the quantizer is 2.3% of the main thread's time).
+- Found on the way: a `.lcomm` symbol ignores a `.balign` before it, so the words of the
+  thread pool (job sequence, both claims, the count of finished rows) lie on one cache
+  line, not on one each as `thread.s` reads. Putting each on its own line makes
+  generation no faster and tiny products slower (a thread then fetches three lines
+  instead of one), so the layout stays; but the speed of small products depends on such
+  placement: one more 8-byte variable in `blas.s` made a 1 MB product 3.5 times slower.

@@ -116,8 +116,8 @@ forward pass is in [plan.md](plan.md).
 - Version control: this directory gets its own local git repository, `build/` excluded
   ([D4](decisions.md#d4)), branch `main`. Commit every step that passes `make check` (owner's decision, 2026-12-08);
   no remote, no push, no pull requests.
-- Most of `src/` is not committed yet, so git cannot restore it. Before an edit made by a
-  script, run `tools/snap.sh <label>`: it packs the sources into `snapshots/`.
+- Before an edit made by a script, run `tools/snap.sh <label>`: it packs the sources into
+  `snapshots/`, so that work since the last commit survives a script that goes wrong.
 
 ## Workflow routing
 
