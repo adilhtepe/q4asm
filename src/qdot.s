@@ -7,9 +7,6 @@
 .equ Q8M_G, 4                       # activations a Q8R row is multiplied with while it is read
 .endif                              # (2 and 3 measured: slower from three and four tokens on)
 
-.equ MAX_SEG, 640                   # segments: {first row ptr, rows, pairs, first pair ptr}
-.equ MAX_PAIR, 1280                  # pairs: {y, q, d, bs}
-.equ N_SLOT, 576                     # activation slots: the experts take token * 8 + rank
 .equ SLOT_Q, 8192                   # bytes of int8 per slot
 .equ SLOT_D, 1024                   # bytes of scales per slot
 .equ PF_K, 768                     # and in the K kernels

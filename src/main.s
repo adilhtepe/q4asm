@@ -66,7 +66,7 @@ f_m90:      .float -90.0
 e_notensor: .asciz "q4asm: no tensor of that name\n"
 
 .bss
-.lcomm batch_ids, 64*4
+.lcomm batch_ids, TMAX*4
 .lcomm batch_n, 8
 
 .bss
@@ -101,6 +101,10 @@ _start:
     jb .Lusage
     mov rsi, [rbp+16]
     call parse_u64
+    test rax, rax                   # 1 .. TMAX: fwd collects the ids of a batch in batch_ids
+    jz .Lusage
+    cmp rax, TMAX
+    ja .Lusage
     mov [rip+batch_n], rax
     add rbp, 16
     sub rbx, 2

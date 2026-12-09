@@ -62,7 +62,7 @@ get slower.
 | Option | Meaning | Default |
 |---|---|---|
 | `-t <n>` | threads | 24 (one per core of the target server) |
-| `-b <n>` | tokens per batch for `fwd` | 1 |
+| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 64 | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3); 0 turns speculative decoding off | 2 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |

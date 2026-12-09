@@ -3,7 +3,7 @@
 
 .bss
 .balign 32
-.lcomm slot_x, 576*8                 # f32 vector of every activation slot (N_SLOT, qdot.s)
+.lcomm slot_x, N_SLOT*8              # f32 vector of every activation slot
 .globl prof, prof2
 .data
 .balign 8
@@ -22,7 +22,7 @@ mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread 
 .lcomm mv_jobno, 8                  # products since the start of the pass (set by the caller)
 .globl t_split, mv_split, node_split, mv_static, seg_split
 .lcomm t_split, MAX_TENSORS*8       # per tensor: rows of a matrix on node 0 (model_localize)
-.lcomm mv_split, 640*8              # per segment of the product: its rows on node 0
+.lcomm mv_split, MAX_SEG*8           # per segment of the product: its rows on node 0
 .lcomm warm_new, 8                  # regions of the list being built
 .lcomm warm_tab, WARM_JOBS*WARM_E       # per product of a pass: start and bytes of its first
                                     # tensor on each node, as warm_p has them
@@ -233,7 +233,7 @@ mv_act:
 # rdi = tensor entry, rsi = first row, rdx = row count.  Clobbers rax, rcx, rsi.
 mv_seg:
     mov rax, [rip+mv_nseg]
-    cmp rax, 640
+    cmp rax, MAX_SEG
     jae 3f
     mov rcx, rax
     shl rcx, 5
@@ -287,7 +287,7 @@ seg_split:
 # Clobbers rax, rcx, rdx, r8.
 mv_pair:
     mov rax, [rip+mv_npair]
-    cmp rax, 1280
+    cmp rax, MAX_PAIR
     jae 3f
     mov rcx, rax
     shl rcx, 5

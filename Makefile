@@ -62,6 +62,7 @@ check-chat: q4asm build/venv/ok need-model
 	build/venv/bin/python tests/chat_check.py ./q4asm $(GGUF)
 # T-BATCH: a batch computes every position exactly as a single pass does.
 IDS48 := 760,6511,314,9338,369,11751,13,561,6511,314,9564,369,19241,13,561,6511,314,14898,369,21047,13,561,6511,314,17163,369,23327,13,561,220,21,20956,9197,30183,1110,1850,37705,17972,79084,81099,12102,11495,10589,36346,7613,291,2176,198
+IDS100 := $(IDS48),$(IDS48),760,6511,314,9338
 check-batch: q4asm need-model
 	./q4asm -b 1 -l fwd build/batch1.bin $(IDS48) $(GGUF) > /dev/null
 	./q4asm -b 5 -l fwd build/batch5.bin $(IDS48) $(GGUF) > /dev/null
@@ -70,7 +71,10 @@ check-batch: q4asm need-model
 	cmp build/batch1.bin build/batch5.bin
 	cmp build/batch1.bin build/batch16.bin
 	cmp build/batch1.bin build/batch48.bin
-	@echo "T-BATCH: logits of batches of 1, 5, 16 and 48 are identical"
+	./q4asm -b 1 -l fwd build/batch1x.bin $(IDS100) $(GGUF) > /dev/null
+	./q4asm -b 64 -l fwd build/batch100.bin $(IDS100) $(GGUF) > /dev/null
+	cmp build/batch1x.bin build/batch100.bin
+	@echo "T-BATCH: logits of batches of 1, 5, 16, 48 and 64 + 36 are identical"
 # T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
 check-spec: q4asm need-model
 	python3 tests/spec_check.py ./q4asm $(GGUF) $(if $(MTP),-M $(MTP))

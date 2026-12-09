@@ -6,7 +6,6 @@
 .equ HCD, 8192                      # 4 residual streams
 .equ N_LAYER, 40                    # trunk blocks
 .equ N_BLK, 41                      # with the MTP draft block (index 40)
-.equ TMAX, 64                       # tokens per batch
 .equ N_SETS, 17                     # state sets: batches of up to 16 tokens keep every version
 .equ LT_SHIFT, 9                    # 64 tensor slots of 8 bytes per layer
 .equ N_SFX, 43

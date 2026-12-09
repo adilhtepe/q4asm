@@ -41,7 +41,7 @@
 # Tokens a batch of a prompt may have -> rax: TMAX (64), or 32 while the other fiber has a
 # request, which then waits for half as long for its next pass.  Clobbers rcx, rdx.
 fb_feed_max:
-    mov eax, 64
+    mov eax, TMAX
     cmp qword ptr [rip+fb_on], 0
     je 9f
     mov rcx, [rip+fb_cur]
