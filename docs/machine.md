@@ -125,7 +125,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
   measurement: look at `top` first and measure when the framework is quiet. A restart of
   the unit used to lose the conversations it holds; since build e6498cd it writes them to
   `~/.local/state/q4asm/kept.bin` when it is stopped and reads them when it starts
-  (`-k`, [D25](decisions.md#d25); measured through the framework: 277 s for a new prompt of 17,668 tokens, 11 s for the next turn after a restart of the unit). Since build 95689bd the unit runs with `-K 600`: after ten idle minutes the file is written too ([D30](decisions.md#d30)), so a kill or a crash loses only what came after the last such writing. Since build 89c022b it runs with `-M` and the updated draft block ([D39](decisions.md#d39)); the file of kept conversations written before that start was not read, because its identity includes the files of the model. Without a file the next
+  (`-k`, [D25](decisions.md#d25); measured through the framework: 277 s for a new prompt of 17,668 tokens, 11 s for the next turn after a restart of the unit). Since build 95689bd the unit runs with `-K 600`: after ten idle minutes the file is written too ([D30](decisions.md#d30)), so a kill or a crash loses only what came after the last such writing. Since build 89c022b it runs with `-M` and the updated draft block ([D39](decisions.md#d39)); the file of kept conversations written before that start was not read, because its identity includes the files of the model. Since build 123829f the draft head is a matrix of its own, half on each socket ([D40](decisions.md#d40)); the file of kept conversations stays valid across that change (same files, same state). Without a file the next
   prompt of every session is processed from its start: with prompts of 40,000 tokens
   that is ten minutes each.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
@@ -194,7 +194,7 @@ values come from measurements on this server and would have to be found again on
 | `PF_K` | 768 bytes | `src/qdot.s` | the same for the Q4_K, Q5_K and Q6_K kernels; 1536 measured slightly slower with drafts, [D22](decisions.md#d22) |
 | `ATT_CH` | 128 cells | `src/defs.inc` | cells per row of the attention score job |
 | value slices gathered | 32 dimensions | `attn_v_job`, `src/model.s` | avoids the 1024-byte stride that maps to 32 of the 512 sets of L2 |
-| `mtp_rows` | 65,536 | `src/model.s` | rows of the output layer the draft head computes |
+| `mtp_rows` | 65,536 | `src/model.s` | rows of the output layer the draft head computes; copied at load into a matrix of their own, 110 MB, split over the sockets ([D40](decisions.md#d40)) |
 | `sp_depth`, `sp_chain`, `sp_min`, `sp_min2`, `sp_low` | 2, 0.90, 0.55, 0.45, 0.40 | `src/gen.s` | drafts per round and the probabilities that gate them: a draft costs about 20 ms of arithmetic here, a saved pass 47 ms, [D13](decisions.md#d13), [D21](decisions.md#d21) |
 | batch threshold for per-token work on the workers | 4 tokens | `tok_par`, `src/model.s` | below it the hand-out costs more than it saves, [D19](decisions.md#d19) |
 | `N_SETS`, `N_CK` | 17, 16 | `src/model.s`, `src/gen.s` | state versions per batch and checkpoints kept, 66 MB each: about 2.2 GB |
