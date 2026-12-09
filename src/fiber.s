@@ -36,7 +36,21 @@
 .lcomm fb_joint, 8                  # passes that carried two requests (since the program started)
 
 .text
-.globl fb_init, fb_switch, fwd_run
+.globl fb_init, fb_switch, fwd_run, fb_feed_max
+
+# Tokens a batch of a prompt may have -> rax: TMAX (64), or 32 while the other fiber has a
+# request, which then waits for half as long for its next pass.  Clobbers rcx, rdx.
+fb_feed_max:
+    mov eax, 64
+    cmp qword ptr [rip+fb_on], 0
+    je 9f
+    mov rcx, [rip+fb_cur]
+    xor rcx, 1
+    lea rdx, [rip+fb_state]
+    cmp qword ptr [rdx+rcx*8], 0
+    je 9f
+    mov eax, 32
+9:  ret
 
 # Make fiber 1: its twin memory, its stack, and its buffers and sequence (the routines that
 # made those of fiber 0 run again, on its statics).  Call once, when fiber 0 is ready.

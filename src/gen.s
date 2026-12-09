@@ -890,9 +890,10 @@ gen_feed:
     test rax, rax
     jnz 7f
 11: mov rbx, r13
-    cmp rbx, 32
+    call fb_feed_max                # 64 tokens a batch, 32 while another request runs
+    cmp rbx, rax
     jbe 2f
-    mov ebx, 32
+    mov rbx, rax
 2:  mov rax, [rip+seq_n]            # do not run past the next checkpoint position
     and eax, CK_STEP-1
     neg rax

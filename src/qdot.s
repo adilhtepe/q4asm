@@ -9,7 +9,7 @@
 
 .equ MAX_SEG, 640                   # segments: {first row ptr, rows, pairs, first pair ptr}
 .equ MAX_PAIR, 1280                  # pairs: {y, q, d, bs}
-.equ N_SLOT, 320                     # activation slots
+.equ N_SLOT, 576                     # activation slots: the experts take token * 8 + rank
 .equ SLOT_Q, 8192                   # bytes of int8 per slot
 .equ SLOT_D, 1024                   # bytes of scales per slot
 .equ PF_K, 768                     # and in the K kernels
@@ -185,7 +185,7 @@ mv_rows:
     mov rax, [rip+mv_kern_m]        # several activations and a kernel that takes them
     test rax, rax                   # together: one call, then the post-op per activation
     jz 3f
-    mov r11, [rsp+64]
+63: mov r11, [rsp+64]
     cmp r11, 2
     jb 3f
     cmp qword ptr [rip+mv_type], GT_Q8R
@@ -194,8 +194,9 @@ mv_rows:
     jbe 61f                         # hide behind the wait for memory, and get a pass each
     mov r11d, Q8M_G
     jmp 61f
-60: cmp r11, 32                     # its frame holds 32 accumulators
-    ja 3f
+60: cmp r11, 32                     # its frame holds 32 accumulators: more in groups of 32
+    jbe 61f
+    mov r11d, 32
 61: mov [rsp+136], r11
     lea rbp, [rsp+80]
     mov r12, [rsp+48]
@@ -229,6 +230,10 @@ mv_rows:
     jnz 6b
 62: cmp qword ptr [rsp+64], 0
     je 4f
+    cmp qword ptr [rip+mv_type], GT_Q8R
+    je 3f                           # (Q8R: the rest a pass each)
+    mov rax, [rip+mv_kern_m]
+    jmp 63b
 3:  mov rcx, [rsp+72]
     mov rax, [rcx]
     mov [rsp+96], rax

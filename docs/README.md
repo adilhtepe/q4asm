@@ -26,7 +26,7 @@ These are the authoritative sources. The overviews above explain and link to the
 | Document | What it owns |
 |---|---|
 | [../SPEC.md](../SPEC.md) | The mathematics of the forward pass, read from llama.cpp's implementation, with what could not be determined (section 14) |
-| [decisions.md](decisions.md) | Decisions D1 to D37: what was chosen, why, and what was measured, including what was tried and rejected |
+| [decisions.md](decisions.md) | Decisions D1 to D38: what was chosen, why, and what was measured, including what was tried and rejected |
 | [plan.md](plan.md) | Milestones M1 to M8, measured results, acceptance criteria of the forward pass, open items |
 | [standards.md](standards.md) | Engineering rules R1 to R6 |
 | [agent-engineering.md](agent-engineering.md) | The map of sources for work on the code: code map, test identities, environment, workflow |

@@ -30,7 +30,7 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 | New code | 16.3 | 31.0 |
 | Turkish prose | 15.4 | 25.8 |
 | A task the server did before, in a new conversation | | 37.8 |
-| Prompt processing | 32 to 46 | 59 to 73 |
+| Prompt processing | 32 to 46 | 53 to 77 |
 
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
@@ -156,7 +156,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D37) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D38) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

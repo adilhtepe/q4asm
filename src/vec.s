@@ -6,7 +6,7 @@
 v1:         .float 1.0
 
 .text
-.globl rms_norm, vec_silu, vec_sigmoid, vec_scale, vec_copy, tensor_f32, f16_round, swiglu, vec_mul
+.globl rms_norm, rms_norm4, vec_silu, vec_sigmoid, vec_scale, vec_copy, tensor_f32, f16_round, swiglu, vec_mul
 
 # y[i] = x[i] * s [* g[i]] with s = 1 / sqrtf(mean(x^2) + eps); the sum of squares is taken
 # in double precision, as ggml does.  rsi = x, rdx = y (may be x), rcx = n (multiple of 8),
@@ -24,6 +24,7 @@ rms_norm:
     add rax, 8
     cmp rax, rcx
     jb 1b
+rms_fin:                            # the sums in ymm1 and ymm2 -> the scale, applied
     vaddpd ymm1, ymm1, ymm2
     vextractf128 xmm2, ymm1, 1
     vaddpd xmm1, xmm1, xmm2
@@ -52,6 +53,69 @@ rms_norm:
     add rax, 8
     cmp rax, rcx
     jb 3b
+    ret
+
+# rms_norm of four vectors one after the other in memory (x, y and g each four times rcx
+# elements), each with exactly the arithmetic of rms_norm: the four sums of squares run
+# side by side, which keeps the adders busy where one sum waits for its last addition.
+# Clobbers rax, rsi, rdx, r8, r9, r10, r11, ymm0-ymm3, ymm6, ymm8-ymm15.
+rms_norm4:
+    vmovaps xmm6, xmm0
+    lea r9, [rsi+rcx*4]
+    lea r10, [r9+rcx*4]
+    lea r11, [r10+rcx*4]
+    vxorpd ymm8, ymm8, ymm8
+    vxorpd ymm9, ymm9, ymm9
+    vxorpd ymm10, ymm10, ymm10
+    vxorpd ymm11, ymm11, ymm11
+    vxorpd ymm12, ymm12, ymm12
+    vxorpd ymm13, ymm13, ymm13
+    vxorpd ymm14, ymm14, ymm14
+    vxorpd ymm15, ymm15, ymm15
+    xor eax, eax
+1:  vcvtps2pd ymm0, xmmword ptr [rsi+rax*4]
+    vcvtps2pd ymm1, xmmword ptr [rsi+rax*4+16]
+    vcvtps2pd ymm2, xmmword ptr [r9+rax*4]
+    vcvtps2pd ymm3, xmmword ptr [r9+rax*4+16]
+    vmulpd ymm0, ymm0, ymm0
+    vmulpd ymm1, ymm1, ymm1
+    vmulpd ymm2, ymm2, ymm2
+    vmulpd ymm3, ymm3, ymm3
+    vaddpd ymm8, ymm8, ymm0
+    vaddpd ymm9, ymm9, ymm1
+    vaddpd ymm10, ymm10, ymm2
+    vaddpd ymm11, ymm11, ymm3
+    vcvtps2pd ymm0, xmmword ptr [r10+rax*4]
+    vcvtps2pd ymm1, xmmword ptr [r10+rax*4+16]
+    vcvtps2pd ymm2, xmmword ptr [r11+rax*4]
+    vcvtps2pd ymm3, xmmword ptr [r11+rax*4+16]
+    vmulpd ymm0, ymm0, ymm0
+    vmulpd ymm1, ymm1, ymm1
+    vmulpd ymm2, ymm2, ymm2
+    vmulpd ymm3, ymm3, ymm3
+    vaddpd ymm12, ymm12, ymm0
+    vaddpd ymm13, ymm13, ymm1
+    vaddpd ymm14, ymm14, ymm2
+    vaddpd ymm15, ymm15, ymm3
+    add rax, 8
+    cmp rax, rcx
+    jb 1b
+    vmovapd ymm1, ymm8
+    vmovapd ymm2, ymm9
+    call 2f
+    vmovapd ymm1, ymm10
+    vmovapd ymm2, ymm11
+    call 2f
+    vmovapd ymm1, ymm12
+    vmovapd ymm2, ymm13
+    call 2f
+    vmovapd ymm1, ymm14
+    vmovapd ymm2, ymm15
+2:  vmovaps xmm0, xmm6              # one vector: scale and weights, then to the next
+    call rms_fin
+    lea rsi, [rsi+rcx*4]
+    lea rdx, [rdx+rcx*4]
+    lea r8, [r8+rcx*4]
     ret
 
 # x[i] = silu(x[i]).  rsi = x, rcx = n > 0.  Clobbers rax, rcx, rsi, ymm0-ymm4.

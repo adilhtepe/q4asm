@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D37), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D38), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,7 +16,7 @@ files own the numbers.
 | Turkish prose | 15.4 | 25.8 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 59 to 73 |
+| Prompt processing | 32 to 46 | 53 to 77 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
 | Plain decoding, no drafts | | 21 passes/s |
 

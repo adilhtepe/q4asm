@@ -6,7 +6,7 @@
 .equ HCD, 8192                      # 4 residual streams
 .equ N_LAYER, 40                    # trunk blocks
 .equ N_BLK, 41                      # with the MTP draft block (index 40)
-.equ TMAX, 32                       # tokens per batch
+.equ TMAX, 64                       # tokens per batch
 .equ N_SETS, 17                     # state sets: batches of up to 16 tokens keep every version
 .equ LT_SHIFT, 9                    # 64 tensor slots of 8 bytes per layer
 .equ N_SFX, 43
@@ -181,7 +181,7 @@ e_ctx:      .asciz "q4asm: the context is limited to 98304 tokens\n"
 e_tok:      .asciz "q4asm: token id is outside the vocabulary\n"
 e_route:    .asciz "q4asm: the expert file is too short or names an expert above 255\n"
 e_exptype:  .asciz "q4asm: the expert gate and up tensors differ in type\n"
-e_batch:    .asciz "q4asm: a batch holds 1 to 32 tokens\n"
+e_batch:    .asciz "q4asm: a batch holds 1 to 64 tokens\n"
 e_commit:   .asciz "q4asm: internal error: a long batch must be committed whole\n"
 e_dump:     .asciz "q4asm: cannot write the dump file\n"
 s_blk:      .ascii "blk."
@@ -285,6 +285,16 @@ WSF logits, VOCAB_MAX*4
     add rax, \off
     mov [rip+mw_ptr], rax
     mov qword ptr [rip+mw_len], \len
+.endm
+# The same for the norm weights of the next mixer (tensor entry in rax; only f32 weights
+# are read where they lie).  Clobbers rax.
+.macro NWARM
+    cmp dword ptr [rax+T_TYPE], GT_F32
+    jne .Lnw\@
+    mov rax, [rax+T_DATA]
+    mov [rip+mw2_ptr], rax
+    mov qword ptr [rip+mw2_len], HCD*4
+.Lnw\@:
 .endm
 .macro TPAR_END
     ret
@@ -397,9 +407,8 @@ ws_base:    .space 8                # the workspace of the first of them (during
 mtp_tok:    .space 8
 mtp_tok2:   .space 8
 mtp_p:      .space 8
-.balign 64
-mtp_hs:     .space HCD*4
-mtp_h:      .space (TMAX+1)*HCD*4   # hidden states for the MTP block, see mtp_fill
+mtp_hs:     .space 8                # -> HCD*4 bytes, see mtp_draft
+mtp_h:      .space 8                # -> (TMAX+1)*HCD*4: hidden states for the MTP block, see mtp_fill
 .balign 64
 mcx_end:
 mcx1:       .space mcx_end - mcx
@@ -635,6 +644,18 @@ model_init:
     mov edi, TMAX*(MAX_CTX/4)*4
     call alloc
     mov [rip+q_scores], rax
+    mov edi, (TMAX+1)*HCD*4         # the hidden states for the MTP block, both sequences
+    call alloc
+    mov [rip+mtp_h], rax
+    mov edi, (TMAX+1)*HCD*4
+    call alloc
+    mov [rip+mcx1+(mtp_h-mcx)], rax
+    mov edi, HCD*4
+    call alloc
+    mov [rip+mtp_hs], rax
+    mov edi, HCD*4
+    call alloc
+    mov [rip+mcx1+(mtp_hs-mcx)], rax
     xor r12d, r12d                  # the second sequence: its caches (memory is used as
 12: lea rcx, [rip+st_a]             # far as it grows) and its sets
     cmp qword ptr [rcx+r12*8], 0
@@ -1311,17 +1332,12 @@ hc_mix:
     mov [rip+gam_p], rax
     mov [rip+tp_b], r13
     TPAR_BEGIN
-    xor ebx, ebx
-1:  lea rsi, [rbp+O_R+rbx*4]
-    lea rdx, [rbp+O_xn+rbx*4]
-    mov rax, [rip+gam_p]
-    lea r8, [rax+rbx*4]
+    lea rsi, [rbp+O_R]              # the four streams, each with its own norm
+    lea rdx, [rbp+O_xn]
+    mov r8, [rip+gam_p]
     mov ecx, D
     vmovss xmm0, [rip+f_eps]
-    call rms_norm
-    add rbx, D
-    cmp rbx, HCD
-    jb 1b
+    call rms_norm4
     DUMPW d_hc_norm, xn, HCD
     TPAR_END
     mov rdi, r13
@@ -1721,7 +1737,18 @@ ffn:
     mov edx, O_ex
     xor ecx, ecx
     MWARM O_R, 2*HCD*4              # the combine and the next mixer: R and xn
-    call prod_dense
+    mov rax, [rip+cur_il]           # and its norm weights: of the next block, or the head's
+    inc rax
+    cmp rax, N_LAYER
+    ja 15f
+    jb 14f
+    mov rax, [rip+g_tab+16]
+    jmp 16f
+14: shl rax, LT_SHIFT                # (rcx is the post-op of the product: 0)
+    lea r8, [rip+ltab]
+    mov rax, [r8+rax+X_HAN*8]
+16: NWARM
+15: call prod_dense
     TPAR_BEGIN
     vmovss xmm0, [rbp+O_sgate]
     call sigmoidf
@@ -1839,6 +1866,8 @@ lin_attn:
     mov edx, O_bo
     xor ecx, ecx
     MWARM O_R, 2*HCD*4
+    LT rax, X_HFN                   # and the norm weights of the next mixer
+    NWARM
     call prod_dense
     TLOOP
     DUMPW d_lout, bo, D
@@ -2528,6 +2557,8 @@ full_attn:
     mov edx, O_bo
     xor ecx, ecx
     MWARM O_R, 2*HCD*4
+    LT rax, X_HFN                   # and the norm weights of the next mixer
+    NWARM
     call prod_dense
     TLOOP
     DUMPW d_aout, bo, D
@@ -3557,7 +3588,7 @@ mtp_in_a:
     mov r8, [rip+mtp_gh]
     mov rsi, r12
     shl rsi, 15
-    lea rax, [rip+mtp_h]
+    mov rax, [rip+mtp_h]
     add rsi, rax
     lea rdx, [rbp+O_xn]
     mov ecx, HCD
@@ -3596,7 +3627,7 @@ mtp_keep:
     lea rsi, [rbp+O_R]
     lea rdi, [r12+1]
     shl rdi, 15
-    lea rax, [rip+mtp_h]
+    mov rax, [rip+mtp_h]
     add rdi, rax
     mov ecx, HCD
     rep movsd
@@ -3679,9 +3710,9 @@ mtp_fill:
 # one the next token pairs with.  Clobbers rcx, rsi, rdi.
 mtp_commit:
     shl rdi, 15
-    lea rsi, [rip+mtp_h]
+    mov rsi, [rip+mtp_h]
     add rsi, rdi
-    lea rdi, [rip+mtp_h]
+    mov rdi, [rip+mtp_h]
     mov ecx, HCD
     rep movsd
     ret
@@ -3705,13 +3736,13 @@ mtp_draft:
     jz 3f
     cmp r14, 1
     jne 4f
-    lea rsi, [rip+mtp_h]            # keep the true hidden state while the chain runs
-    lea rdi, [rip+mtp_hs]
+    mov rsi, [rip+mtp_h]            # keep the true hidden state while the chain runs
+    mov rdi, [rip+mtp_hs]
     mov ecx, HCD
     rep movsd
 4:  mov rsi, [rip+ws_base]          # the block's output of the previous step
     add rsi, O_R
-    lea rdi, [rip+mtp_h]
+    mov rdi, [rip+mtp_h]
     mov ecx, HCD
     rep movsd
     add [rip+n_past], r14
@@ -3809,8 +3840,8 @@ mtp_draft:
 mtp_draft_end:
     cmp rdi, 2
     jb 1f
-    lea rsi, [rip+mtp_hs]
-    lea rdi, [rip+mtp_h]
+    mov rsi, [rip+mtp_hs]
+    mov rdi, [rip+mtp_h]
     mov ecx, HCD
     rep movsd
 1:  ret
@@ -4118,7 +4149,7 @@ state_save:
     mov rsi, [rax+40*8]
     mov ecx, 32*128*4/8
     rep movsq
-    lea rsi, [rip+mtp_h]
+    mov rsi, [rip+mtp_h]
     mov ecx, HCD*4/8
     rep movsq
     mov rax, [rip+prev1]
@@ -4145,7 +4176,7 @@ state_restore:
     mov rdi, [rax+40*8]
     mov ecx, 32*128*4/8
     rep movsq
-    lea rdi, [rip+mtp_h]
+    mov rdi, [rip+mtp_h]
     mov ecx, HCD*4/8
     rep movsq
     mov rax, [rsi]
@@ -4240,7 +4271,7 @@ model_reset:
     xor eax, eax
     mov ecx, SET_SIZE/8
     rep stosq
-    lea rdi, [rip+mtp_h]
+    mov rdi, [rip+mtp_h]
     mov ecx, HCD*4/8
     rep stosq
     mov qword ptr [rip+n_past], 0

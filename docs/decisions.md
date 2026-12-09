@@ -940,7 +940,7 @@ Tried and dropped, every result the same as before:
   of 8, 16 and 32: 193, 139 and 119 thousand million cycles (same state checksum). The
   step from 16 to 32 came mostly from linear attention, whose batches above 16 keep no
   state versions; 32 to 64 would bring the experts' shared reads only, an estimated 3% from
-  the same timers. Not done.
+  the same timers. Done afterwards at the owner's word, [D38](#d38): 3.8%.
 
 So the speed of a pass is not where it can be won cheaply any more: the gaps are many
 small serial pieces, each a percent or less of a pass.
@@ -987,3 +987,35 @@ Requests without tools are not touched, and in the free text before a call the s
 asks the reader only about the tokens that change something (the end, `<tool_call>`,
 `</tool_call>`). T-SRV: a function the tool list does not have, a parameter the user
 waives, and `parallel_tool_calls` false.
+
+<a id="d38"></a>**D38 - Prompt batches of 64, and the norms of the stream mixer (2026-12-09,
+the owner's choice from the list of small gains after D36).** Two changes, every result
+bit for bit the same (state checksums of all suites; T-BATCH now also compares a batch of
+48 tokens with batches of 1, 5 and 16):
+
+- A prompt is processed 64 tokens a batch instead of 32 (`TMAX` in `model.s`). An expert
+  that several tokens of a batch chose is unpacked once for all of them, and a batch has
+  its fixed costs (the output layer for the last token, the gaps between the jobs) half
+  as often. What had to grow with it: the activation slots of the products (the experts
+  number them token * 8 + rank, 512 for 64 tokens), the workspaces (64 of them, 90 MB),
+  and the hidden states the draft block keeps per token, which now have memory of their
+  own instead of lying in the block of a sequence (so `model_swap` of [D34](#d34) copies
+  a few hundred bytes). The K kernels for several activations take at most 32; a segment
+  with more is now done 32 at a time instead of one activation at a time. While the
+  other fiber has a request ([D35](#d35)) prompts keep batches of 32, so that its tokens
+  do not wait twice as long.
+- The stream mixer (`hc_mix`) normalizes four streams before its first product; that
+  was the longest gap between two jobs of a pass ([D36](#d36): 24.9 us, 10.7 of it the
+  norm, whose weights came from memory). The main thread now fetches the next mixer's
+  norm weights after its part of the product before it (a second region beside
+  `mw_ptr`, `NWARM`), and the four sums of squares run side by side (`rms_norm4`), each
+  with the arithmetic of `rms_norm`.
+
+Measured, old and new build alternating, three runs each: a prompt of about 2,900 tokens
+(`gen 1`) 118.8 to 119.3 thousand million cycles before, 114.2 to 115.0 after (3.8%
+less); 200 tokens of plain decoding 24.9 to 25.5 before, 24.6 to 25.4 after, the mixer
+section 10% shorter in every run (1.4% of a pass). Through the server, fresh server each
+time, the build before and this one: prompts of 980, 45 and 44 tokens 13.4, 0.90 and
+0.63 s before, 12.8, 0.85 and 0.59 s after (72.9 to 76.8 tokens/s on the long one);
+generation 55.2 to 56.0 tokens/s on the rewrite, 31.0 to 31.2 on new code, 25.2 to 25.3
+on Turkish.

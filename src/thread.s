@@ -62,7 +62,9 @@ aux_seen:   .skip (AUX_HELPERS+1)*128   # per helper: the last hand-out it has l
 prof_sec:   .skip 8                 # 0 .. 5 = P_HC .. P_PLE, 6 = the rest
 prof_sj:    .skip 7*8               # cycles inside jobs, per section
 job_t0:     .skip 8
-.globl mw_ptr, mw_len
+.globl mw_ptr, mw_len, mw2_ptr, mw2_len
+mw2_ptr:    .skip 8                 # and a second such region (the norm weights of the next
+mw2_len:    .skip 8                 # mixer), outside the workspaces
 mw_ptr:     .skip 8                 # memory the main thread fetches after its part of the
 mw_len:     .skip 8                 # next row job (bytes, 0 = none); set by the caller
 .balign 128
@@ -533,7 +535,17 @@ pool_rows:
     add rax, 128
     sub rcx, 128
     ja 8b
-7:  PROF_ON P_WAIT
+7:  mov rcx, [rip+mw2_len]
+    test rcx, rcx
+    jz 71f
+    mov rax, [rip+mw2_ptr]
+    mov qword ptr [rip+mw2_len], 0
+72: prefetcht0 [rax]
+    prefetcht0 [rax+64]
+    add rax, 128
+    sub rcx, 128
+    ja 72b
+71: PROF_ON P_WAIT
     cmp qword ptr [rip+dyn_chunk], 0
     je 6f
 1:  mov rax, [rip+dyn_total]

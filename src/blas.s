@@ -3,7 +3,7 @@
 
 .bss
 .balign 32
-.lcomm slot_x, 320*8                 # f32 vector of every activation slot
+.lcomm slot_x, 576*8                 # f32 vector of every activation slot (N_SLOT, qdot.s)
 .globl prof, prof2
 .data
 .balign 8

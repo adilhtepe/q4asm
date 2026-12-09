@@ -80,7 +80,7 @@ sequenceDiagram
     T->>G: prompt tokens
     G->>G: bring back a kept conversation if the prompt continues one,<br/>keep the common prefix, or go back to a state checkpoint
     loop the rest of the prompt, in batches
-        G->>M: fwd_batch (up to 32 tokens)
+        G->>M: fwd_batch (up to 64 tokens)
     end
     loop until end of turn or max_tokens
         G->>M: fwd_batch (the token and its drafts)
