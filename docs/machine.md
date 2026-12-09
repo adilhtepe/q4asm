@@ -88,6 +88,7 @@ Ubuntu), GNU Make 4.4.1, g++ 15.2.0 (for `tests/ref.cpp` only), Python 3.14.4.
 |---|---|
 | This repository | `/home/claude/llama.cpp-ivy-bridge/output/goal40/asm-engine` (inside the git-ignored `output/` directory of a llama.cpp fork; the fork's own instructions do not govern this program) |
 | The model | `/opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf` (24,719,106,144 bytes) and `...-00002-of-00002.gguf` (11,520,258,240 bytes) |
+| Qwen's updated draft block (2026-12-07, [D39](decisions.md#d39)) | `/data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` (1,685,523,936 bytes, Unsloth's `MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf`), served with `-M`; its Q8_0 version `/data/nvme/models/qwen4-35b-a3b-mtp1207-q8_0.gguf` (2,006,805,984 bytes) was measured and is not used |
 | The reference llama.cpp | the worktree `/home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4`, branch `goal40-qwen4` at commit `423c5e3e1`, built in `build/bin`; not to be modified |
 | gguf-py | `gguf-py` inside that worktree |
 | Reference dumps | `build/ref1`, `build/ref5` in this repository (`make refs`) |
@@ -124,7 +125,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
   measurement: look at `top` first and measure when the framework is quiet. A restart of
   the unit used to lose the conversations it holds; since build e6498cd it writes them to
   `~/.local/state/q4asm/kept.bin` when it is stopped and reads them when it starts
-  (`-k`, [D25](decisions.md#d25); measured through the framework: 277 s for a new prompt of 17,668 tokens, 11 s for the next turn after a restart of the unit). Since build 95689bd the unit runs with `-K 600`: after ten idle minutes the file is written too ([D30](decisions.md#d30)), so a kill or a crash loses only what came after the last such writing. Without a file the next
+  (`-k`, [D25](decisions.md#d25); measured through the framework: 277 s for a new prompt of 17,668 tokens, 11 s for the next turn after a restart of the unit). Since build 95689bd the unit runs with `-K 600`: after ten idle minutes the file is written too ([D30](decisions.md#d30)), so a kill or a crash loses only what came after the last such writing. Since build 89c022b it runs with `-M` and the updated draft block ([D39](decisions.md#d39)); the file of kept conversations written before that start was not read, because its identity includes the files of the model. Without a file the next
   prompt of every session is processed from its start: with prompts of 40,000 tokens
   that is ten minutes each.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
