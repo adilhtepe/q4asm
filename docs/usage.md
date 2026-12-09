@@ -69,6 +69,7 @@ get slower.
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)) | the model's own |
+| `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 65,536 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 65,536 ids |
 
 The draft block that Qwen updated on 2026-12-07 proposes better drafts than the one in the
 model files of that week: 6 to 7% more tokens per second on new text, the same on text
@@ -77,6 +78,16 @@ bytes, sha256 `b35fce58d49dcfea1d8eb4907b2a7791d4fed3de5f309113b95b81613ca590dc`
 draft costs what it cost before; `-M` takes only its block 40 and keeps the model's
 embeddings and output layer. A file of kept conversations (`-k`) written with another draft
 block is not read (the block's keys are part of a conversation's state).
+
+The draft head scores 65,536 of the 248,320 tokens. The first 65,536 ids hold most English
+and code tokens, but 40% of the tokens of Turkish prose lie above them, so without a list
+a Turkish answer gets a draft for little more than half of its tokens.
+`data/draft-ids.txt` lists the 8,426 tokens of a mixed text: the answers of the server to
+the 28 prompts of `data/draft-prompts.json` (Turkish, English, code) and ten articles of
+the Turkish Wikipedia. With it, Turkish prose gets 9% more tokens per second, and code and
+English stay where they were. `-F` does not change what a conversation keeps, so a file of
+kept conversations stays valid. Another list can be made from other texts with
+`python3 tools/draft_ids.py ./q4asm <model files> -- <text files> > ids.txt`.
 
 ## Other commands
 

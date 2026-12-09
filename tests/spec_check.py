@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T-SPEC: speculative decoding must not change the tokens.
 
-    spec_check.py <q4asm> <split 1> <split 2> [-M <file of a draft block>]
+    spec_check.py <q4asm> <split 1> <split 2> [-M <file of a draft block>] [-F <id list>]
 
 Greedy generation after a few raw prompts, without drafts (-s 0) and with up to 1, 2 and 3
 drafts per round: the token ids must be the same, and drafts must have been accepted (a
@@ -13,6 +13,9 @@ attention selects from pooled keys.
 With -M, every prompt runs once more with the draft block of that file and 3 drafts per
 round: the token ids must be those of plain decoding, and the state that of the same block
 without drafts (the checksum covers the block's own keys, which another block changes).
+
+With -F, every prompt runs once more with the draft head on the rows of that id list (and
+the block of -M, if given) and 3 drafts per round: token ids and state as without drafts.
 """
 import os
 import re
@@ -24,6 +27,11 @@ mtp = []
 if "-M" in args:
     i = args.index("-M")
     mtp = args[i:i + 2]
+    del args[i:i + 2]
+ids_list = []
+if "-F" in args:
+    i = args.index("-F")
+    ids_list = args[i:i + 2]
     del args[i:i + 2]
 exe, files = args[0], args[1:3]
 N = 96
@@ -78,6 +86,15 @@ for text in PROMPTS:
         ids, (drafts, accepted) = run(3, text, mtp)
         ok = ids[:N] == base[:N] and ids[N] == plain[N] and accepted > 0
         print("%s %r -M -s 3: %d of %d drafts accepted%s" % (
+            "PASS" if ok else "FAIL", text[:30], accepted, drafts,
+            "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
+            if ids[N] == plain[N] else ", the state differs"))
+        bad += 0 if ok else 1
+    if ids_list:
+        plain = run(0, text, mtp)[0] if mtp else base
+        ids, (drafts, accepted) = run(3, text, mtp + ids_list)
+        ok = ids[:N] == base[:N] and ids[N] == plain[N] and accepted > 0
+        print("%s %r -F -s 3: %d of %d drafts accepted%s" % (
             "PASS" if ok else "FAIL", text[:30], accepted, drafts,
             "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
             if ids[N] == plain[N] else ", the state differs"))

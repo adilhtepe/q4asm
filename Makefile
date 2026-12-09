@@ -77,7 +77,7 @@ check-batch: q4asm need-model
 	@echo "T-BATCH: logits of batches of 1, 5, 16, 48 and 64 + 36 are identical"
 # T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
 check-spec: q4asm need-model
-	python3 tests/spec_check.py ./q4asm $(GGUF) $(if $(MTP),-M $(MTP))
+	python3 tests/spec_check.py ./q4asm $(GGUF) $(if $(MTP),-M $(MTP)) -F data/draft-ids.txt
 # T-SRV: the server through HTTP, with the malformed requests.  Starts its own server.
 PORT ?= 8197
 check-srv: q4asm need-model

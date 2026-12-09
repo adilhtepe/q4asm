@@ -97,7 +97,7 @@ def speed():
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
     rows = [("A file written again with one change", 23.3, 56.7),
             ("New code", 16.3, 32.6),
-            ("Turkish prose", 15.4, 26.0)]
+            ("Turkish prose", 15.4, 28.3)]
     x0, x1 = 300, 900
 
     def sx(v):
@@ -240,7 +240,7 @@ def speculative():
 
 
 def steps():
-    s = Svg(960, 470, "How the speed was reached")
+    s = Svg(960, 505, "How the speed was reached")
     s.text(30, 36, "How the speed was reached: generation of new text, tokens per second", 17, INK, "start", "600")
     rows = [("first correct version: f32 arithmetic, 1 thread", 0.5, 0.5),
             ("integer kernels on quantized rows, 24 threads", 7.8, 7.8),
@@ -251,14 +251,15 @@ def steps():
             ("attention rework, prefetching by idle threads, fixed shares", 23.9, 28.5),
             ("cheaper drafts: helper cores, state and Q8_0 rows once per pass", 25.8, 31.0),
             ("Qwen's updated draft block, from a file of its own", 25.4, 31.9),
-            ("the draft head as a matrix of its own, half on each socket", 26.0, 32.6)]
+            ("the draft head as a matrix of its own, half on each socket", 26.0, 32.6),
+            ("the draft head on a list of tokens, Turkish among them", 28.3, 32.6)]
     x0, x1 = 430, 900
 
     def sx(v):
         return x0 + (x1 - x0) * v / 35
     for v in range(0, 36, 5):
-        s.line(sx(v), 56, sx(v), 410, LINE, False, None, 1)
-        s.text(sx(v), 428, str(v), 12, MUTED, "middle")
+        s.line(sx(v), 56, sx(v), 445, LINE, False, None, 1)
+        s.text(sx(v), 463, str(v), 12, MUTED, "middle")
     for i, (name, lo, hi) in enumerate(rows):
         y = 62 + i * 35
         s.text(x0 - 12, y + 18, name, 12.5, INK, "end")
@@ -268,7 +269,7 @@ def steps():
             s.text(sx(hi) + 8, y + 18, f"{lo:g} to {hi:g}", 12.5, INK)
         else:
             s.text(sx(hi) + 8, y + 18, f"{hi:g}", 12.5, INK)
-    s.text(30, 454, "Each row is a state of the engine that passed the same checks. Ranges: prose to code. Source: docs/plan.md.", 12, MUTED)
+    s.text(30, 489, "Each row is a state of the engine that passed the same checks. Ranges: prose to code. Source: docs/plan.md.", 12, MUTED)
     s.save("steps")
 
 

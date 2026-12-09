@@ -9,7 +9,8 @@ ExecStart=/path/to/q4asm -k /path/to/state/kept.bin -K 600 serve 8189 /path/to/Q
 # On SIGTERM, and after ten idle minutes (-K), the server writes the conversations it
 # keeps to the file of -k (a few GB).
 # Optional, after -K: -M /path/to/mtp-Qwen4-35B-A3B-Q5_K.gguf takes the draft block from
-# that file (docs/usage.md, options).
+# that file, and -F /path/to/data/draft-ids.txt gives the draft head the tokens of that
+# list, Turkish among them (docs/usage.md, options).
 TimeoutStopSec=120
 Restart=on-failure
 RestartSec=5

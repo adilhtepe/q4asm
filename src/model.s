@@ -65,6 +65,7 @@
 .section .rodata
 s_mtp_head: .ascii "mtp.head"
 e_head:     .asciz "q4asm: no room in the tensor table for the draft head\n"
+e_list:     .asciz "q4asm: a token id in the -F file is not in the vocabulary\n"
 sx0:  .asciz "hc_attn_norm.weight"
 sx1:  .asciz "hc_attn_down_inject.weight"
 sx2:  .asciz "hc_attn_up.weight"
@@ -422,8 +423,7 @@ mcx1:       .space mcx_end - mcx
 dump_fd:    .quad -1
 .globl ws_size, o_logits, mtp_rows, mtp_ids
 mtp_rows:   .quad 65536             # rows of the output layer the draft head computes
-mtp_ids:    .quad 0                 # -> u32 per row of the draft head: its token id (0: the
-                                    # first mtp_rows ids, set up by mtp_head_init)
+mtp_ids:    .quad 0                 # -> u32 per row of the draft head: its token id
 state_size: .quad SET_SIZE + 11*32*128*4 + HCD*4 + 16
 ws_size:    .quad WS_SIZE
 o_logits:   .quad O_logits
@@ -867,7 +867,9 @@ model_localize:
 # layer, gathered, and appended to the tensor table, so that model_localize places half of
 # it on each node like any matrix.  (Read in place, the first rows of the output layer all
 # lie in node 0's half, and node 1's threads would fetch their share across the link.)
-# Called at the end of model_init.  Clobbers all caller-saved registers.
+# mtp_ids: the numbers in the -F file in order (repeats skipped), then the lowest ids not
+# listed; without -F the first mtp_rows ids.  Called at the end of model_init.
+# Clobbers all caller-saved registers.
 mtp_head_init:
     push rbx
     push r12
@@ -878,17 +880,63 @@ mtp_head_init:
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
     mov r12, rax                    # bytes per row
-    cmp qword ptr [rip+mtp_ids], 0
-    jne 2f
-    mov rdi, [rip+mtp_rows]         # no list: the first mtp_rows ids
+    mov rdi, [rip+mtp_rows]
     shl rdi, 2
     call alloc
     mov [rip+mtp_ids], rax
-    xor ecx, ecx
-1:  mov [rax+rcx*4], ecx
-    inc rcx
-    cmp rcx, [rip+mtp_rows]
-    jb 1b
+    mov rdi, [rip+n_vocab]          # one bit per token: taken
+    add rdi, 63
+    shr rdi, 3
+    call alloc
+    mov r13, rax
+    xor r14d, r14d                  # ids taken
+    mov rdi, [rip+mtp_list]
+    test rdi, rdi
+    jz 5f
+    call map_file
+    mov rsi, rax
+    lea r8, [rax+rdx]               # end of the text
+4:  cmp rsi, r8                     # skip to the next number
+    jae 5f
+    movzx ecx, byte ptr [rsi]
+    sub ecx, '0'
+    cmp ecx, 9
+    jbe 41f
+    inc rsi
+    jmp 4b
+41: xor eax, eax
+42: imul rax, rax, 10
+    add rax, rcx
+    inc rsi
+    cmp rsi, r8
+    jae 43f
+    movzx ecx, byte ptr [rsi]
+    sub ecx, '0'
+    cmp ecx, 9
+    jbe 42b
+43: cmp rax, [rip+n_vocab]
+    jae 8f
+    bts qword ptr [r13], rax
+    jc 4b                           # listed before
+    mov rdx, [rip+mtp_ids]
+    mov [rdx+r14*4], eax
+    inc r14
+    cmp r14, [rip+mtp_rows]
+    jb 4b
+5:  xor eax, eax                    # the rest: the lowest ids not taken
+6:  cmp r14, [rip+mtp_rows]
+    jae 2f
+    cmp rax, [rip+n_vocab]
+    jae 2f
+    bts qword ptr [r13], rax
+    jc 7f
+    mov rdx, [rip+mtp_ids]
+    mov [rdx+r14*4], eax
+    inc r14
+7:  inc rax
+    jmp 6b
+8:  lea rsi, [rip+e_list]
+    jmp die
 2:  mov rdi, [rip+mtp_rows]
     imul rdi, r12
     mov [rip+mtp_tmpn], rdi

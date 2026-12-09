@@ -31,6 +31,7 @@ Owner's goal: [D7](decisions.md#d7).
 | prompt batches of 64, the mixer's norms ([D38](decisions.md#d38)) | prompts 77 (980 tokens); generation 31.2 on new code |
 | Qwen's updated draft block from a file of its own, `-M` ([D39](decisions.md#d39)) | generation 31.9 on new code, 25.4 on Turkish, 56.7 on the rewrite (2026-12-09; 31.4, 25.2 and 56.5 with the old block in the same runs) |
 | the draft head as a matrix of its own, half on each socket ([D40](decisions.md#d40)) | generation 32.6 on new code, 26.0 on Turkish, the rewrite unchanged (2026-12-10; 31.7 and 25.5 before, in the same runs) |
+| the draft head on the tokens of a list, `-F data/draft-ids.txt` ([D41](decisions.md#d41)) | generation 28.3 on Turkish (26.0 before, in the same runs); new code and the rewrite unchanged |
 
 Where a token's time goes now (millions of cycles, about 147 in total): hyper-connection
 mixers 21, linear attention 50, full attention 12, feed-forward 40-46, output layer 15.

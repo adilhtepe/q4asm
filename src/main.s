@@ -71,6 +71,8 @@ e_notensor: .asciz "q4asm: no tensor of that name\n"
 
 .bss
 .lcomm mtp_path, 8                # -M: file of the draft block, or 0
+.globl mtp_list
+.lcomm mtp_list, 8                # -F: file of token ids for the draft head, or 0
 .text
 .globl _start
 _start:
@@ -183,7 +185,18 @@ _start:
     mov [rip+mtp_path], rax
     add rbp, 16
     sub rbx, 2
-62: mov rdi, r14
+62: mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x462d      # "-F <file>": token ids the draft head covers first
+    jne 63f
+    cmp byte ptr [rsi+2], 0
+    jne 63f
+    cmp rbx, 4
+    jb .Lusage
+    mov rax, [rbp+16]
+    mov [rip+mtp_list], rax
+    add rbp, 16
+    sub rbx, 2
+63: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]

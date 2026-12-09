@@ -1074,3 +1074,43 @@ cycles) and a prompt of about 2,900 tokens (three rounds, 0.15% fewer cycles) di
 change. With the model file's own draft block the draft step is as much shorter (1,848 to
 1,400 million cycles), but the run as a whole was not faster (15,144 to 15,271 in two
 runs each); that block is not in use, and the difference stays unexplained.
+
+<a id="d41"></a>**D41 - The draft head on the tokens of a list, Turkish among them (2026-12-10,
+from the owner's list of at least twenty tries; the idea came from FR-Spec, Zhao et al.
+2025, "Accelerating Large-Vocabulary Language Models via Frequency-Ranked Speculative
+Sampling", which a second session doing research for the owner pointed out).** The draft
+head scores 65,536 of the 248,320 tokens, so far the first 65,536 ids. They hold nearly
+all tokens of English and code (a 198-token Python answer: 3 above them), but about 40%
+of the tokens of Turkish prose lie above them, up to the end of the vocabulary: on those
+the draft head cannot propose anything, and the probability it gives its draft is
+normalised over tokens that are not where the text is. With `-F <file>` the head's rows
+are the ids in that file, in order, and then the lowest ids not in it ([D40](#d40) made
+the head a matrix of its own, so the rows can be any; `mtp_ids` maps a row back to its
+token). The rows cost what they cost before, and a draft is still checked by the pass that
+follows, so the text is that of plain decoding: token ids and state checksum the same on
+every T-SPEC prompt, which T-SPEC now also runs with the list.
+
+`data/draft-ids.txt` holds the 8,426 different tokens of 172,670 tokens of text, the most
+frequent first: the answers of the server at temperature 0 to the 28 prompts of
+`data/draft-prompts.json` (14 Turkish, 6 English, 8 code; none of them a prompt of the
+measurements below), and ten articles of the Turkish Wikipedia (Mustafa Kemal Atatürk,
+İstanbul, Türk mutfağı, Bilgisayar, Fotosentez, Futbol, Osmanlı İmparatorluğu, Kapadokya,
+Türk edebiyatı, Ekonomi; 523,424 characters). 3,120 of the 8,426 lie above id 65,535; the
+ids from about 62,400 up to 65,535 that the texts do not use dropped out. `tools/draft_ids.py`
+makes such a list from any texts.
+
+Measured with the draft block of `-M`, the service's. `gen 150` on the Turkish prompt of
+`tests/bench_requests.py` (raw text): 27 of 58 drafts accepted without the list, 61 of 82
+with it, 18% fewer cycles. Through the server, a fresh server each time, three rounds in
+turn: Turkish 25.9, 26.0 and 26.0 tokens/s before, 28.2, 28.3 and 28.4 after; new code
+32.4 to 32.6 before, 32.3 to 32.5 after; the rewrite 56.2 before, 56.0 to 56.2 after.
+Without `-F` the build is as fast as before (plain decoding six rounds 0.06% apart).
+
+The Turkish prompt of the measurement is not among the prompts of the list, but to see
+whether the list fits Turkish rather than these texts, it was tried on text none of its
+sources is close to. A Turkish sample of 211 tokens that the research session took from
+elsewhere: 126 of its tokens lie in the head's rows without the list, 209 with it (83 of
+its 85 ids above 65,535 are in the list). Two new prompts, raw `gen 150`, second of two
+runs: an essay on tea in the Black Sea region, drafts accepted 57 of 101 without the
+list and 65 of 100 with it, 5.3% fewer cycles; a letter of complaint to a mayor, 36 of 73
+and 54 of 82, 10.8% fewer cycles.
