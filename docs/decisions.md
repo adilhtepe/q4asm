@@ -1019,3 +1019,33 @@ time, the build before and this one: prompts of 980, 45 and 44 tokens 13.4, 0.90
 0.63 s before, 12.8, 0.85 and 0.59 s after (72.9 to 76.8 tokens/s on the long one);
 generation 55.2 to 56.0 tokens/s on the rewrite, 31.0 to 31.2 on new code, 25.2 to 25.3
 on Turkish.
+
+<a id="d39"></a>**D39 - The draft block from a separate file (2026-12-09, the owner's approval to
+try Qwen's updated draft block as a file of its own, without touching the model file).**
+Qwen published a new draft block (`nextn`, block 40) for Qwen4-35B-A3B on 2026-12-07; the
+model file in use carries the block of before. `-M <file>` loads a second GGUF file after
+the model and, for every tensor of the model whose name begins with `blk.40.`, takes type
+and data of the tensor of the same name in that file, which must have the same shape;
+the rest of the file (its own embeddings and output layer, its metadata) is dropped. No
+other block reads block 40, so the text stays that of plain decoding: the token ids of
+three prompts were the same with the old block, the new block in Q5_K and in Q8_0, and
+without drafts, and T-SPEC now also runs every prompt with the block of `MTP` (`local.mk`)
+and 3 drafts a round. The checksum of `gen` covers the block's own keys and so differs
+from that of another block; the identity of a file of kept conversations (`-k`) includes
+the file of `-M`.
+
+Measured with Unsloth's files of that block (`MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf`, the same
+formats as the old block, and the Q8_0 one). Old block and new Q5_K block in turn, three
+times each, cycles of the passes of `gen` on raw text: 8.0% fewer on a Python function,
+5.5% on a described function, 2.1% on Turkish prose; drafts accepted 125 of 130 against
+114 of 128 on the first. The Q8_0 file reads 1.6 times the bytes of block 40 per draft and
+was not faster than Q5_K (0.99 to 1.015). Through the server, a fresh server each time,
+alternating, three sets of two rounds: new code 29.8, 31.6 and 31.4 tokens/s before,
+31.8, 31.8 and 32.0 after; Turkish 23.5, 25.3 and 25.2 before, 25.1, 25.4 and 25.4 after;
+the rewrite 56.5 to 56.8 both. In a chat the new block's drafts are accepted about as
+often as the old one's (new code 132 of 195 against 131 of 199, Turkish 66 of 120 against
+70 of 113): most of its gain is on raw continuation, and in the server it is 0.6 to 1.9%
+in the two later sets. With the new block, more drafts were tried again (`-s 3`; a second
+draft from 0.80 or 0.70 instead of 0.90; a further draft down to 0.30 instead of 0.45):
+`-s 3` gave 32.5 on new code but 24.7 on Turkish, the others less on both, so the rule
+stays. The development server runs with the Q5_K file since this day.

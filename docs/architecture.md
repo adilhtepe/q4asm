@@ -241,8 +241,9 @@ the history of the n-gram embedding.
 Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
 [D17](decisions.md#d17), [D21](decisions.md#d21)):
 
-- **The draft head.** Block 40 of the model file proposes the token after the next one
-  from the residual of the last block. It computes only the first 65,536 rows of the
+- **The draft head.** Block 40 of the model file, or of another file given with `-M`
+  ([D39](decisions.md#d39)), proposes the token after the next one from the residual of
+  the last block. It computes only the first 65,536 rows of the
   output layer, where the frequent tokens are; a miss costs speed, never correctness. A
   second draft is chained only when the first is at least 0.90 probable.
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the

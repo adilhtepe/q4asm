@@ -41,6 +41,10 @@ s_calls:    .asciz " calls "
 s_tokenize: .asciz "tokenize"
 s_serve:    .asciz "serve"
 s_gen:      .asciz "gen"
+s_mtp1:     .asciz "q4asm: draft block from "
+s_nl:       .asciz "\n"
+e_mtp_missing: .asciz "q4asm: the file of -M lacks a tensor of the draft block (blk.40)\n"
+e_mtp_shape: .asciz "q4asm: a tensor of the draft block in the file of -M has another shape\n"
 s_gen2:     .asciz "gen2"
 s_gen2s:    .asciz "gen2s"
 s_seqa:     .asciz "A: "
@@ -65,6 +69,8 @@ e_notensor: .asciz "q4asm: no tensor of that name\n"
 .lcomm batch_ids, 64*4
 .lcomm batch_n, 8
 
+.bss
+.lcomm mtp_path, 8                # -M: file of the draft block, or 0
 .text
 .globl _start
 _start:
@@ -162,7 +168,18 @@ _start:
     mov [rip+keep_secs], rax
     add rbp, 16
     sub rbx, 2
-61: mov rdi, r14
+61: mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x4d2d      # "-M <file>": the draft block (blk.40) from that file
+    jne 62f
+    cmp byte ptr [rsi+2], 0
+    jne 62f
+    cmp rbx, 4
+    jb .Lusage
+    mov rax, [rbp+16]
+    mov [rip+mtp_path], rax
+    add rbp, 16
+    sub rbx, 2
+62: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -1020,4 +1037,111 @@ load_files:
     call gguf_load
     inc r12
     jmp 1b
-2:  ret
+2:  cmp qword ptr [rip+mtp_path], 0
+    jne mtp_merge
+    ret
+
+# -M: load the file, then every tensor of the main files whose name begins with "blk.40."
+# takes the place, type and data of the one of that name in the file (same shape); the
+# rest of the file (its other tensors, its metadata) is dropped.  The draft block decides
+# only which tokens are proposed: the text is what the main model gives.
+mtp_merge:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14, [rip+n_tensors]        # the main files' tensors and metadata
+    mov r15, [rip+n_kvs]
+    mov rdi, [rip+mtp_path]
+    call gguf_load
+    xor ebp, ebp                    # replaced
+    xor r12d, r12d                  # a tensor of the main files
+1:  cmp r12, r14
+    jae 8f
+    mov rbx, r12
+    shl rbx, T_SHIFT
+    lea rax, [rip+tensors]
+    add rbx, rax
+    call mtp_is40
+    jne 7f
+    mov r13, r14                    # the one of that name in the file
+3:  cmp r13, [rip+n_tensors]
+    jae .Lmtp_missing
+    mov rdi, r13
+    shl rdi, T_SHIFT
+    lea rax, [rip+tensors]
+    add rdi, rax
+    mov rcx, [rbx+T_NLEN]
+    cmp rcx, [rdi+T_NLEN]
+    jne 5f
+    mov rsi, [rbx+T_NAME]
+    mov rdx, [rdi+T_NAME]
+4:  dec rcx
+    js 6f
+    mov al, [rsi+rcx]
+    cmp al, [rdx+rcx]
+    je 4b
+5:  inc r13
+    jmp 3b
+6:  mov ecx, 4                      # same shape, then its type and data
+61: mov rax, [rbx+T_DIMS+rcx*8-8]
+    cmp rax, [rdi+T_DIMS+rcx*8-8]
+    jne .Lmtp_shape
+    dec ecx
+    jnz 61b
+    mov eax, [rdi+T_TYPE]
+    mov [rbx+T_TYPE], eax
+    mov rax, [rdi+T_DATA]
+    mov [rbx+T_DATA], rax
+    inc rbp
+7:  inc r12
+    jmp 1b
+8:  mov [rip+n_tensors], r14
+    mov [rip+n_kvs], r15
+    test rbp, rbp                   # the file must have replaced something
+    jz .Lmtp_missing
+    lea rsi, [rip+s_mtp1]           # to stderr: stdout of gen begins with the token ids
+    call err_cstr
+    mov rsi, [rip+mtp_path]
+    call err_cstr
+    lea rsi, [rip+s_nl]
+    call err_cstr
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.Lmtp_missing:
+    lea rsi, [rip+e_mtp_missing]
+    jmp die
+.Lmtp_shape:
+    lea rsi, [rip+e_mtp_shape]
+    jmp die
+# Write the zero-terminated string at rsi to stderr.  Clobbers rax, rcx, rdx, rdi, r11.
+err_cstr:
+    xor edx, edx
+1:  cmp byte ptr [rsi+rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  mov eax, SYS_write
+    mov edi, 2
+    syscall
+    ret
+# ZF set when the name of tensor rbx begins with "blk.40.".  Clobbers rax, rcx, rsi, rdi.
+mtp_is40:
+    cmp qword ptr [rbx+T_NLEN], 7
+    jb 1f
+    mov rsi, [rbx+T_NAME]
+    mov rax, [rsi]
+    mov rcx, 0x00ffffffffffffff     # "blk.40." in the low seven bytes
+    and rax, rcx
+    mov rcx, 0x002e30342e6b6c62
+    cmp rax, rcx
+    ret
+1:  test rsp, rsp                   # ZF clear
+    ret

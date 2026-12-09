@@ -99,7 +99,9 @@ batch, tokens that choose the same expert can share one read of it.
 - **The draft head** (block 40, called `nextn` in the file) is one more block with full
   attention. Given the residual after block 39 and the token chosen next, it predicts the
   token after that. llama.cpp uses it for speculative decoding, and so does q4asm
-  ([architecture.md](architecture.md#speculative-decoding)).
+  ([architecture.md](architecture.md#speculative-decoding)). Qwen published a better one
+  on 2026-12-07; q4asm can take it from a file of its own (`-M`,
+  [D39](decisions.md#d39)).
 
 ## Where the bytes are
 

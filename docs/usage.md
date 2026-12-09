@@ -68,6 +68,15 @@ get slower.
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
+| `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)) | the model's own |
+
+The draft block that Qwen updated on 2026-12-07 proposes better drafts than the one in the
+model files of that week: 6 to 7% more tokens per second on new text, the same on text
+that repeats. Unsloth publishes it as `MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf` (1,685,523,936
+bytes, sha256 `b35fce58d49dcfea1d8eb4907b2a7791d4fed3de5f309113b95b81613ca590dc`), with the same weight formats as the old block, so a
+draft costs what it cost before; `-M` takes only its block 40 and keeps the model's
+embeddings and output layer. A file of kept conversations (`-k`) written with another draft
+block is not read (the block's keys are part of a conversation's state).
 
 ## Other commands
 

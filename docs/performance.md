@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D38), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D39), and those
 files own the numbers.
 
 ## Where it stands
@@ -11,9 +11,9 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 50.9 |
-| New code | 16.3 | 31.0 |
-| Turkish prose | 15.4 | 25.8 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 56.7 |
+| New code | 16.3 | 31.9 |
+| Turkish prose | 15.4 | 25.4 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
@@ -22,7 +22,7 @@ files own the numbers.
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 26 to 31, and at 38 when the server generated similar
+second and more. New text runs at 25 to 32, and at 38 when the server generated similar
 text before, in any conversation ([D32](decisions.md#d32)).
 
 ## The limit is the memory bus
@@ -101,6 +101,9 @@ In the order they were made, each kept only after the same checks passed:
     all tokens, instead of once per token. And the Q8_0 kernel multiplies a row with up
     to four tokens' activations while it is being read, instead of reading it again from
     a cache for each. Generation with drafts 7% faster, prompts 6%.
+11. **A better draft block** ([D39](decisions.md#d39)). Qwen's draft block of 2026-12-07,
+    taken from a file of its own: 2 to 8% fewer cycles on raw text, 0.6 to 1.9% more
+    tokens per second on new text in a chat.
 
 ## What did not help
 
@@ -122,7 +125,9 @@ They are listed because the reasons are more useful than the attempts.
 | Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
 | Q8_0 values stored so that the kernel needs no horizontal adds | nothing | the kernel is bound by the two ports for integer vector instructions, not by these adds |
 | Tiles of rows and groups of activations for large batches | slower | a run per activation over rows in the cache is already at the speed of the kernel |
-| Other thresholds for the drafts, after drafts became cheaper | within the spread | more drafts gain on one text and lose on another |
+| Other thresholds for the drafts, after drafts became cheaper, and again with the new draft block | within the spread | more drafts gain on one text and lose on another |
+| The routers' f32 matrices, whose values are all bf16 values, stored as bf16 | prompts 1.4% slower, plain decoding 1.2% faster | a prompt widens each row back to f32 once per batch token |
+| The new draft block in Q8_0 instead of Q5_K | no faster | its drafts are not accepted more often, and it reads 1.6 times the bytes |
 
 ## Things worth knowing on this kind of machine
 

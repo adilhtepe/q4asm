@@ -8,11 +8,13 @@ build/%.o: src/%.s src/defs.inc
 	as --64 -I src -o $@ $<
 # Paths of the machine: W = a built llama.cpp tree that implements qwen4exp (for the
 # reference tool and gguf-py), MODEL = the path of the model's split files without
-# "-00001-of-00002.gguf".  Give them on the command line or in local.mk, which is not
+# "-00001-of-00002.gguf", MTP = optionally a GGUF file with another draft block (-M).
+# Give them on the command line or in local.mk, which is not
 # tracked on the main branch (local.mk.example shows the form).
 -include local.mk
 W ?=
 MODEL ?=
+MTP ?=
 GGUF_PY ?= $(W)/gguf-py
 export GGUF_PY
 .PHONY: need-w need-model refs check check-fwd check-tok check-chat check-batch check-two check-spec check-srv clean
@@ -71,7 +73,7 @@ check-batch: q4asm need-model
 	@echo "T-BATCH: logits of batches of 1, 5, 16 and 48 are identical"
 # T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
 check-spec: q4asm need-model
-	python3 tests/spec_check.py ./q4asm $(GGUF)
+	python3 tests/spec_check.py ./q4asm $(GGUF) $(if $(MTP),-M $(MTP))
 # T-SRV: the server through HTTP, with the malformed requests.  Starts its own server.
 PORT ?= 8197
 check-srv: q4asm need-model

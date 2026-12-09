@@ -8,6 +8,8 @@ Description=q4asm: Qwen4-35B-A3B inference server in assembly (127.0.0.1:8189, O
 ExecStart=/path/to/q4asm -k /path/to/state/kept.bin -K 600 serve 8189 /path/to/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf /path/to/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00002-of-00002.gguf
 # On SIGTERM, and after ten idle minutes (-K), the server writes the conversations it
 # keeps to the file of -k (a few GB).
+# Optional, after -K: -M /path/to/mtp-Qwen4-35B-A3B-Q5_K.gguf takes the draft block from
+# that file (docs/usage.md, options).
 TimeoutStopSec=120
 Restart=on-failure
 RestartSec=5

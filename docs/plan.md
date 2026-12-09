@@ -29,6 +29,7 @@ Owner's goal: [D7](decisions.md#d7).
 | per-token work of a batch on the worker threads ([D19](decisions.md#d19)) | 44.7 on a file written again; prompts 65 |
 | copy drafts from earlier answers of the server ([D32](decisions.md#d32)) | 38 on a task done before in another conversation, 56 on a request asked again |
 | prompt batches of 64, the mixer's norms ([D38](decisions.md#d38)) | prompts 77 (980 tokens); generation 31.2 on new code |
+| Qwen's updated draft block from a file of its own, `-M` ([D39](decisions.md#d39)) | generation 31.9 on new code, 25.4 on Turkish, 56.7 on the rewrite (2026-12-09; 31.4, 25.2 and 56.5 with the old block in the same runs) |
 
 Where a token's time goes now (millions of cycles, about 147 in total): hyper-connection
 mixers 21, linear attention 50, full attention 12, feed-forward 40-46, output layer 15.

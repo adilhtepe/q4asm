@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T-SPEC: speculative decoding must not change the tokens.
 
-    spec_check.py <q4asm> <split 1> <split 2>
+    spec_check.py <q4asm> <split 1> <split 2> [-M <file of a draft block>]
 
 Greedy generation after a few raw prompts, without drafts (-s 0) and with up to 1, 2 and 3
 drafts per round: the token ids must be the same, and drafts must have been accepted (a
@@ -9,13 +9,23 @@ run that drafted nothing would pass without testing anything).  `gen` ends with 
 of the logits of one further token, which depend on all state the generation left; it must
 be the same too.  The last prompt is longer than 2051 tokens, where the block-sparse
 attention selects from pooled keys.
+
+With -M, every prompt runs once more with the draft block of that file and 3 drafts per
+round: the token ids must be those of plain decoding, and the state that of the same block
+without drafts (the checksum covers the block's own keys, which another block changes).
 """
 import os
 import re
 import subprocess
 import sys
 
-exe, files = sys.argv[1], sys.argv[2:4]
+args = sys.argv[1:]
+mtp = []
+if "-M" in args:
+    i = args.index("-M")
+    mtp = args[i:i + 2]
+    del args[i:i + 2]
+exe, files = args[0], args[1:3]
 N = 96
 PROMPTS = [
     "The capital of France is",
@@ -29,8 +39,8 @@ PROMPTS = [
 ]
 
 
-def run(depth, text):
-    out = subprocess.run([exe, "-s", str(depth), "gen", str(N), text] + files,
+def run(depth, text, block=()):
+    out = subprocess.run([exe, "-s", str(depth)] + list(block) + ["gen", str(N), text] + files,
                          capture_output=True, text=True, timeout=600)
     if out.returncode != 0:
         raise SystemExit("q4asm failed: " + out.stderr[-300:])
@@ -62,6 +72,15 @@ for text in PROMPTS:
         what = "the state differs" if first == N else "tokens differ from position %s" % first
         print("%s %r -s %d: %d of %d drafts accepted%s" % (
             "PASS" if ok else "FAIL", text[:30], depth, accepted, drafts, "" if same else ", " + what))
+        bad += 0 if ok else 1
+    if mtp:
+        plain, _ = run(0, text, mtp)
+        ids, (drafts, accepted) = run(3, text, mtp)
+        ok = ids[:N] == base[:N] and ids[N] == plain[N] and accepted > 0
+        print("%s %r -M -s 3: %d of %d drafts accepted%s" % (
+            "PASS" if ok else "FAIL", text[:30], accepted, drafts,
+            "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
+            if ids[N] == plain[N] else ", the state differs"))
         bad += 0 if ok else 1
 print("T-SPEC: %d failed" % bad)
 sys.exit(1 if bad else 0)
