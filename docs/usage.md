@@ -11,8 +11,8 @@ command line as `<split 1> <split 2>`.
     ./q4asm serve <port> <split 1> <split 2>
 
 Listens on 127.0.0.1 only. Start-up takes about 5 s (it copies 10.5 GB of weights into
-memory placed for the two processor sockets). One request is served at a time; others wait
-in the connection queue.
+memory placed for the two processor sockets). Two requests are served at a time
+([D35](decisions.md#d35)); others wait in a queue.
 
 | Route | Answer |
 |---|---|
@@ -104,9 +104,10 @@ get slower.
   killed or crashed starts with the conversations of that moment. Without `-K` it
   starts with those of its last orderly end, without `-k` empty.
 - When the client closes the connection, the request stops (llama.cpp does the same).
-- One request is computed at a time. While it runs, `/health` and `/v1/models` are
-  answered, up to eight chat requests wait in the server, and a prompt that has been
-  processed for ten seconds lets a waiting request go first ([D28](decisions.md#d28)).
+- Two requests are computed at a time, their tokens in one pass when both generate
+  ([D35](decisions.md#d35)); each gets the text it gets alone, at about 60% of the speed
+  it has alone. `/health` and `/v1/models` are always answered, and up to eight further
+  chat requests wait in the server.
 - `stop` takes up to four strings of less than 256 bytes; `tool_choice` takes `auto`,
   `none`, `required` or a named function ([D29](decisions.md#d29)).
 - `response_format` of type `json_object` makes the answer one JSON object; `json_schema`

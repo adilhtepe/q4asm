@@ -763,7 +763,7 @@ faster or more capable under its rule that the text stays that of plain decoding
 
 | vLLM | Here |
 |---|---|
-| Continuous batching: the tokens of several requests in one step, a request joins and leaves between steps | The model can carry two sequences in a pass since [D34](#d34): 1.5 times the throughput of two that take turns. |
+| Continuous batching: the tokens of several requests in one step, a request joins and leaves between steps | Built for two requests: [D34](#d34) (the model) and [D35](#d35) (the server). |
 | Suffix decoding: drafts from the longest match in the request's own text and in a list of earlier responses | The first half are the copy drafts ([D17](#d17)). The second half was built, below. |
 | Adaptive number of drafts from measured acceptance and the cost of a step | The copy drafts already grow 4, 9, 15 while they are accepted, the drafts of the MTP block have thresholds that were measured ([D24](#d24)) and a pause when few are accepted. Not changed. |
 | Verification of drafts by rejection sampling (same distribution, another sample) | Not taken: q4asm accepts a draft only when it is the token its own sampler picks with the random number of that position, so the text is the same, not only its distribution. |
@@ -828,7 +828,7 @@ T-SRV: an object at temperatures 0, 1 and 1.5; streamed the same text; with tool
 object and no call.
 
 <a id="d34"></a>**D34 - Two sequences in one pass: the model (2026-12-09, the owner's
-request; M8 of [plan.md](plan.md), steps 1 and 2).** A pass can carry the tokens of two
+request; M9 of [plan.md](plan.md), steps 1 and 2).** A pass can carry the tokens of two
 sequences. Each is computed exactly as alone: the ids and the checksum of the state are
 those of a pass per sequence, and the ids are those of `gen` (test T-TWO).
 
@@ -857,4 +857,50 @@ the machine). Getting there showed that the kernels' loops owe 0.8% to where the
 the 64-byte lines: `model.s` grew, the code of `qdot.s` moved 18 bytes, and a pass cost
 0.8% more until the start of that file was fixed (`.balign 64`, `.skip 36`).
 
-The server does not use this yet (steps 3 and 4 of M8).
+The server uses it since [D35](#d35).
+
+<a id="d35"></a>**D35 - Two requests at a time (2026-12-09, the owner's request; M9,
+steps 3 and 4).** The server runs two requests at once and computes their tokens in one
+pass when both generate. Each gets the text it gets alone.
+
+The server is one thread of control whose requests keep everything in static memory. To
+have two, all of that exists twice (`fiber.s`):
+
+- Two fibers, each with a stack. What a request has (its connection and buffers in
+  `http.s` and `chat.s`, its sequence, checkpoints, sampler settings and draft state in
+  `gen.s`) is declared in two sections, `fbss` and `fdata`, whose bounds the linker
+  gives; the statics of the fiber that runs are in their place, those of the other in a
+  copy, and `fb_switch` exchanges them (0.9 MB), the sequences in the model
+  ([D34](#d34)) and the stacks.
+- A fiber gives way at one place, `fwd_run`, where it needs a pass. If the other fiber
+  waits for a pass too and both have at most 16 tokens (generation, with drafts), one
+  pass carries both (`fwd_batch2`). A prompt batch is not merged: prompt and generation
+  take turns, a batch of 32 prompt tokens, then eight passes of the generation. A fiber
+  whose pass was run for it goes on before anything else is computed, because its
+  logits lie in the workspaces.
+- Fiber 0 is the loop of `serve`; fiber 1 takes a request from the queue when the first
+  fiber meets one at `fwd_run`. A third request waits in the queue. What fiber 1 served
+  goes to the kept conversations at the end of the request ([D25](#d25)), so a later
+  request finds it whichever fiber takes it.
+- The ten-second quantum of [D28](#d28) is gone: a short request no longer waits for a
+  prompt, it runs beside it.
+
+Measured on a fresh server each time, two requests of 300 tokens (an English and a
+Turkish essay, temperature 0, drafts on):
+
+| | first | second | both done after |
+|---|---|---|---|
+| one after the other | 27.2 tokens/s | 25.2 | 24.2 s |
+| at the same time | 16.2 to 17.3 | 15.4 to 16.6 | 19.7 to 21.1 s |
+
+That is 15 to 23% more tokens per second in all, and the second request starts at once
+instead of after the first. It is less than the 1.5 of plain decoding ([D34](#d34))
+because each request's drafts are further tokens of the shared pass and the passes of
+the MTP block are still made per request. One request alone runs as before (27.2 and
+25.2 tokens/s with the build before and with this one). A one-line request sent three
+seconds into a prompt of 6,476 tokens is answered after 6 s (13 s and more with the
+quantum).
+
+T-SRV: two requests at a time, one streamed, give the texts they give alone; three at a
+time; a client that leaves in the middle does not disturb the other request. The log
+line of a request counts the passes that carried two requests.

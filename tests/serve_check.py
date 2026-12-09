@@ -362,6 +362,57 @@ case("and the long request gives the answer it gives alone",
      and res["long"][0]["usage"]["prompt_tokens"] > 5000,
      repr(res["long"][0]["choices"][0]["message"]["content"]) + " " + str(res["long"][0]["usage"]))
 
+# ---- two requests at a time --------------------------------------------------------------------
+kA = {"messages": [{"role": "user", "content": "Write a short essay about the history of bridges."}],
+      "temperature": 0, "max_tokens": 120}
+kB = {"messages": [{"role": "user", "content": "Yapay zekanin egitime etkileri uzerine bir deneme yaz."}],
+      "temperature": 0, "max_tokens": 120}
+kC = {"messages": [{"role": "user", "content": "Count from one to thirty in words."}], "temperature": 0.9, "seed": 5,
+      "max_tokens": 90}
+one = {k: chat(r)["choices"][0]["message"]["content"] for k, r in (("A", kA), ("B", kB), ("C", kC))}
+got = {}
+
+
+def runs(name, req, streamed):
+    try:
+        got[name] = stream(req)[0] if streamed else chat(req)["choices"][0]["message"]["content"]
+    except Exception as e:      # the case below reports it
+        got[name] = "error: %r" % e
+
+
+th = [threading.Thread(target=runs, args=("A", kA, True)), threading.Thread(target=runs, args=("B", kB, False))]
+for t in th:
+    t.start()
+    time.sleep(0.2)
+for t in th:
+    t.join()
+case("two requests at a time give the texts they give alone", got == {k: one[k] for k in "AB"},
+     " | ".join("%s %s" % (k, got[k] == one[k]) for k in "AB"))
+got = {}
+th = [threading.Thread(target=runs, args=(k, r, k != "B")) for k, r in (("A", kA), ("B", kB), ("C", kC))]
+for t in th:
+    t.start()
+    time.sleep(0.1)
+for t in th:
+    t.join()
+case("three at a time (one waits) give the texts they give alone", got == one,
+     " | ".join("%s %s" % (k, got.get(k) == one[k]) for k in "ABC"))
+# one client leaves in the middle: the other request is not disturbed
+got = {}
+tb = threading.Thread(target=runs, args=("B", kB, False))
+c = socket.create_connection(("127.0.0.1", PORT), timeout=30)
+bodyA = json.dumps(dict(kA, stream=True, max_tokens=400)).encode()
+c.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+          % len(bodyA) + bodyA)
+time.sleep(0.3)
+tb.start()
+time.sleep(2.5)
+c.close()
+tb.join()
+case("a client that leaves does not disturb the other request", got.get("B") == one["B"] and alive(), repr(got.get("B"))[:60])
+status, out = call("POST", "/v1/chat/completions", dict(kS, max_tokens=4))
+case("and the server answers afterwards", status == 200, str(status))
+
 # ---- malformed requests ------------------------------------------------------------------------
 if HOSTILE:
     post = b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\n"

@@ -14,6 +14,7 @@ in [decisions.md](decisions.md).
 flowchart TB
     subgraph front [Server]
         http["http.s<br/>socket, request, routes"]
+        fib["fiber.s<br/>two requests at a time"]
         json["json.s<br/>read and write JSON"]
         chat["chat.s<br/>chat template, tools,<br/>prefix reuse, streaming"]
         tok["tok.s<br/>tokenizer (BPE)"]
@@ -112,10 +113,12 @@ Points worth knowing:
   end and read at the next start (`keep_write`, `keep_read`), and with `-K <seconds>`
   also whenever the server was idle that long after a request, in pieces between which
   it looks for a connection ([D30](decisions.md#d30)).
-- **One request is computed at a time**, but the server looks at new connections between
-  batches and tokens: a GET is answered at once, a chat request waits in a queue, and a
-  prompt that has run for ten seconds lets a waiting request go first, once
-  ([D28](decisions.md#d28)). A client that closes the connection stops its request.
+- **Two requests at a time.** The server looks at new connections between batches and
+  tokens: a GET is answered at once, a chat request goes to a queue. Two fibers
+  (`fiber.s`), each with a stack and with its own copy of everything a request keeps in
+  static memory, take requests from it; where both need a pass of the model, one pass
+  carries the tokens of both ([D34](decisions.md#d34), [D35](decisions.md#d35)). A
+  client that closes the connection stops its request.
 - **`stop` and `tool_choice`** are handled in `chat.s`: the end of the content is held
   back while a stop string may begin in it, and a forbidden tool call is a token that
   `sample` may not choose ([D29](decisions.md#d29)).

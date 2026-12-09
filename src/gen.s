@@ -14,7 +14,7 @@
                                     # and (pk_ctx) the caches indexed by position
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
 
-.data
+.section fdata,"aw",@progbits       # per fiber, see fiber.s: the settings of a request
 .balign 8
 .globl smp_temp, smp_top_p, smp_min_p, smp_top_k, rng
 smp_temp:   .float 1.0              # <= 0: greedy
@@ -46,24 +46,69 @@ g_06:       .float 0.6
 g_2m24:     .float 5.9604644775390625e-8
 
 .bss
+.section fbss,"aw",@nobits        # per fiber, see fiber.s
+.balign 64
+.balign 8
+pend_x: .space 8                    # a sampled token that is not processed yet, or -1
+.balign 8
+oq: .space 16*4                     # accepted, processed tokens to hand out
+.balign 8
+oq_n: .space 8
+.balign 8
+sp_rng: .space 8                    # copy of the random state for drawing drafts
+.balign 8
+sp_p: .space 8
+.balign 8
+sp_cool: .space 8                   # tokens left of a pause without drafts
+.balign 8
+sp_ok: .space 8                     # the last round accepted all its drafts
+.balign 8
+oq_i: .space 8
+.balign 8
+seq: .space (MAX_CTX+16)*4          # ids of the committed tokens
+.balign 8
+seq_n: .space 8
+.balign 8
+cur_logits: .space 8                # logits after the last committed token, or 0
+.balign 8
+ck_pos: .space N_CK*8               # position of every checkpoint, -1 = unused
+.balign 8
+ck_age: .space N_CK*8               # counter value when it was taken
+.balign 8
+ck_mem: .space 8                    # N_CK saved states
+.balign 8
+park_resumed: .space 8              # length of the kept sequence the last park_switch went back to, or 0
+.balign 8
+ng_tab: .space (1 << NG_BITS)*4     # copy drafts: hash of 4 tokens -> index after their last occurrence
+.balign 8
+ng_done: .space 8                   # the sequence is in ng_tab up to here
+.balign 8
+cp_src: .space 8                    # a copy is running: index of the token the next one must equal; -1 = none
+.balign 8
+cp_len: .space 8                    # drafts of its last round
+.balign 8
+cp_base: .space 8                   # index the drafts of this round were copied from
+.balign 8
+cp_round: .space 8                  # the drafts of this round are copies
+.balign 8
+cp_corp: .space 8                   # the running copy reads there, not in the sequence
+.balign 8
+ext_ids: .space 64*4                # tokens the caller expects next (chat.s: the frame of a tool call)
+.balign 8
+ext_n: .space 8                     # their number; taken once by gen_next
+.balign 8
+ext_round: .space 8                 # the drafts of this round are of that kind
+.balign 8
+feed_hook: .space 8                 # called before every batch of gen_feed, see there
+.balign 8
+jc_st: .space 56                    # state of the JSON reader after the tokens sampled so far
+.balign 8
+jc_chk: .space 8                    # sample_from asks jc_ok about every token it would take
+.bss
 .balign 64
 .globl seq, seq_n, cur_logits, spec_on, sp_drafts, sp_accepts
 .lcomm sp_drafts, 8                 # drafts made, drafts accepted (since the program started)
 .lcomm sp_accepts, 8
-.lcomm pend_x, 8                    # a sampled token that is not processed yet, or -1
-.lcomm oq, 16*4                     # accepted, processed tokens to hand out
-.lcomm oq_n, 8
-.lcomm sp_rng, 8                    # copy of the random state for drawing drafts
-.lcomm sp_p, 8
-.lcomm sp_cool, 8                   # tokens left of a pause without drafts
-.lcomm sp_ok, 8                     # the last round accepted all its drafts
-.lcomm oq_i, 8
-.lcomm seq, (MAX_CTX+16)*4          # ids of the committed tokens
-.lcomm seq_n, 8
-.lcomm cur_logits, 8                # logits after the last committed token, or 0
-.lcomm ck_pos, N_CK*8               # position of every checkpoint, -1 = unused
-.lcomm ck_age, N_CK*8               # counter value when it was taken
-.lcomm ck_mem, 8                    # N_CK saved states
 .lcomm ck_clock, 8
 .lcomm park_n, N_PARK*8+8           # length of every kept sequence, 0 = none; the place after
 .lcomm park_age, N_PARK*8+8         # ck_clock when it was kept      the last is the copy of the
@@ -80,35 +125,21 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm keep_path, 8                 # -k: file the kept sequences are written to at the end, or 0
 .lcomm keep_fd, 8
 .lcomm keep_tmp, 1024
-.lcomm park_resumed, 8              # length of the kept sequence the last park_switch went back to, or 0
 .equ NG_BITS, 17
-.lcomm ng_tab, (1 << NG_BITS)*4     # copy drafts: hash of 4 tokens -> index after their last occurrence
-.lcomm ng_done, 8                   # the sequence is in ng_tab up to here
-.lcomm cp_src, 8                    # a copy is running: index of the token the next one must equal; -1 = none
-.lcomm cp_len, 8                    # drafts of its last round
-.lcomm cp_base, 8                   # index the drafts of this round were copied from
-.lcomm cp_round, 8                  # the drafts of this round are copies
 .equ CORP_BITS, 20
 .lcomm corp, 8                      # the tokens generated so far, in all conversations (1 << CORP_BITS of them, then
 .lcomm corp_n, 8                    # from the start again), and how many
 .lcomm corp_tab, 8                  # hash of 4 tokens -> index after their last occurrence there
-.lcomm cp_corp, 8                   # the running copy reads there, not in the sequence
 .globl ext_ids, ext_n
-.lcomm ext_ids, 64*4                # tokens the caller expects next (chat.s: the frame of a tool call)
-.lcomm ext_n, 8                     # their number; taken once by gen_next
-.lcomm ext_round, 8                 # the drafts of this round are of that kind
 .globl feed_hook
-.lcomm feed_hook, 8                 # called before every batch of gen_feed, see there
-.lcomm jc_st, 56                    # state of the JSON reader after the tokens sampled so far
 .lcomm jc_tmp, 56                   # and a copy to try a token on
-.lcomm jc_chk, 8                    # sample_from asks jc_ok about every token it would take
 .lcomm cand_l, TOPK_MAX*4
 .lcomm cand_i, TOPK_MAX*4
 .lcomm cand_p, TOPK_MAX*4
 
 .text
 .globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next, park_switch
-.globl keep_write, keep_read
+.globl keep_write, keep_read, gen_init2, gen_park
 
 # Allocate the checkpoint memory.  Call once, after model_init.
 gen_init:
@@ -141,6 +172,24 @@ gen_init:
     jb 1b
     pop rbx
     # fall through
+# The same for the second fiber (fiber.s), with its statics in place: its checkpoints.
+gen_init2:
+    mov rdi, [rip+state_size]
+    imul rdi, rdi, N_CK
+    call alloc
+    mov [rip+ck_mem], rax
+    jmp gen_reset
+
+# The end of a request of the second fiber: its sequence goes to the kept ones, where a
+# later request finds it whichever fiber takes it, and the fiber has none.
+# Clobbers all caller-saved registers.
+gen_park:
+    cmp qword ptr [rip+seq_n], PARK_MIN
+    jb 1f
+    mov rdi, -1
+    call park_save
+1:  jmp gen_reset
+
 # Forget the sequence and its checkpoints.  Clobbers rax, rcx, rdi.
 gen_reset:
     call model_reset
@@ -849,7 +898,7 @@ gen_feed:
     pop rdi
     mov rsi, rbx
     mov qword ptr [rip+head_last], 1
-    call fwd_batch
+    call fwd_run
     mov qword ptr [rip+head_last], 0
     call mtp_fill
     mov rdi, rbx
@@ -1274,7 +1323,7 @@ gen_next:
     call mtp_draft_end
 60: mov rdi, rbp
     lea rsi, [r12+1]
-    call fwd_batch
+    call fwd_run
     call mtp_fill
     mov qword ptr [rip+oq_n], 0
     mov qword ptr [rip+oq_i], 0

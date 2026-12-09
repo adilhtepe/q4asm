@@ -43,6 +43,7 @@ Status and next steps: [plan.md](plan.md).
 | `src/main.s` | `_start`, options (`-t` threads, `-b` batch), command dispatch, the single-tensor benchmark `bench-mv` |
 | `src/gguf.s` | Maps a GGUF file; fills the tensor table and the metadata table |
 | `src/dequant.s` | Dequantization to f32 for F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL |
+| `src/fiber.s` | Two fibers for two requests at a time: the twin of the per-request statics (sections `fbss`, `fdata` of `chat.s`, `gen.s`, `http.s`), `fb_switch`, and `fwd_run`, which merges the passes of both |
 | `src/thread.s` | Worker threads (raw `clone`, pinned), `pool_run` (every thread once), `pool_rows` (row jobs per NUMA node with stealing), `pool_pair` (short calls shared with two helper threads, [D24](decisions.md#d24)), what an idle thread prefetches ([D22](decisions.md#d22)) |
 | `src/blas.s` | Products: `mv_begin` / `mv_act` / `mv_seg` / `mv_pair` / `mv_run`, `linear`, `dot_f32`, per-type timing |
 | `src/qdot.s` | Activation quantization, the row job `mv_rows`, integer kernels (Q8_0 rearranged, Q4_K, Q5_K, Q6_K) and the f32 fallback kernel |

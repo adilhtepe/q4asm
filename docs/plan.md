@@ -159,7 +159,7 @@ Deviation from the acceptance as fixed above (accepted by the owner on 2026-12-0
 Limits of M4: context up to 2048 tokens (dense causal attention, SPEC.md 9.3; the indexer
 keys are not stored, so longer contexts stop with an error); block 40 (MTP) is not run.
 
-## M8: two sequences in one pass (started 2026-12-09, the owner's request)
+## M9: two sequences in one pass (2026-12-09, the owner's request; done, [D34](decisions.md#d34) and [D35](decisions.md#d35))
 
 Goal: two requests are computed together. A pass for one token costs about 126 Mcycles
 and a further token of the same pass 37 to 40, so two conversations that generate at the
@@ -187,6 +187,11 @@ Steps, each ending with `make check`:
 3. `gen.s`: the sequence, its checkpoints and its drafts per sequence.
 4. Server: two requests in flight, their passes merged when both generate; a prompt is
    still processed alone, in turn with the other's tokens.
+
+Open after it: a pass for a prompt batch and the other request's token together (the
+batch layout allows it, the big-batch rule of the state sets is still one flag for the
+whole batch); the passes of the MTP block of two requests are not merged; more than two
+requests at a time.
 
 ## Open items
 

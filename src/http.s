@@ -8,13 +8,29 @@
 .equ REQ_MAX, 16 << 20             # chat.s sizes its buffers for this
 
 .bss
+.section fbss,"aw",@nobits        # per fiber, see fiber.s
+.balign 64
+.balign 8
+req: .space 8                       # request bytes
+.balign 8
+req_len: .space 8
+.balign 8
+h_mode: .space 8                    # handle: 0 = read and answer, 1 = side door (a chat request
+                                    # is not run, rax = 1), 2 = the bytes are there (h_len)
+.balign 8
+h_len: .space 8                     # bytes of the request handle found to be a chat request
+.balign 8
+cur_y: .space 8                     # the running request may give way
+.balign 8
+t_run: .space 8                     # now_ms when it started
+.balign 8
+yielded: .space 8                   # the running request stopped to let another go first
+.bss
 .balign 64
 .lcomm lfd, 8
 .lcomm main_pid, 8
 .lcomm main_tid, 8
 .lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
-.lcomm req, 8                       # request bytes
-.lcomm req_len, 8
 .equ PQ_N, 8                        # chat requests that can wait
 .equ QUANTUM, 10000                 # ms of prompt processing after which a waiting request goes first
 .lcomm pq_fd, PQ_N*8                # the queue, the oldest first: connection,
@@ -22,15 +38,9 @@
 .lcomm pq_len, PQ_N*8               # their number,
 .lcomm pq_y, PQ_N*8                 # and whether the request may still give way (1) or has (0)
 .lcomm pq_n, 8
-.lcomm bf, (PQ_N+2)*8               # request buffers not in use
+.lcomm bf, (PQ_N+3)*8               # request buffers not in use
 .lcomm bf_n, 8
-.lcomm h_mode, 8                    # handle: 0 = read and answer, 1 = side door (a chat request
-                                    # is not run, rax = 1), 2 = the bytes are there (h_len)
-.lcomm h_len, 8                     # bytes of the request handle found to be a chat request
-.lcomm cur_y, 8                     # the running request may give way
-.lcomm t_run, 8                     # now_ms when it started
-.globl yielded
-.lcomm yielded, 8                   # the running request stopped to let another go first
+.globl yielded, pq_n
 .lcomm hbuf, 512
 
 .section .rodata
@@ -179,14 +189,15 @@ serve:
     push r13
     mov r12, rdi
     xor ebx, ebx                    # request buffers: one per place in the queue, one for
-1:  mov edi, REQ_MAX                # the running request, one for the side door (memory is
+1:  mov edi, REQ_MAX                # each running request, one for the side door (memory is
     call alloc                      # used as far as a request reaches)
     lea rcx, [rip+bf]
     mov [rcx+rbx*8], rax
     inc ebx
-    cmp ebx, PQ_N+2
+    cmp ebx, PQ_N+3
     jb 1b
-    mov qword ptr [rip+bf_n], PQ_N+2
+    mov qword ptr [rip+bf_n], PQ_N+3
+    call fb_init                    # the second fiber: two requests at a time (fiber.s)
     sub rsp, 32                     # ignore SIGPIPE: a closed stderr must not end the server
     mov qword ptr [rsp], 1          # SIG_IGN
     mov qword ptr [rsp+8], 0
@@ -271,7 +282,15 @@ serve:
     call out_flush
 1:  cmp qword ptr [rip+quit], 0
     jne .Lquit
-    mov rax, [rip+bf_n]             # a buffer for the next request
+    cmp qword ptr [rip+pq_n], 0
+    jne 10f
+    cmp qword ptr [rip+fb_state+8], 0
+    je 10f
+    mov qword ptr [rip+fb_state], 0 # nothing waits and the second fiber has a request: it
+    call fb_switch                  # runs, until a request comes or it has none
+    mov qword ptr [rip+head_last], 0
+    jmp 1b
+10: mov rax, [rip+bf_n]             # a buffer for the next request
     dec rax
     mov [rip+bf_n], rax
     lea rcx, [rip+bf]
@@ -362,6 +381,7 @@ serve:
     call now_ms
     mov [rip+t_run], rax
     call handle
+    mov qword ptr [rip+cur_logits], 0   # the workspaces they lie in are the other fiber's too
     cmp qword ptr [rip+yielded], 0
     je 5f
     mov rax, [rip+pq_n]             # it let another go first: to the end of the queue, and
@@ -410,6 +430,65 @@ conn_waits:
     syscall
     add rsp, 8
     ret
+
+# The second fiber (fiber.s): whenever it is woken it takes the requests that wait, one
+# after the other, and gives way when there is none.  A conversation it has served goes
+# to the kept ones (gen_park).
+.globl f1_main
+f1_main:
+1:  cmp qword ptr [rip+pq_n], 0
+    je 8f
+    mov rax, [rip+pq_fd]            # the oldest waiting request
+    mov [rip+cfd], rax
+    mov rax, [rip+pq_buf]
+    mov [rip+req], rax
+    mov rax, [rip+pq_len]
+    mov [rip+h_len], rax
+    mov rcx, [rip+pq_n]
+    dec rcx
+    mov [rip+pq_n], rcx
+    xor eax, eax
+2:  cmp rax, rcx                    # the others move up
+    jae 3f
+    lea rdx, [rip+pq_fd]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_buf]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_len]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    lea rdx, [rip+pq_y]
+    mov rsi, [rdx+rax*8+8]
+    mov [rdx+rax*8], rsi
+    inc rax
+    jmp 2b
+3:  mov qword ptr [rip+h_mode], 2
+    mov qword ptr [rip+cur_y], 0
+    mov qword ptr [rip+client_gone], 0
+    mov qword ptr [rip+yielded], 0
+    mov qword ptr [rip+head_last], 0
+    mov rdi, [rip+cfd]
+    mov esi, 30
+    call sock_timeouts
+    call now_ms
+    mov [rip+t_run], rax
+    call handle
+    mov eax, 3                      # close
+    mov rdi, [rip+cfd]
+    syscall
+    mov rax, [rip+bf_n]
+    lea rcx, [rip+bf]
+    mov rdx, [rip+req]
+    mov [rcx+rax*8], rdx
+    inc rax
+    mov [rip+bf_n], rax
+    call gen_park
+    jmp 1b
+8:  mov qword ptr [rip+fb_state+8], 0
+    call fb_switch
+    jmp 1b
 
 # SIGTERM or SIGINT.  The kernel may hand it to any thread: a worker passes it on to the
 # main thread.  There it sets quit and shuts the listening socket down, so that accept
@@ -708,17 +787,6 @@ feed_check:
     call client_check
     test rax, rax
     jnz 9f
-    cmp qword ptr [rip+pq_n], 0
-    je 8f
-    cmp qword ptr [rip+cur_y], 0
-    je 8f
-    call now_ms
-    sub rax, [rip+t_run]
-    cmp rax, QUANTUM
-    jb 8f
-    mov qword ptr [rip+yielded], 1
-    mov eax, 1
-    ret
 8:  xor eax, eax
 9:  ret
 

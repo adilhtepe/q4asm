@@ -58,7 +58,7 @@ story with its measurements.
 There is no layer the project does not own. `http.s` reads the request, `json.s` parses
 it, `chat.s` renders the chat template and handles tools and sampling, `gen.s` drives
 speculative decoding, `model.s` is the forward pass, `qdot.s` and `blas.s` are the
-kernels, `thread.s` is the thread pool. The program talks to Linux through system calls
+kernels, `thread.s` is the thread pool, `fiber.s` runs two requests at a time. The program talks to Linux through system calls
 only. [docs/architecture.md](docs/architecture.md) walks through all of it.
 
 ### The model
@@ -156,7 +156,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D34) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D35) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 
@@ -182,7 +182,7 @@ against plain decoding, and the server, including about 45 malformed or hostile 
 
 The engine does what it was built for and runs as a service on its target server;
 [docs/plan.md](docs/plan.md) lists the milestones and what is still open. By design it serves one model on one
-machine, one request at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas, images, grammar-constrained
+machine, two requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas, images, grammar-constrained
 tool calls. The context is limited to 98,304 tokens. Details: [docs/usage.md](docs/usage.md#limits).
 
 ## How it was built

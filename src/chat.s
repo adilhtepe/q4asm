@@ -18,65 +18,119 @@
 .equ RB_SIZE, 128 << 20
 .equ OUT_MAX, 8 << 20
 
-.bss
+.section fbss,"aw",@nobits        # per fiber, see fiber.s
 .balign 64
 .globl cfd, client_gone, rbuf, rb_p
-.lcomm cfd, 8                       # socket of the current client
-.lcomm client_gone, 8
-.lcomm pbuf, 8                      # rendered prompt: text, and 0xff + u32 for a special token
-.lcomm ids, 8                       # its token ids
-.lcomm n_ids, 8
-.lcomm rbuf, 8                      # response under construction
-.lcomm rb_p, 8
-.lcomm content, 8                   # all content text of the answer
-.lcomm ct_p, 8
-.lcomm ct_sent, 8                   # start of the content not sent yet (stream)
-.lcomm cap, 8                       # text of the tool call being generated
-.lcomm cap_p, 8
-.lcomm tcall, 8                     # tool_calls objects of the answer
-.lcomm tc_p, 8
-.lcomm n_tc, 8
-.lcomm argj, 8                      # arguments object of one tool call
-.lcomm tmp, 8                       # scratch text
-.lcomm body, 8                      # the request document
-.lcomm in_tool, 8
-.lcomm f_stream, 8
-.lcomm f_usage, 8
-.lcomm max_new, 8
-.lcomm n_new, 8
-.lcomm n_cached, 8
+.balign 8
+cfd: .space 8                       # socket of the current client
+.balign 8
+client_gone: .space 8
+.balign 8
+pbuf: .space 8                      # rendered prompt: text, and 0xff + u32 for a special token
+.balign 8
+ids: .space 8                       # its token ids
+.balign 8
+n_ids: .space 8
+.balign 8
+rbuf: .space 8                      # response under construction
+.balign 8
+rb_p: .space 8
+.balign 8
+content: .space 8                   # all content text of the answer
+.balign 8
+ct_p: .space 8
+.balign 8
+ct_sent: .space 8                   # start of the content not sent yet (stream)
+.balign 8
+cap: .space 8                       # text of the tool call being generated
+.balign 8
+cap_p: .space 8
+.balign 8
+tcall: .space 8                     # tool_calls objects of the answer
+.balign 8
+tc_p: .space 8
+.balign 8
+n_tc: .space 8
+.balign 8
+argj: .space 8                      # arguments object of one tool call
+.balign 8
+tmp: .space 8                       # scratch text
+.balign 8
+body: .space 8                      # the request document
+.balign 8
+in_tool: .space 8
+.balign 8
+f_stream: .space 8
+.balign 8
+f_usage: .space 8
+.balign 8
+max_new: .space 8
+.balign 8
+n_new: .space 8
+.balign 8
+n_cached: .space 8
 .equ STOP_N, 4                      # stop strings of a request that are used
 .equ STOP_L, 256                    # bytes of each
-.lcomm stop_s, STOP_N*STOP_L        # the stop strings, decoded
-.lcomm stop_len, STOP_N*8           # their lengths, 0 = none
-.lcomm stop_hold, 8                 # bytes of content not sent yet because a stop string may begin in them
-.lcomm stop_hit, 8                  # a stop string was written: the answer ends before it
-.lcomm tc_force, 8                  # tool_choice: 0 auto, 1 required, 2 a named function
-.lcomm ex_buf, 512                  # tool_expect: the expected text
-.lcomm ex_key, 256                  # and "<parameter=NAME>" of the parameter looked for
-.lcomm n_resumed, 8                 # length of the kept sequence this request went back to, or 0
-.lcomm pe_logits, 8                # logits after the prompt of the last request
-.lcomm pe_pos, 8                   # length of that prompt; 0 = none
-.lcomm t_start, 8
-.lcomm t_prompt, 8
-.lcomm created, 8
-.lcomm finish, 8                    # finish_reason text
-.lcomm id_im_start, 4
-.lcomm id_im_end, 4
-.lcomm id_eot, 4
-.lcomm id_think, 4
-.lcomm id_ethink, 4
-.lcomm id_tc, 4
-.lcomm id_etc, 4
-.lcomm keybuf, 256
-.lcomm call_ctr, 8
-.lcomm pb_over, 8                   # the rendered prompt passed PB_SOFT
-.lcomm last_calls, 8                # tool_calls array of the last assistant message, or 0
-.lcomm call_ids, 256*8              # the ids of its calls that have one, see tool_place
-.lcomm call_n, 8                    # their number; -1 = not listed yet, -2 = more than 256
-.lcomm run_msg, 64*8                # a run of tool messages
-.lcomm run_pos, 64*8                # and which call of last_calls each one answers
-.lcomm ty_mask, 4                   # JSON types the schema allows for the current parameter
+.balign 8
+stop_s: .space STOP_N*STOP_L        # the stop strings, decoded
+.balign 8
+stop_len: .space STOP_N*8           # their lengths, 0 = none
+.balign 8
+stop_hold: .space 8                 # bytes of content not sent yet because a stop string may begin in them
+.balign 8
+stop_hit: .space 8                  # a stop string was written: the answer ends before it
+.balign 8
+tc_force: .space 8                  # tool_choice: 0 auto, 1 required, 2 a named function
+.balign 8
+ex_buf: .space 512                  # tool_expect: the expected text
+.balign 8
+ex_key: .space 256                  # and "<parameter=NAME>" of the parameter looked for
+.balign 8
+n_resumed: .space 8                 # length of the kept sequence this request went back to, or 0
+.balign 8
+pe_logits: .space 8                # logits after the prompt of the last request
+.balign 8
+pe_pos: .space 8                   # length of that prompt; 0 = none
+.balign 8
+t_start: .space 8
+.balign 8
+t_prompt: .space 8
+.balign 8
+created: .space 8
+.balign 8
+finish: .space 8                    # finish_reason text
+.balign 8
+id_im_start: .space 4
+.balign 8
+id_im_end: .space 4
+.balign 8
+id_eot: .space 4
+.balign 8
+id_think: .space 4
+.balign 8
+id_ethink: .space 4
+.balign 8
+id_tc: .space 4
+.balign 8
+id_etc: .space 4
+.balign 8
+keybuf: .space 256
+.balign 8
+call_ctr: .space 8
+.balign 8
+pb_over: .space 8                   # the rendered prompt passed PB_SOFT
+.balign 8
+last_calls: .space 8                # tool_calls array of the last assistant message, or 0
+.balign 8
+call_ids: .space 256*8              # the ids of its calls that have one, see tool_place
+.balign 8
+call_n: .space 8                    # their number; -1 = not listed yet, -2 = more than 256
+.balign 8
+run_msg: .space 64*8                # a run of tool messages
+.balign 8
+run_pos: .space 64*8                # and which call of last_calls each one answers
+.balign 8
+ty_mask: .space 4                   # JSON types the schema allows for the current parameter
 
 .data
 .balign 4
@@ -2494,6 +2548,10 @@ log_request:
     call rb_cstr
     mov rax, [rip+sp_drafts]
     call rb_u64
+    lea rsi, [rip+lg_joint]
+    call rb_cstr
+    mov rax, [rip+fb_joint]
+    call rb_u64
     lea rsi, [rip+lg_nl]
     call rb_cstr
     cmp qword ptr [rip+n_resumed], 0
@@ -2590,6 +2648,7 @@ j_tc_fn:    .asciz "\",\"type\":\"function\",\"function\":{\"name\":\""
 j_tc_args:  .asciz "\",\"arguments\":\""
 lg_drafts:  .asciz "       drafts accepted so far: "
 lg_of:      .asciz " of "
+lg_joint:   .asciz "; passes for two requests: "
 lg_nl:      .asciz "\n"
 fr_stop:    .asciz "stop"
 fr_length:  .asciz "length"
