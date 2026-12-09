@@ -1049,3 +1049,28 @@ in the two later sets. With the new block, more drafts were tried again (`-s 3`;
 draft from 0.80 or 0.70 instead of 0.90; a further draft down to 0.30 instead of 0.45):
 `-s 3` gave 32.5 on new code but 24.7 on Turkish, the others less on both, so the rule
 stays. The development server runs with the Q5_K file since this day.
+
+<a id="d40"></a>**D40 - The draft head as a matrix of its own, half on each socket (2026-12-10,
+from the owner's list of at least twenty tries).** The draft head scores the first 65,536
+rows of the output layer ([D13](#d13)). It read them in place, and the output layer's first
+half (124,160 rows) is in the memory of socket 0 ([D9](#d9)): both sockets' threads read
+the draft head's rows from socket 0, so a draft step ran at one socket's memory bandwidth,
+and socket 1's threads read across the link. `mtp_head_init` (end of `model_init`) now
+copies those rows into a tensor of their own (`mtp.head`, 110 MB, appended to the tensor
+table); `model_localize` places its first half on socket 0 and its second half on socket
+1, as for any matrix, and the gathered rows are given back once copied. The rows, their
+order and the arithmetic are those of before, so the drafts are bit for bit the same
+(130 drafts and 125 accepted on a Python function, as before). The rows are listed in
+`mtp_ids` (row -> token id), which the draft and a draft sampled at a temperature go
+through; for now it is the identity.
+
+Measured with the draft block of `-M` (the service's): the draft step on a Python
+function (`gen 200`) 1,799 million cycles before, 1,322 after; the passes of the run 2.9%
+fewer cycles. Through the server, a fresh server each time, three rounds old and new in
+turn: new code 31.6, 31.8 and 31.8 tokens/s before, 32.5, 32.6 and 32.7 after; Turkish
+25.4, 25.5 and 25.5 before, 25.8, 26.0 and 26.1 after; the rewrite 55.0 to 56.4 both
+(it is mostly copy drafts). Plain decoding (six rounds, medians 24,774 and 24,774 million
+cycles) and a prompt of about 2,900 tokens (three rounds, 0.15% fewer cycles) did not
+change. With the model file's own draft block the draft step is as much shorter (1,848 to
+1,400 million cycles), but the run as a whole was not faster (15,144 to 15,271 in two
+runs each); that block is not in use, and the difference stays unexplained.

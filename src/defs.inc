@@ -5,6 +5,7 @@
 .equ SYS_open, 2
 .equ SYS_fstat, 5
 .equ SYS_mmap, 9
+.equ SYS_munmap, 11
 .equ SYS_exit, 231          # exit_group: ends all threads
 
 # Tensor table entry (64 bytes)

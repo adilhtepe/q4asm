@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D39), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D40), and those
 files own the numbers.
 
 ## Where it stands
@@ -12,8 +12,8 @@ files own the numbers.
 | | llama.cpp server | q4asm |
 |---|---|---|
 | A 430-token file written again with one name changed | 23.3 tokens/s | 56.7 |
-| New code | 16.3 | 31.9 |
-| Turkish prose | 15.4 | 25.4 |
+| New code | 16.3 | 32.6 |
+| Turkish prose | 15.4 | 26.0 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
@@ -104,6 +104,9 @@ In the order they were made, each kept only after the same checks passed:
 11. **A better draft block** ([D39](decisions.md#d39)). Qwen's draft block of 2026-12-07,
     taken from a file of its own: 2 to 8% fewer cycles on raw text, 0.6 to 1.9% more
     tokens per second on new text in a chat.
+12. **The draft head on both sockets** ([D40](decisions.md#d40)). The rows the draft head
+    reads all lay in the memory of one socket; a copy split like any matrix makes a
+    draft step a quarter shorter: 2 to 3% more tokens per second on new text in a chat.
 
 ## What did not help
 

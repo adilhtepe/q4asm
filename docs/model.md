@@ -110,7 +110,7 @@ What one pass reads, by weight format:
 | Format | Read per pass | Used by |
 |---|---|---|
 | Q8_0 | 1.71 GB | mixers, linear and full attention, shared expert |
-| Q6_K | 0.54 GB | output layer (and the part of it the draft head reads) |
+| Q6_K | 0.54 GB | output layer (the draft head reads a copy of its first 65,536 rows, [D40](decisions.md#d40)) |
 | Q5_K | 0.29 GB | the 8 chosen experts, down projection |
 | Q4_K | 0.21 GB | the 8 chosen experts, up and gate projections |
 | F32, BF16 | 0.12 GB | routers, indexer |

@@ -1281,6 +1281,9 @@ gen_next:
     mov rcx, [rip+mtp_rows]
     lea rdx, [rip+sp_rng]
     call sample_from
+    mov eax, eax                    # row of the draft head -> token id
+    mov rcx, [rip+mtp_ids]
+    mov eax, [rcx+rax*4]
 50: test r12, r12
     jnz 501f
     mov r13d, eax                   # the first draft: does a copy start with it?

@@ -244,8 +244,10 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
 - **The draft head.** Block 40 of the model file, or of another file given with `-M`
   ([D39](decisions.md#d39)), proposes the token after the next one from the residual of
   the last block. It computes only the first 65,536 rows of the
-  output layer, where the frequent tokens are; a miss costs speed, never correctness. A
-  second draft is chained only when the first is at least 0.90 probable.
+  output layer, where the frequent tokens are; a miss costs speed, never correctness.
+  Those rows are copied at load into a matrix of their own, half on each socket
+  ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
+  0.90 probable.
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such

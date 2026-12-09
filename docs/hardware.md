@@ -110,6 +110,10 @@ slower and uses the other socket's channels, so:
   threads of socket 1 start every small product a few microseconds behind, because the
   activation and the lines the results go to live on socket 0). The copy at start is made by the threads that
   will later read the rows, which is what places the pages.
+- A product over part of a matrix splits that part in half between the sockets, but its
+  rows lie where the whole matrix put them. The draft head reads the first 65,536 rows of
+  the output layer, all in socket 0's half, so it has a copy of its own, split like any
+  matrix ([D40](decisions.md#d40)): a draft step takes a quarter less time.
 - Threads are pinned, one per core, 12 on each socket. A product is one job over the rows
   of a matrix; a thread takes rows of its own socket first.
 - What has to cross the sockets is kept small: the quantized activation (a few kilobytes,

@@ -63,6 +63,8 @@
 .equ REQ_M, 0x7e000000000           # block 40 (MTP)
 
 .section .rodata
+s_mtp_head: .ascii "mtp.head"
+e_head:     .asciz "q4asm: no room in the tensor table for the draft head\n"
 sx0:  .asciz "hc_attn_norm.weight"
 sx1:  .asciz "hc_attn_down_inject.weight"
 sx2:  .asciz "hc_attn_up.weight"
@@ -328,6 +330,9 @@ WSF logits, VOCAB_MAX*4
 .lcomm fb_na, 8                     # with so many tokens of the first
 .lcomm fb_nb, 8                     # and of the second sequence
 .lcomm ltab, N_BLK << LT_SHIFT
+.lcomm mtp_tens, 8                  # the draft head: a tensor entry of its own (mtp_head_init)
+.lcomm mtp_tmp, 8                   # its rows as gathered, until model_localize has copied them,
+.lcomm mtp_tmpn, 8                  # and their bytes
 .lcomm g_tab, 6*8                   # token_embd, output, output_hc_norm, _down, _up, per_layer_token_embd
 .lcomm cur_sr, 8
 .lcomm cur_sp, 8
@@ -415,8 +420,10 @@ mcx1:       .space mcx_end - mcx
 .data
 .balign 8
 dump_fd:    .quad -1
-.globl ws_size, o_logits, mtp_rows
+.globl ws_size, o_logits, mtp_rows, mtp_ids
 mtp_rows:   .quad 65536             # rows of the output layer the draft head computes
+mtp_ids:    .quad 0                 # -> u32 per row of the draft head: its token id (0: the
+                                    # first mtp_rows ids, set up by mtp_head_init)
 state_size: .quad SET_SIZE + 11*32*128*4 + HCD*4 + 16
 ws_size:    .quad WS_SIZE
 o_logits:   .quad O_logits
@@ -690,6 +697,7 @@ model_init:
     mov qword ptr [rip+mcx1+(prev2-mcx)], -1
     mov rax, [rip+ws0]
     mov [rip+mcx1+(ws_base-mcx)], rax
+    call mtp_head_init
     pop r14
     pop r13
     pop r12
@@ -843,10 +851,88 @@ model_localize:
     mov [rbx+T_TYPE], eax
 8:  inc r12
     jmp 7b
-9:  pop r13
+9:  mov rdi, [rip+mtp_tmp]          # the draft head's rows as gathered: copied now
+    test rdi, rdi
+    jz 11f
+    mov rsi, [rip+mtp_tmpn]
+    mov eax, SYS_munmap
+    syscall
+    mov qword ptr [rip+mtp_tmp], 0
+11: pop r13
     pop r12
     pop rbx
     ret
+
+# The draft head as a tensor of its own: the rows mtp_ids[0 .. mtp_rows) of the output
+# layer, gathered, and appended to the tensor table, so that model_localize places half of
+# it on each node like any matrix.  (Read in place, the first rows of the output layer all
+# lie in node 0's half, and node 1's threads would fetch their share across the link.)
+# Called at the end of model_init.  Clobbers all caller-saved registers.
+mtp_head_init:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, [rip+g_tab+8]          # output [2048, vocab]
+    mov edi, [rbx+T_TYPE]
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    mov r12, rax                    # bytes per row
+    cmp qword ptr [rip+mtp_ids], 0
+    jne 2f
+    mov rdi, [rip+mtp_rows]         # no list: the first mtp_rows ids
+    shl rdi, 2
+    call alloc
+    mov [rip+mtp_ids], rax
+    xor ecx, ecx
+1:  mov [rax+rcx*4], ecx
+    inc rcx
+    cmp rcx, [rip+mtp_rows]
+    jb 1b
+2:  mov rdi, [rip+mtp_rows]
+    imul rdi, r12
+    mov [rip+mtp_tmpn], rdi
+    call alloc
+    mov [rip+mtp_tmp], rax
+    mov rdi, rax
+    xor r14d, r14d                  # row of the draft head
+3:  mov rax, [rip+mtp_ids]
+    mov esi, [rax+r14*4]
+    imul rsi, r12
+    add rsi, [rbx+T_DATA]
+    mov rcx, r12
+    rep movsb
+    inc r14
+    cmp r14, [rip+mtp_rows]
+    jb 3b
+    mov rax, [rip+n_tensors]
+    cmp rax, MAX_TENSORS
+    jae 9f
+    mov rdi, rax
+    shl rdi, T_SHIFT
+    lea rcx, [rip+tensors]
+    add rdi, rcx
+    inc rax
+    mov [rip+n_tensors], rax
+    mov [rip+mtp_tens], rdi
+    mov rsi, rbx                    # a copy of the output layer's entry, then its own
+    mov ecx, 1 << T_SHIFT           # name, rows and data
+    rep movsb
+    mov rdi, [rip+mtp_tens]
+    lea rax, [rip+s_mtp_head]
+    mov [rdi+T_NAME], rax
+    mov qword ptr [rdi+T_NLEN], 8
+    mov rax, [rip+mtp_rows]
+    mov [rdi+T_DIMS+8], rax
+    mov rax, [rip+mtp_tmp]
+    mov [rdi+T_DATA], rax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+9:  lea rsi, [rip+e_head]
+    jmp die
 
 # Type a tensor has after model_localize.  rbx = tensor entry -> eax.  Clobbers nothing else.
 loc_type:
@@ -3772,14 +3858,14 @@ mtp_draft:
     LT rsi, X_NHCD
     LT rdx, X_NHCU
     call hc_mix
-    PROF_ON P_MATVEC                # draft head: the first mtp_rows tokens of the vocabulary
-    mov rdi, [rip+g_tab+8]          # only (low ids are the frequent tokens); a draft that
-    call mv_begin                   # misses costs speed, never correctness
+    PROF_ON P_MATVEC                # draft head: mtp_rows tokens of the vocabulary only
+    mov rdi, [rip+mtp_tens]         # (mtp_ids: by default the low ids, the frequent tokens);
+    call mv_begin                   # a draft that misses costs speed, never correctness
     mov rsi, [rip+ws_base]
     add rsi, O_xm
     xor edi, edi
     call mv_act
-    mov rdi, [rip+g_tab+8]
+    mov rdi, [rip+mtp_tens]
     xor esi, esi
     mov rdx, [rip+mtp_rows]
     call mv_seg
@@ -3803,7 +3889,8 @@ mtp_draft:
 2:  inc rax
     cmp rax, rcx
     jb 1b
-    mov rbx, rdx
+    mov rax, [rip+mtp_ids]          # row -> token id
+    mov ebx, [rax+rdx*4]
     vshufps xmm6, xmm0, xmm0, 0     # probability: 1 / sum exp(l - max)
     vinsertf128 ymm6, ymm6, xmm6, 1
     vxorps ymm5, ymm5, ymm5
