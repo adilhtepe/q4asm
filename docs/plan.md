@@ -159,6 +159,35 @@ Deviation from the acceptance as fixed above (accepted by the owner on 2026-12-0
 Limits of M4: context up to 2048 tokens (dense causal attention, SPEC.md 9.3; the indexer
 keys are not stored, so longer contexts stop with an error); block 40 (MTP) is not run.
 
+## M8: two sequences in one pass (started 2026-12-09, the owner's request)
+
+Goal: two requests are computed together. A pass for one token costs about 126 Mcycles
+and a further token of the same pass 37 to 40, so two conversations that generate at the
+same time should each get about two thirds of the speed they have alone, where taking
+turns gives each a half. Rule as everywhere: every sequence gets exactly the tokens it
+gets alone (same state checksum).
+
+What a sequence has in the model, and the plan for each (`model.s`):
+
+| Per sequence | Today | In a pass of two |
+|---|---|---|
+| state sets (17, `sets`, `sv_tab`: token t reads set t and writes t + 1) | one group | a group per sequence; per token of the batch a set to read and a set to write |
+| position (`n_past` + t) | one | per token |
+| caches by position of the eleven attention blocks (`st_a`, `st_b`, `st_r`, `st_p`, through `cur_sa` .. `cur_sp`) | one group | a group per sequence; per token the pointers of its sequence |
+| the two last tokens (`prev1`, `prev2`), the MTP hidden state (`mtp_h`) | one | per sequence |
+| the chain of the delta rule in a batch (`delta_job_b`) | through all tokens | starts again at the first token of the second sequence |
+
+Steps, each ending with `make check`:
+
+1. `model.s`: the per-token tables in place of `sv_tab` and `n_past + t`, still one
+   sequence. Nothing may change (checksums).
+2. A second group of sets and caches, `fwd_batch` for two runs of tokens, commit and MTP
+   per sequence. Test: a command that generates from two prompts at once; each text and
+   state checksum equals that of generating alone.
+3. `gen.s`: the sequence, its checkpoints and its drafts per sequence.
+4. Server: two requests in flight, their passes merged when both generate; a prompt is
+   still processed alone, in turn with the other's tokens.
+
 ## Open items
 
 - From the independent review of M4 (2026-12-07): the checker now fails on missing
@@ -199,7 +228,7 @@ keys are not stored, so longer contexts stop with an error); block 40 (MTP) is n
 - Not covered by a test: sampled (not greedy) generation with drafts against without
   (compared by hand once), checkpoint restore beyond 2051 tokens, the answer-size limits,
   a character split across stream chunks.
-- Not implemented: `n`, `logprobs`, `response_format`, image parts; tool
+- Not implemented: `n`, `logprobs`, the schema of `response_format`, image parts; tool
   calls are not constrained by a grammar as in llama.cpp ([D11](decisions.md#d11)); one
   connection at a time.
 - The lossy option `-q` has no quality measurement; the sampler has no test against

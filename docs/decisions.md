@@ -767,7 +767,7 @@ faster or more capable under its rule that the text stays that of plain decoding
 | Suffix decoding: drafts from the longest match in the request's own text and in a list of earlier responses | The first half are the copy drafts ([D17](#d17)). The second half was built, below. |
 | Adaptive number of drafts from measured acceptance and the cost of a step | The copy drafts already grow 4, 9, 15 while they are accepted, the drafts of the MTP block have thresholds that were measured ([D24](#d24)) and a pause when few are accepted. Not changed. |
 | Verification of drafts by rejection sampling (same distribution, another sample) | Not taken: q4asm accepts a draft only when it is the token its own sampler picks with the random number of that position, so the text is the same, not only its distribution. |
-| Structured output: a grammar masks the logits; a draft that the grammar forbids is cut before the pass | Not built; `response_format` is not implemented. |
+| Structured output: a grammar masks the logits; a draft that the grammar forbids is cut before the pass | A JSON object as the answer, [D33](#d33); no schemas. |
 | Prefix caching by hashed blocks, key/value offload to files | Covered by the checkpoints, the kept conversations and their file ([D25](#d25), [D30](#d30)). |
 | Chunked prefill only when another request waits | The same rule as the quantum of [D28](#d28). |
 
@@ -796,3 +796,33 @@ wrote before. Text unlike anything generated before is not slower (the two runs 
 Turkish text differ by the noise of the machine). The list is not written to the file of
 `-k`: a server that starts has none. On a server for several users the list would let
 one learn from timing what another was answered; this one serves a single owner.
+
+<a id="d33"></a>**D33 - `response_format`: the answer is a JSON object (2026-12-09, the
+owner's request).** With `{"type": "json_object"}` the sampler only gives tokens that
+continue one JSON object, and the answer ends when the object is closed.
+
+- A reader of JSON (`jc_step` in `gen.s`: a table of 21 states, the open containers as
+  bits, at most 32 deep) follows the tokens. Every token `sample` gives is the next
+  token of the answer, also when it verifies a draft, so the reader's state is always
+  that of the text so far and drafts need no special case: a draft the constraint
+  forbids is simply not the sampled token.
+- A token is allowed when the reader accepts all its bytes from the current state. The
+  sampler asks only about tokens it would take: in the search for the largest logits a
+  token is tried when it would enter the list, so a choice tries some dozens of tokens,
+  not the vocabulary (vLLM and llama.cpp compute a mask over the vocabulary instead).
+  The constraint is applied before top-k, top-p and min-p, as a mask would be.
+- Special tokens are never part of the object; the two that end an answer are allowed
+  when the object is complete, and then nothing else is. The model cannot open a tool
+  call. White space between the parts is limited to 32 bytes in a row, and there is
+  none before the object.
+- `{"type": "json_schema", ...}` gives the same: an object, the schema is not enforced.
+  As with other servers the request should say that JSON is wanted and which keys;
+  without that the model fills the object with what it thinks a JSON answer is. An
+  answer cut by `max_tokens` is an unfinished object.
+
+Requests without the field are not touched (`jc_on` is 0, the sampler runs as before;
+the checksums of the suites are the same). Generation with the constraint: 24 to 28
+tokens/s against 31 (the constraint costs little; fewer drafts are right).
+
+T-SRV: an object at temperatures 0, 1 and 1.5; streamed the same text; with tools an
+object and no call.

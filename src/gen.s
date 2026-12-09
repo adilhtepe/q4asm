@@ -23,8 +23,12 @@ smp_min_p:  .float 0.0
 smp_top_k:  .long 20                # 1 .. 256; other values mean 256
 rng:        .quad 0x9e3779b97f4a7c15
 spec_on:    .quad 1                 # speculative decoding with the MTP block
-.globl ban_id
+.globl ban_id, jc_on, jc_end1, jc_end2, jc_spec, jc_reset
 ban_id:     .quad -1                # a token sample never gives, or -1
+jc_on:      .quad 0                 # the tokens sample gives form one JSON object (see jc_step)
+jc_end1:    .quad -1                # the tokens that end an answer: allowed when the object is complete
+jc_end2:    .quad -1
+jc_spec:    .quad -1                # ids from here on are special tokens: never part of the object
 .globl sp_depth, sp_chain
 sp_depth:   .quad 2                 # most drafts per round (1 .. 3)
 sp_chain:   .float 0.90             # a further draft only after one at least this probable
@@ -95,6 +99,9 @@ g_2m24:     .float 5.9604644775390625e-8
 .lcomm ext_round, 8                 # the drafts of this round are of that kind
 .globl feed_hook
 .lcomm feed_hook, 8                 # called before every batch of gen_feed, see there
+.lcomm jc_st, 56                    # state of the JSON reader after the tokens sampled so far
+.lcomm jc_tmp, 56                   # and a copy to try a token on
+.lcomm jc_chk, 8                    # sample_from asks jc_ok about every token it would take
 .lcomm cand_l, TOPK_MAX*4
 .lcomm cand_i, TOPK_MAX*4
 .lcomm cand_p, TOPK_MAX*4
@@ -1349,8 +1356,444 @@ sample:
     cmp rax, rcx                    # "none" and the token that opens a tool call)
     jae 0f
     mov dword ptr [rsi+rax*4], 0xff800000   # -inf
-0:
-    # fall through
+0:  cmp qword ptr [rip+jc_on], 0
+    je sample_from
+    sub rsp, 8                      # a JSON object is asked for: only tokens that continue
+    mov qword ptr [rip+jc_chk], 1   # it, and the reader takes the one that is chosen
+    call sample_from
+    mov qword ptr [rip+jc_chk], 0
+    mov [rsp], rax
+    mov edi, eax
+    call jc_take
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+
+# ---- a JSON object as the answer ----
+# With response_format the answer must be one JSON object.  Every token sample gives is the
+# next token of the answer, in order (also the ones that verify drafts), so a reader of
+# JSON follows them: jc_st is its state after the tokens so far.  A token is allowed when
+# the reader accepts all its bytes from that state; the tokens that end an answer are
+# allowed when the object is complete, and then only they.  The sampler asks about a token
+# only when it would take it (jc_ok), so few tokens are tried per choice.
+#
+# The state (r8): +0 mode, +8 count (hex digits or bytes of a character still to come),
+# +16 depth, +24 the open containers (bit 0 = the innermost, 1 = object), +32 the string
+# is a key, +40 rest of a literal, +48 white-space bytes in a row.
+.equ JM_TOP, 0                      # before the object: '{'
+.equ JM_VALUE, 1                    # a value must come
+.equ JM_ARR0, 2                     # after '[': a value or ']'
+.equ JM_OBJ0, 3                     # after '{': a key or '}'
+.equ JM_KEY, 4                      # after ',' in an object: a key
+.equ JM_COLON, 5                    # after a key: ':'
+.equ JM_AFTER, 6                    # after a value: ',' or the end of the container
+.equ JM_STR, 7
+.equ JM_ESC, 8
+.equ JM_HEX, 9
+.equ JM_UTF, 10
+.equ JM_MINUS, 11
+.equ JM_ZERO, 12
+.equ JM_INT, 13
+.equ JM_DOT, 14
+.equ JM_FRAC, 15
+.equ JM_E, 16
+.equ JM_ESIGN, 17
+.equ JM_EXP, 18
+.equ JM_LIT, 19
+.equ JM_DONE, 20
+.equ JC_DEPTH, 32
+.equ JC_WS, 32                      # at most so many white-space bytes in a row between the parts
+.section .rodata
+.balign 4
+jc_tab:
+    .long .Lj_top - jc_tab, .Lj_value - jc_tab, .Lj_arr0 - jc_tab, .Lj_obj0 - jc_tab
+    .long .Lj_key - jc_tab, .Lj_colon - jc_tab, .Lj_after - jc_tab, .Lj_str - jc_tab
+    .long .Lj_esc - jc_tab, .Lj_hex - jc_tab, .Lj_utf - jc_tab, .Lj_minus - jc_tab
+    .long .Lj_zero - jc_tab, .Lj_int - jc_tab, .Lj_dot - jc_tab, .Lj_frac - jc_tab
+    .long .Lj_e - jc_tab, .Lj_esign - jc_tab, .Lj_exp - jc_tab, .Lj_lit - jc_tab
+    .long .Lj_bad - jc_tab
+jc_true:    .asciz "rue"
+jc_false:   .asciz "alse"
+jc_null:    .asciz "ull"
+.text
+
+# The reader at r8 takes the byte al.  -> carry set when the byte cannot come here.
+# Clobbers rcx, rdx.
+jc_step:
+    mov rcx, [r8]
+    lea rdx, [rip+jc_tab]
+    movsxd rcx, dword ptr [rdx+rcx*4]
+    add rcx, rdx
+    jmp rcx
+.Lj_ws:                             # white space between the parts: ZF set, counted
+    cmp al, ' '
+    je 1f
+    cmp al, 10
+    je 1f
+    cmp al, 9
+    je 1f
+    cmp al, 13
+    je 1f
+    mov qword ptr [r8+48], 0
+    or ecx, 1                       # ZF clear
+    ret
+1:  inc qword ptr [r8+48]
+    cmp qword ptr [r8+48], JC_WS
+    ja 2f
+    cmp al, al                      # ZF set
+    ret
+2:  add rsp, 8                      # too much of it: the byte is refused
+.Lj_bad:
+    stc
+    ret
+.Lj_good:
+    clc
+    ret
+.Lj_top:                            # the answer begins with the object
+    cmp al, '{'
+    jne .Lj_bad
+    jmp .Lj_open_obj
+.Lj_arr0:
+    call .Lj_ws
+    je .Lj_good
+    cmp al, ']'
+    je .Lj_close_arr
+    jmp .Lj_val
+.Lj_value:
+    call .Lj_ws
+    je .Lj_good
+.Lj_val:
+    cmp al, '{'
+    je .Lj_open_obj
+    cmp al, '['
+    je .Lj_open_arr
+    cmp al, '"'
+    jne 1f
+    mov qword ptr [r8+32], 0
+    mov qword ptr [r8], JM_STR
+    jmp .Lj_good
+1:  cmp al, '-'
+    jne 2f
+    mov qword ptr [r8], JM_MINUS
+    jmp .Lj_good
+2:  cmp al, '0'
+    jne 3f
+    mov qword ptr [r8], JM_ZERO
+    jmp .Lj_good
+3:  lea ecx, [rax-'1']
+    cmp cl, 8
+    ja 4f
+    mov qword ptr [r8], JM_INT
+    jmp .Lj_good
+4:  lea rcx, [rip+jc_true]
+    cmp al, 't'
+    je 5f
+    lea rcx, [rip+jc_false]
+    cmp al, 'f'
+    je 5f
+    lea rcx, [rip+jc_null]
+    cmp al, 'n'
+    jne .Lj_bad
+5:  mov [r8+40], rcx
+    mov qword ptr [r8], JM_LIT
+    jmp .Lj_good
+.Lj_open_obj:
+    mov ecx, 1
+    mov qword ptr [r8], JM_OBJ0
+    jmp 1f
+.Lj_open_arr:
+    xor ecx, ecx
+    mov qword ptr [r8], JM_ARR0
+1:  cmp qword ptr [r8+16], JC_DEPTH
+    jae .Lj_bad
+    inc qword ptr [r8+16]
+    mov rdx, [r8+24]
+    add rdx, rdx
+    or rdx, rcx
+    mov [r8+24], rdx
+    jmp .Lj_good
+.Lj_close_obj:
+    mov ecx, 1
+    jmp 1f
+.Lj_close_arr:
+    xor ecx, ecx
+1:  cmp qword ptr [r8+16], 0
+    je .Lj_bad
+    mov rdx, [r8+24]
+    and edx, 1
+    cmp edx, ecx
+    jne .Lj_bad
+    shr qword ptr [r8+24], 1
+    mov qword ptr [r8], JM_AFTER
+    dec qword ptr [r8+16]
+    jnz .Lj_good
+    mov qword ptr [r8], JM_DONE
+    jmp .Lj_good
+.Lj_obj0:
+    call .Lj_ws
+    je .Lj_good
+    cmp al, '}'
+    je .Lj_close_obj
+    jmp 1f
+.Lj_key:
+    call .Lj_ws
+    je .Lj_good
+1:  cmp al, '"'
+    jne .Lj_bad
+    mov qword ptr [r8+32], 1
+    mov qword ptr [r8], JM_STR
+    jmp .Lj_good
+.Lj_colon:
+    call .Lj_ws
+    je .Lj_good
+    cmp al, ':'
+    jne .Lj_bad
+    mov qword ptr [r8], JM_VALUE
+    jmp .Lj_good
+.Lj_after:
+    call .Lj_ws
+    je .Lj_good
+.Lj_aft:
+    cmp al, '}'
+    je .Lj_close_obj
+    cmp al, ']'
+    je .Lj_close_arr
+    cmp al, ','
+    jne .Lj_bad
+    mov qword ptr [r8], JM_VALUE
+    test qword ptr [r8+24], 1
+    jz .Lj_good
+    mov qword ptr [r8], JM_KEY
+    jmp .Lj_good
+.Lj_str:
+    cmp al, '"'
+    jne 1f
+    mov qword ptr [r8], JM_AFTER
+    cmp qword ptr [r8+32], 0
+    je .Lj_good
+    mov qword ptr [r8], JM_COLON
+    jmp .Lj_good
+1:  cmp al, 0x5c
+    jne 2f
+    mov qword ptr [r8], JM_ESC
+    jmp .Lj_good
+2:  cmp al, 0x20
+    jb .Lj_bad
+    cmp al, 0x80
+    jb .Lj_good
+    mov ecx, 1                      # a character of several bytes
+    cmp al, 0xc2
+    jb .Lj_bad
+    cmp al, 0xe0
+    jb 3f
+    mov ecx, 2
+    cmp al, 0xf0
+    jb 3f
+    mov ecx, 3
+    cmp al, 0xf4
+    ja .Lj_bad
+3:  mov [r8+8], rcx
+    mov qword ptr [r8], JM_UTF
+    jmp .Lj_good
+.Lj_utf:
+    mov cl, al
+    and cl, 0xc0
+    cmp cl, 0x80
+    jne .Lj_bad
+    dec qword ptr [r8+8]
+    jnz .Lj_good
+    mov qword ptr [r8], JM_STR
+    jmp .Lj_good
+.Lj_esc:
+    mov qword ptr [r8], JM_STR
+    cmp al, '"'
+    je .Lj_good
+    cmp al, 0x5c
+    je .Lj_good
+    cmp al, '/'
+    je .Lj_good
+    cmp al, 'b'
+    je .Lj_good
+    cmp al, 'f'
+    je .Lj_good
+    cmp al, 'n'
+    je .Lj_good
+    cmp al, 'r'
+    je .Lj_good
+    cmp al, 't'
+    je .Lj_good
+    cmp al, 'u'
+    jne .Lj_bad
+    mov qword ptr [r8+8], 4
+    mov qword ptr [r8], JM_HEX
+    jmp .Lj_good
+.Lj_hex:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    jbe 1f
+    mov cl, al
+    or cl, 0x20
+    sub cl, 'a'
+    cmp cl, 5
+    ja .Lj_bad
+1:  dec qword ptr [r8+8]
+    jnz .Lj_good
+    mov qword ptr [r8], JM_STR
+    jmp .Lj_good
+.Lj_minus:
+    cmp al, '0'
+    jne 1f
+    mov qword ptr [r8], JM_ZERO
+    jmp .Lj_good
+1:  lea ecx, [rax-'1']
+    cmp cl, 8
+    ja .Lj_bad
+    mov qword ptr [r8], JM_INT
+    jmp .Lj_good
+.Lj_int:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    jbe .Lj_good
+.Lj_zero:
+    cmp al, '.'
+    jne .Lj_frac_e
+    mov qword ptr [r8], JM_DOT
+    jmp .Lj_good
+.Lj_dot:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    ja .Lj_bad
+    mov qword ptr [r8], JM_FRAC
+    jmp .Lj_good
+.Lj_frac:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    jbe .Lj_good
+.Lj_frac_e:
+    mov cl, al
+    or cl, 0x20
+    cmp cl, 'e'
+    jne .Lj_num_end
+    mov qword ptr [r8], JM_E
+    jmp .Lj_good
+.Lj_e:
+    cmp al, '+'
+    je 1f
+    cmp al, '-'
+    jne .Lj_esign
+1:  mov qword ptr [r8], JM_ESIGN
+    jmp .Lj_good
+.Lj_esign:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    ja .Lj_bad
+    mov qword ptr [r8], JM_EXP
+    jmp .Lj_good
+.Lj_exp:
+    lea ecx, [rax-'0']
+    cmp cl, 9
+    jbe .Lj_good
+.Lj_num_end:                        # the number is over: the byte is what comes after a value
+    mov qword ptr [r8], JM_AFTER
+    mov qword ptr [r8+48], 0
+    jmp .Lj_after
+.Lj_lit:
+    mov rcx, [r8+40]
+    cmp al, [rcx]
+    jne .Lj_bad
+    inc rcx
+    mov [r8+40], rcx
+    cmp byte ptr [rcx], 0
+    jne .Lj_good
+    mov qword ptr [r8], JM_AFTER
+    jmp .Lj_good
+
+# The reader before the first token of an answer.
+jc_reset:
+    lea rdi, [rip+jc_st]
+    xor eax, eax
+    mov ecx, 7
+    rep stosq
+    ret
+
+# May token edi come next?  -> eax = 1 yes, 0 no.  Clobbers rcx, rdx, rsi, rdi, r8, r9.
+jc_tok:
+    mov eax, edi
+    cmp rax, [rip+jc_end1]
+    je 1f
+    cmp rax, [rip+jc_end2]
+    jne 2f
+1:  xor eax, eax                    # the end of the answer: when the object is complete
+    cmp qword ptr [rip+jc_st], JM_DONE
+    sete al
+    ret
+2:  cmp rax, [rip+jc_spec]
+    jae 8f
+    cmp qword ptr [rip+jc_st], JM_DONE
+    je 8f
+    lea rsi, [rip+jc_st]
+    lea rdi, [rip+jc_tmp]
+    mov ecx, 7
+    rep movsq
+    mov edi, eax
+    call tok_piece
+    test rdx, rdx
+    jz 8f
+    mov rsi, rax
+    lea r9, [rax+rdx]
+    lea r8, [rip+jc_tmp]
+3:  mov al, [rsi]
+    call jc_step
+    jc 8f
+    inc rsi
+    cmp rsi, r9
+    jb 3b
+    mov eax, 1
+    ret
+8:  xor eax, eax
+    ret
+
+# The same question for the sampler: token eax -> ZF set when it may not come.
+# Changes no register.
+jc_ok:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    mov edi, eax
+    call jc_tok
+    test eax, eax
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+# Token edi was chosen: the reader takes its bytes.  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
+jc_take:
+    mov eax, edi
+    cmp rax, [rip+jc_spec]
+    jae 9f
+    call tok_piece
+    test rdx, rdx
+    jz 9f
+    mov rsi, rax
+    lea r9, [rax+rdx]
+    lea r8, [rip+jc_st]
+1:  mov al, [rsi]
+    call jc_step
+    jc 9f
+    inc rsi
+    cmp rsi, r9
+    jb 1b
+9:  ret
+
 # The same choice from any logits: rsi = logits, rcx = their number, rdx = address of the
 # random state to use and advance (one step per call; untouched when greedy).
 sample_from:
@@ -1364,10 +1807,19 @@ sample_from:
     vmovss xmm0, [rsi]              # greedy
     xor edx, edx
     mov eax, 1
+    cmp qword ptr [rip+jc_chk], 0
+    je 1f
+    mov eax, 0xff800000             # with a constraint: the largest logit among the tokens
+    vmovd xmm0, eax                 # that are allowed
+    xor eax, eax
 1:  vmovss xmm1, [rsi+rax*4]
     vucomiss xmm1, xmm0
     jbe 2f
-    vmovaps xmm0, xmm1
+    cmp qword ptr [rip+jc_chk], 0
+    je 20f
+    call jc_ok
+    jz 2f
+20: vmovaps xmm0, xmm1
     mov edx, eax
 2:  inc rax
     cmp rax, rcx
@@ -1385,9 +1837,15 @@ sample_from:
     xor eax, eax
 5:  vmovss xmm0, [rsi+rax*4]
     cmp r11d, r8d
-    jb 6f
+    jb 50f
     vucomiss xmm0, [r9+r8*4-4]
     jbe 9f
+50: cmp qword ptr [rip+jc_chk], 0
+    je 51f
+    call jc_ok                      # a constraint: only tokens that are allowed become candidates
+    jz 9f
+51: cmp r11d, r8d
+    jb 6f
     lea edx, [r8-1]
     jmp 7f
 6:  mov edx, r11d

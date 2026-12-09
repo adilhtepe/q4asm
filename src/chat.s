@@ -1510,6 +1510,47 @@ req_stop:
 # "tool_choice" of the request.  "none": the request is treated as one without tools (its
 # "tools" key is made unreadable).  "required", or a function by name: the answer is made
 # to begin with a tool call (force_tool).  Clobbers all caller-saved registers.
+# "response_format" of the request: with the type "json_object" or "json_schema" the
+# answer is one JSON object (jc_on in gen.s; a schema is not looked at).  Then the model
+# cannot open a tool call either.  Clobbers all caller-saved registers.
+req_format:
+    mov qword ptr [rip+jc_on], 0
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_format]
+    call js_get
+    test rax, rax
+    jz 9f
+    cmp byte ptr [rax], '{'
+    jne 9f
+    mov rsi, rax
+    lea rdi, [rip+k_type]
+    call js_get
+    test rax, rax
+    jz 9f
+    push rax
+    mov rsi, rax
+    lea rdi, [rip+v_json_object]
+    call js_is_str
+    pop rsi
+    je 1f
+    lea rdi, [rip+v_json_schema]
+    call js_is_str
+    jne 9f
+1:  mov qword ptr [rip+jc_on], 1
+    mov eax, [rip+id_im_end]
+    mov [rip+jc_end1], rax
+    mov eax, [rip+id_eot]
+    mov [rip+jc_end2], rax
+    mov eax, [rip+id_im_start]      # the special tokens are the last ids of the vocabulary
+    .irp name, im_end, eot, think, ethink, tc, etc
+    mov ecx, [rip+id_\name]
+    cmp ecx, eax
+    cmovb eax, ecx
+    .endr
+    mov [rip+jc_spec], rax
+    call jc_reset
+9:  ret
+
 req_tool_choice:
     mov qword ptr [rip+tc_force], 0
     mov qword ptr [rip+ban_id], -1
@@ -2115,6 +2156,7 @@ chat_complete:
     mov [rip+max_new], rax
 7:  call req_stop
     call req_tool_choice
+    call req_format
     mov qword ptr [rip+f_stream], 0
     mov rsi, [rip+body]
     lea rdi, [rip+k_stream]
@@ -2503,6 +2545,9 @@ k_max_completion_tokens: .asciz "max_completion_tokens"
 k_stream:   .asciz "stream"
 k_stop:     .asciz "stop"
 k_tool_choice: .asciz "tool_choice"
+k_format:   .asciz "response_format"
+v_json_object: .asciz "json_object"
+v_json_schema: .asciz "json_schema"
 v_none:     .asciz "none"
 v_required: .asciz "required"
 k_stream_options: .asciz "stream_options"

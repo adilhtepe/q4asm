@@ -18,7 +18,7 @@ in the connection queue.
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /v1/models` | the one model, id `qwen4-35b-a3b` |
-| `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `tool_choice`, `stop`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage` are read; other fields are ignored |
+| `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `tool_choice`, `stop`, `response_format`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage` are read; other fields are ignored |
 
 Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95 (the values
 in the model file), thinking off. The `model` field of a request is not checked.
@@ -108,4 +108,6 @@ get slower.
   processed for ten seconds lets a waiting request go first ([D28](decisions.md#d28)).
 - `stop` takes up to four strings of less than 256 bytes; `tool_choice` takes `auto`,
   `none`, `required` or a named function ([D29](decisions.md#d29)).
-- `n`, `logprobs`, `response_format` and image parts are not implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).
+- `response_format` of type `json_object` makes the answer one JSON object; `json_schema`
+  does the same, the schema is not enforced ([D33](decisions.md#d33)).
+- `n`, `logprobs` and image parts are not implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).

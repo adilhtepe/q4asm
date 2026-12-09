@@ -119,6 +119,8 @@ Points worth knowing:
 - **`stop` and `tool_choice`** are handled in `chat.s`: the end of the content is held
   back while a stop string may begin in it, and a forbidden tool call is a token that
   `sample` may not choose ([D29](decisions.md#d29)).
+- **`response_format`** is a reader of JSON in `gen.s` that the sampler asks about each
+  token it would take ([D33](decisions.md#d33)).
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
 

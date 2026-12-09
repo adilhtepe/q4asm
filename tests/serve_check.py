@@ -227,6 +227,29 @@ try:
 except ValueError as e:
     text = str(e)
 case("and streamed it is the same text", ok and text == whole, repr(text[-30:]))
+# response_format: the answer is one JSON object, whatever the temperature.
+jq = {"messages": [{"role": "user", "content": "Give three European capitals with their countries, as JSON with "
+                    "the key \"capitals\"."}], "max_tokens": 300, "response_format": {"type": "json_object"}}
+for temp, seed in ((0, 1), (1.0, 11), (1.5, 12)):
+    c = chat(dict(jq, temperature=temp, seed=seed))["choices"][0]
+    try:
+        obj = json.loads(c["message"]["content"])
+    except ValueError:
+        obj = None
+    case("response_format json_object at temperature %s: an object" % temp,
+         isinstance(obj, dict) and c["finish_reason"] == "stop", repr(c["message"]["content"])[:90])
+c = chat(dict(jq, temperature=0))["choices"][0]
+text, _, finish, _, done = stream(dict(jq, temperature=0))
+case("response_format, streamed, gives the same text", text == c["message"]["content"] and finish == "stop" and done,
+     repr(text)[:60])
+c = chat(dict(tr, response_format={"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object"}}}))
+m = c["choices"][0]
+try:
+    obj = json.loads(m["message"]["content"])
+except (ValueError, TypeError):
+    obj = None
+case("response_format with tools: an object, no call", isinstance(obj, dict) and not m["message"].get("tool_calls"),
+     repr(m["message"].get("content"))[:90])
 a = chat(dict(tr, tool_choice="none"))
 m = a["choices"][0]
 case("tool_choice none: no call", not m["message"].get("tool_calls") and m["finish_reason"] in ("stop", "length"),
