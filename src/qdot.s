@@ -45,6 +45,12 @@ q_ones:     .fill 8, 2, 1
 q_127:      .float 127.0
 
 .text
+# The loops of the kernels are not aligned one by one; how they lie on the 64-byte lines
+# was found by measuring, with the code of this file starting 36 bytes into a line.  The
+# files linked before it grow, so the start is fixed here (a shift of 18 bytes cost 0.8%
+# of a pass, 2026-12-09).
+.balign 64
+.skip 36
 .globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_q8r_m, kern_n6, kern_n5, kern_n4
 
 # Quantize a vector to int8 with one scale per block of 32 (the Q8_0 scheme):

@@ -249,6 +249,18 @@ WSF logits, VOCAB_MAX*4
     mov rbp, [rip+ws_base]
 77:
 .endm
+# The cache \tab (st_a .. st_p) of the current block for the token r12 -> \reg.
+.macro TKC reg, tab
+    lea \reg, [rip+tk_cx]
+    mov \reg, [\reg+r12*8]
+    add \reg, [rip+cur_co]
+    mov \reg, [\reg+\tab-mcx]
+.endm
+# The position of the token r12 -> \reg.
+.macro TKPOS reg
+    lea \reg, [rip+tk_pos]
+    mov \reg, [\reg+r12*8]
+.endm
 .macro TNEXT
     add rbp, WS_SIZE
     inc r12
@@ -290,12 +302,24 @@ WSF logits, VOCAB_MAX*4
 
 .bss
 .balign 64
+.lcomm tk_rd, TMAX*8                # the layout of a batch (lay_seg), per token: the state set it reads,
+.lcomm tk_wr, TMAX*8                # the set it writes,
+.lcomm tk_pos, TMAX*8               # its position,
+.lcomm tk_s0, TMAX*8                # the first token of its sequence in the batch,
+.lcomm tk_e, TMAX*8                 # the token after the last of its sequence,
+.lcomm tk_cx, TMAX*8                # its sequence: mcx or mcx1
+.lcomm tk_sa, TMAX*8                # the K and the V cache of its sequence in the current
+.lcomm tk_sb, TMAX*8                # full-attention block (attn_tok)
+.lcomm bt_big, 8                    # the batch keeps only its last state (more than N_SETS - 1 tokens)
+.lcomm cur_co, 8                    # 8 * index of the current block: offset in st_a .. st_p
+.lcomm at_top, 8                    # full_attn: the highest position of the batch + 1
+.lcomm ws0, 8                       # TMAX workspaces
+.lcomm bt_ids, TMAX*4               # fwd_batch2: the ids of both sequences
+.lcomm fb_two, 8                    # the pass is one of fwd_batch2,
+.lcomm fb_na, 8                     # with so many tokens of the first
+.lcomm fb_nb, 8                     # and of the second sequence
 .lcomm ltab, N_BLK << LT_SHIFT
 .lcomm g_tab, 6*8                   # token_embd, output, output_hc_norm, _down, _up, per_layer_token_embd
-.lcomm st_a, N_BLK*8              # full-attention blocks: K cache, f16, 512 per token
-.lcomm st_b, N_BLK*8              # full-attention blocks: V cache, f16, 512 per token
-.lcomm st_r, N_BLK*8              # raw indexer keys of the last 32 positions, 32 x 128 f32, see qsa_token
-.lcomm st_p, N_BLK*8              # pooled indexer keys, 128 f32 per pool of 4 tokens
 .lcomm cur_sr, 8
 .lcomm cur_sp, 8
 .lcomm sc_q, 8                      # scoring job: query, pooled keys, pools of node 0
@@ -309,24 +333,16 @@ WSF logits, VOCAB_MAX*4
 .lcomm tp_r0, 8                     # a body may read (set by the routine around it)
 .lcomm tp_a, 8
 .lcomm tp_b, 8
-.lcomm sv_tab, (TMAX+1)*8           # sv_tab[t] = state set read by token t of the batch
-.lcomm sets, N_SETS*8               # the state sets; sets[0] is the committed state
 .lcomm ex_cnt, 256*4                # batch: tokens per expert, first item, fill cursor
 .lcomm ex_start, 257*4
 .lcomm ex_fill, 256*4
 .lcomm ex_items, TMAX*8*4           # (token << 8) | rank in the token's choice, grouped by expert
-.lcomm ws_base, 8                   # TMAX workspaces
-.lcomm bt, 8                        # tokens in the current batch
-.lcomm bt_tok, 8                    # their ids (u32)
 .lcomm cur_lt, 8
 .lcomm cur_sa, 8
 .lcomm cur_sb, 8
 .lcomm cur_il, 8
 .lcomm cur_sub, 8                   # 0 = attention half, 1 = feed-forward half of a block
 .lcomm cur_lidx, 8                  # index of the block among the linear-attention blocks
-.lcomm n_past, 8                    # committed tokens = position of token 0 of the batch
-.lcomm prev1, 8                     # last committed token id, -1 when there is none
-.lcomm prev2, 8
 .lcomm n_vocab, 8
 .lcomm dj_src, 8                    # delta job: state read, state written, workspace
 .lcomm dj_dst, 8
@@ -344,12 +360,6 @@ WSF logits, VOCAB_MAX*4
 .lcomm lossy_tab, 256
 .globl dump_logits_only
 .lcomm dump_logits_only, 8
-.lcomm mtp_tok, 8
-.lcomm mtp_tok2, 8
-.lcomm mtp_p, 8
-.lcomm mtp_hs, HCD*4
-.balign 32
-.lcomm mtp_h, (TMAX+1)*HCD*4        # hidden states for the MTP block, see mtp_fill
 .globl head_last
 .lcomm head_last, 8                 # not 0: fwd_batch computes logits only for the last token
 .lcomm bt_save, 8
@@ -368,6 +378,32 @@ WSF logits, VOCAB_MAX*4
 .lcomm t32a, 32*4
 .lcomm t32b, 32*4
 
+.balign 64
+# What one sequence has in the model.  The routines work on the sequence in mcx; a second
+# one lies in mcx1 (model_swap exchanges the two) and takes part in a pass through
+# fwd_batch2, where every token of the batch has its sequence in tk_cx.
+mcx:
+sets:       .space N_SETS*8         # the state sets; sets[0] is the committed state
+st_a:       .space N_BLK*8          # full-attention blocks: K cache, f16, 512 per token
+st_b:       .space N_BLK*8          # full-attention blocks: V cache, f16, 512 per token
+st_r:       .space N_BLK*8          # raw indexer keys of the last 32 positions, 32 x 128 f32, see qsa_pool
+st_p:       .space N_BLK*8          # pooled indexer keys, 128 f32 per pool of 4 tokens
+n_past:     .space 8                # committed tokens = position of the sequence's next token
+prev1:      .space 8                # last committed token id, -1 when there is none
+prev2:      .space 8
+bt:         .space 8                # tokens of the sequence in the last batch (during a pass: of the batch)
+bt_tok:     .space 8                # their ids (u32)
+ws_base:    .space 8                # the workspace of the first of them (during a pass: of the batch)
+mtp_tok:    .space 8
+mtp_tok2:   .space 8
+mtp_p:      .space 8
+.balign 64
+mtp_hs:     .space HCD*4
+mtp_h:      .space (TMAX+1)*HCD*4   # hidden states for the MTP block, see mtp_fill
+.balign 64
+mcx_end:
+mcx1:       .space mcx_end - mcx
+
 .data
 .balign 8
 dump_fd:    .quad -1
@@ -379,6 +415,7 @@ o_logits:   .quad O_logits
 
 .text
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
+.globl fwd_batch2, model_swap
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
 .globl n_vocab, n_past, ws_base, model_reset, state_save, state_restore, state_size, state_hash
 .globl ctx_save, ctx_load, ctx_size
@@ -594,9 +631,45 @@ model_init:
     mov rdi, TMAX*WS_SIZE
     call alloc
     mov [rip+ws_base], rax
+    mov [rip+ws0], rax
     mov edi, TMAX*(MAX_CTX/4)*4
     call alloc
     mov [rip+q_scores], rax
+    xor r12d, r12d                  # the second sequence: its caches (memory is used as
+12: lea rcx, [rip+st_a]             # far as it grows) and its sets
+    cmp qword ptr [rcx+r12*8], 0
+    je 13f
+    mov edi, MAX_CTX*1024
+    call alloc
+    lea rcx, [rip+mcx1+(st_a-mcx)]
+    mov [rcx+r12*8], rax
+    mov edi, MAX_CTX*1024
+    call alloc
+    lea rcx, [rip+mcx1+(st_b-mcx)]
+    mov [rcx+r12*8], rax
+    mov edi, 32*128*4
+    call alloc
+    lea rcx, [rip+mcx1+(st_r-mcx)]
+    mov [rcx+r12*8], rax
+    mov edi, (MAX_CTX/4)*512
+    call alloc
+    lea rcx, [rip+mcx1+(st_p-mcx)]
+    mov [rcx+r12*8], rax
+13: inc r12
+    cmp r12, N_BLK
+    jb 12b
+    xor r12d, r12d
+14: mov edi, SET_SIZE
+    call alloc
+    lea rcx, [rip+mcx1+(sets-mcx)]
+    mov [rcx+r12*8], rax
+    inc r12
+    cmp r12, N_SETS
+    jb 14b
+    mov qword ptr [rip+mcx1+(prev1-mcx)], -1
+    mov qword ptr [rip+mcx1+(prev2-mcx)], -1
+    mov rax, [rip+ws0]
+    mov [rip+mcx1+(ws_base-mcx)], rax
     pop r14
     pop r13
     pop r12
@@ -1719,10 +1792,11 @@ lin_attn:
     call lin_p1
     mov rax, [rip+cur_lidx]
     imul rax, rax, LSTATE
-    lea rcx, [rip+sv_tab]
+    lea rcx, [rip+tk_rd]
     mov r13, [rcx+r12*8]
     add r13, rax                    # state read: window, then delta-net state
-    mov r14, [rcx+r12*8+8]
+    lea rcx, [rip+tk_wr]
+    mov r14, [rcx+r12*8]
     add r14, rax                    # state written
     lea rax, [r13+CW_SIZE]
     mov [rip+dj_src], rax
@@ -1749,8 +1823,8 @@ lin_attn:
     add rax, CW_SIZE
     mov [rip+djb_off], rax
     xor eax, eax
-    cmp qword ptr [rip+bt], N_SETS-1
-    setbe al
+    cmp qword ptr [rip+bt_big], 0
+    sete al
     mov [rip+djb_all], rax
     lea rdi, [rip+delta_job_b]
     mov esi, 16
@@ -1891,10 +1965,11 @@ post_qkvz:
     div rcx                         # index of the token in the batch
     mov rcx, [rip+cur_lidx]
     imul rcx, rcx, LSTATE
-    lea rdx, [rip+sv_tab]
+    lea rdx, [rip+tk_rd]
     mov r8, [rdx+rax*8]
     add r8, rcx                     # window read
-    mov r9, [rdx+rax*8+8]
+    lea rdx, [rip+tk_wr]
+    mov r9, [rdx+rax*8]
     add r9, rcx                     # window written
     mov rdi, [rip+cvw_p]
     mov rcx, rsi
@@ -2135,30 +2210,34 @@ delta_job_b:
     lea r12, [rsi+rdi]
     lea rbp, [rdx+rdi]
 10: mov qword ptr [rsp+DJB_G0], 0   # a head
-11: mov r10, [rip+bt]               # a group of tokens: r10 = its size
-    sub r10, [rsp+DJB_G0]
+11: mov rax, [rsp+DJB_G0]           # a group of tokens of one sequence: r10 = its size
+    lea rcx, [rip+tk_e]
+    mov r10, [rcx+rax*8]
+    sub r10, rax
     cmp r10, DJB_G
     jbe 12f
     mov r10d, DJB_G
 12: mov rax, [rsp+DJB_G0]
-    lea rcx, [rip+sv_tab]
+    lea rcx, [rip+tk_rd]
     mov r13, [rcx+rax*8]
     add r13, [rip+djb_off]
     mov rdx, r12
     shl rdx, 16
     add r13, rdx
     mov [rsp+DJB_SRC], r13
+    lea rcx, [rip+tk_e]
+    mov rcx, [rcx+rax*8]
     add rax, r10
-    cmp rax, [rip+bt]
-    sete al
+    cmp rax, rcx                    # the last tokens of the sequence: nobody reads their state
+    sete al                         # in this pass
     movzx eax, al
     or rax, [rip+djb_all]
     mov [rsp+DJB_LNT], rax
     xor r11d, r11d
 13: mov rax, [rsp+DJB_G0]           # a token of the group: its inputs to the stack
     add rax, r11
-    lea rcx, [rip+sv_tab]
-    mov r9, [rcx+rax*8+8]
+    lea rcx, [rip+tk_wr]
+    mov r9, [rcx+rax*8]
     add r9, [rip+djb_off]
     mov rdx, r12
     shl rdx, 16
@@ -2341,8 +2420,16 @@ full_attn:
     push rbp
     push r12
     push r13
-    mov rax, [rip+n_past]
-    add rax, [rip+bt]
+    xor eax, eax                    # the highest position of the batch
+    xor ecx, ecx
+    lea rdx, [rip+tk_pos]
+70: cmp rax, [rdx+rcx*8]
+    cmovb rax, [rdx+rcx*8]
+    inc rcx
+    cmp rcx, [rip+bt]
+    jb 70b
+    inc rax
+    mov [rip+at_top], rax
     cmp rax, MAX_CTX
     ja .Lctx
     sub rsp, 48                     # q, k and v in one job
@@ -2366,8 +2453,7 @@ full_attn:
     mov [rsp+16], rdi
     mov qword ptr [rsp+24], O_iq
     mov ecx, 1
-    mov rax, [rip+n_past]
-    add rax, [rip+bt]
+    mov rax, [rip+at_top]
     cmp rax, 2052
     jb 20f
     mov ecx, 2
@@ -2480,8 +2566,7 @@ attn_tok:
     add rbx, 256
     cmp rbx, 512
     jb 2b
-    mov rax, [rip+n_past]
-    add rax, r12
+    TKPOS rax
     vcvtsi2ss xmm6, xmm6, eax       # theta_0 = position
     xor ebx, ebx
 3:  vmovaps xmm0, xmm6
@@ -2516,12 +2601,15 @@ attn_tok:
     add rbx, 512
     cmp rbx, HCD
     jb 5b
-    mov rax, [rip+n_past]
-    add rax, r12
+    TKPOS rax
     shl rax, 10                     # 512 half floats per token
-    mov rdi, [rip+cur_sa]
+    TKC rdi, st_a
+    lea rcx, [rip+tk_sa]
+    mov [rcx+r12*8], rdi
     add rdi, rax
-    mov rdx, [rip+cur_sb]
+    TKC rdx, st_b
+    lea rcx, [rip+tk_sb]
+    mov [rcx+r12*8], rdx
     add rdx, rax
     xor ecx, ecx
 6:  vmovups ymm0, [rbp+O_kf+rcx*2]
@@ -2544,15 +2632,14 @@ qsa_pool:
     push r13
     push r14
     push r15
-    mov r13, [rip+n_past]
-    add r13, r12                    # rank = position of the token
+    TKPOS r13                       # rank = position of the token
     lea rsi, [rbp+O_kr]             # raw key, as a half-precision cache keeps it
     mov ecx, 128
     call f16_round
     mov rax, r13                    # A ring of 32, not 4: a draft that is verified and then
     and eax, 31                     # rejected has written the slot of its position, which
     shl eax, 9                      # with 4 slots is the slot of a committed key of the
-    mov rdi, [rip+cur_sr]           # pool still open.  With 32 it is that of a position at
+    TKC rdi, st_r                   # pool still open.  With 32 it is that of a position at
     add rdi, rax                    # least 17 back from the last committed one (a batch is
     lea rsi, [rbp+O_kr]             # the token and at most 15 drafts), whose pool is done.
     mov ecx, 128
@@ -2564,11 +2651,13 @@ qsa_pool:
     mov rsi, r13                    # the pool is complete: mean, norm, rotate, keep
     and esi, 28
     shl esi, 9                      # its four slots: 0-3, 4-7, .. 28-31
-    add rsi, [rip+cur_sr]
+    TKC rcx, st_r
+    add rsi, rcx
     mov r14, r13
     shr r14, 2
     shl r14, 9
-    add r14, [rip+cur_sp]
+    TKC rcx, st_p
+    add r14, rcx
     vbroadcastss ymm3, dword ptr [rip+f_quarter]
     xor ecx, ecx
 1:  vmovups ymm0, [rsi+rcx]
@@ -2617,8 +2706,7 @@ qsa_pool:
 # cell up to itself (sc_n = 0); else its indexer query is made ready (4 heads, normed,
 # rotated at the position, half precision) and sc_n = the pools it sees.
 qsa_prep:
-    mov r13, [rip+n_past]
-    add r13, r12
+    TKPOS r13
     lea r14, [r13+1]
     shr r14, 2                      # complete pools the token sees
     lea rdi, [rbp+O_sel]
@@ -2661,8 +2749,7 @@ qsa_sel:
     mov r14, [rax+r12*8]
     test r14, r14
     jz 19f
-    mov r13, [rip+n_past]
-    add r13, r12
+    TKPOS r13
     sub rsp, 1032
     # the 512 largest scores: radix select on the bit patterns (scores are >= 0), one byte
     # a pass from the top; r15d = the bits fixed so far, r9d = their mask, r10d = shift
@@ -2752,14 +2839,18 @@ score_job:
     imul rdi, rax
     add rsi, rdi
     add rdx, rdi
-    mov r9, rsi
-    shl r9, 9
-    add r9, [rip+sc_pk]
     vxorps xmm7, xmm7, xmm7
 1:  xor ebx, ebx                    # token
 4:  lea rax, [rip+sc_n]
     cmp rsi, [rax+rbx*8]
     jae 5f
+    lea r9, [rip+tk_cx]             # the pool in the pooled keys of the token's sequence
+    mov r9, [r9+rbx*8]
+    add r9, [rip+cur_co]
+    mov r9, [r9+st_p-mcx]
+    mov rax, rsi
+    shl rax, 9
+    add r9, rax
     mov r8, rbx
     imul r8, r8, WS_SIZE
     add r8, [rip+ws_base]
@@ -2800,7 +2891,6 @@ score_job:
 5:  inc rbx
     cmp rbx, [rip+bt]
     jb 4b
-    add r9, 512
     inc rsi
     cmp rsi, rdx
     jb 1b
@@ -2834,6 +2924,7 @@ attn_score_job:
     xor edx, edx
     mov ecx, ATT_NCH
     div rcx                         # rax = token, rdx = chunk
+    mov r14, rax
     imul rax, [rip+ws_size]
     add rax, [rip+ws_base]
     mov r8, rax                     # workspace of the token
@@ -2848,7 +2939,8 @@ attn_score_job:
     mov r13, [rsp+1040]
     mov r9, r13
     shl r9, 9
-    add r9, [rip+cur_sa]            # K of this group inside cell 0
+    lea r15, [rip+tk_sa]
+    add r9, [r15+r14*8]             # K of this group inside cell 0, in the token's sequence
     mov r14, r13
     shl r14, 14
     lea r14, [r8+O_qf+r14]          # q of the first head of the group
@@ -3012,6 +3104,7 @@ attn_v_job:
     and r12d, 7
     shl r12, 7                      # byte offset of the slice in the 256 f32 of a head
     shr rax, 3
+    mov r11, rax                    # the token
     imul rax, [rip+ws_size]
     add rax, [rip+ws_base]
     mov r8, rax                     # workspace of the token
@@ -3020,7 +3113,8 @@ attn_v_job:
     mov r13, [rsp+SEL_MAX*64+16]
     mov r9, r13
     shl r9, 9
-    add r9, [rip+cur_sb]
+    lea rax, [rip+tk_sb]
+    add r9, [rax+r11*8]
     mov rax, r12
     shr rax, 1
     add r9, rax                     # the slice of V of this group inside cell 0 (f16)
@@ -3125,13 +3219,17 @@ ple_gather:
     push r15
     mov rax, [rip+bt_tok]
     mov edi, [rax+r12*4]            # this token
-    mov r8, [rip+prev1]             # predecessors: from the batch, else the committed ones
-    mov r9, [rip+prev2]
-    test r12, r12
+    lea rcx, [rip+tk_cx]            # predecessors: from the sequence's tokens in the batch,
+    mov rcx, [rcx+r12*8]            # else its committed ones
+    mov r8, [rcx+prev1-mcx]
+    mov r9, [rcx+prev2-mcx]
+    lea rcx, [rip+tk_s0]
+    mov rdx, r12
+    sub rdx, [rcx+r12*8]
     jz 1f
     mov r9, r8
     mov r8d, [rax+r12*4-4]
-    cmp r12, 2
+    cmp rdx, 2
     jb 1f
     mov r9d, [rax+r12*4-8]
 1:  cmp r8, 0                       # the EOS / sequence-start cut
@@ -3224,10 +3322,10 @@ ple_inject:
     lea rdi, [rip+ple_b]
     call tok_par
     mov rax, [rip+bt]               # a batch that keeps only its last version: its history
-    cmp rax, N_SETS-1               # is the last 9 tokens' columns (ple_b wrote none)
-    jbe 2f
-    lea rcx, [rip+sv_tab]
-    mov rdi, [rcx+rax*8]
+    cmp qword ptr [rip+bt_big], 0   # is the last 9 tokens' columns (ple_b wrote none)
+    je 2f
+    lea rcx, [rip+tk_wr]
+    mov rdi, [rcx+rax*8-8]
     add rdi, O_RING
     sub rax, 9
     imul rax, rax, WS_SIZE
@@ -3314,18 +3412,25 @@ ple_a:
 
 # The column of the position rax before the token r12 (rax = 1 .. 9) -> rax.  Clobbers rcx.
 ple_col:
+    push rdx
+    lea rdx, [rip+tk_s0]
+    mov rdx, [rdx+r12*8]            # the first token of the sequence in the batch
     mov rcx, r12
     sub rcx, rax
-    jb 1f
+    cmp rcx, rdx
+    jl 1f
     imul rcx, rcx, WS_SIZE          # a token of the batch: its normed gated value
     add rcx, [rip+ws_base]
     lea rax, [rcx+O_nv]
+    pop rdx
     ret
-1:  add rcx, 9                      # before the batch: column 9 - rax + r12 of the committed history
+1:  sub rcx, rdx                    # before them: column 9 - rax + (r12 - first) of the
+    add rcx, 9                      # committed history of the sequence
     imul rcx, rcx, HCD*4
-    lea rax, [rip+sv_tab]
-    mov rax, [rax]
+    lea rax, [rip+tk_rd]
+    mov rax, [rax+rdx*8]
     lea rax, [rax+rcx+O_RING]
+    pop rdx
     ret
 
 # Second part for one token: the conv over the history, the history of the token's state
@@ -3359,10 +3464,10 @@ ple_b:
     inc rcx
     cmp rcx, HCD
     jb 8b
-    cmp qword ptr [rip+bt], N_SETS-1
-    ja 2f
-    lea rcx, [rip+sv_tab]           # the history of the set this token writes: the columns
-    mov rdi, [rcx+r12*8+8]          # of the 8 positions before it, then its own
+    cmp qword ptr [rip+bt_big], 0
+    jne 2f
+    lea rcx, [rip+tk_wr]            # the history of the set this token writes: the columns
+    mov rdi, [rcx+r12*8]            # of the 8 positions before it, then its own
     add rdi, O_RING
     mov ebx, 9
 1:  mov rax, rbx
@@ -3400,6 +3505,8 @@ set_block:
     lea rcx, [rip+ltab]
     add rax, rcx
     mov [rip+cur_lt], rax
+    lea rax, [r13*8]
+    mov [rip+cur_co], rax
     lea rcx, [rip+st_a]
     mov rax, [rcx+r13*8]
     mov [rip+cur_sa], rax
@@ -3549,6 +3656,7 @@ mtp_fill:
     push rbp
     push r12
     push r13
+    call lay_solo
     PROF_ON P_PLE
     lea rdi, [rip+mtp_keep]
     call tok_par
@@ -3612,6 +3720,7 @@ mtp_draft:
     lea rax, [rip+mtp_tok]
     mov [rip+bt_tok], rax
     mov qword ptr [rip+bt], 1
+    call lay_solo
     PROF_ON P_PLE
     mov r13d, 40
     call set_block
@@ -3722,19 +3831,11 @@ fwd_batch:
     ja .Lbatch
     mov [rip+bt_tok], rdi
     mov [rip+bt], rsi
+    mov rax, [rip+ws0]
+    mov [rip+ws_base], rax
+    call lay_solo
+.Lfb_run:
     mov qword ptr [rip+mv_jobno], 0 # the products are numbered from here (blas.s, mv_run)
-    lea rcx, [rip+sets]             # state set per token: all versions for short batches,
-    lea rdx, [rip+sv_tab]           # else two sets in turn (then the whole batch is committed)
-    xor eax, eax
-8:  mov r8, rax
-    cmp rsi, N_SETS-1
-    jbe 9f
-    and r8d, 1
-9:  mov r8, [rcx+r8*8]
-    mov [rdx+rax*8], r8
-    inc rax
-    cmp rax, rsi
-    jbe 8b
     PROF_ON P_TOTAL
     SEC 6
     mov qword ptr [rip+cur_il], -1
@@ -3852,10 +3953,143 @@ fwd_batch:
 6:  PROF_OFF P_HEAD
     SEC 6
     PROF_OFF P_TOTAL
-    pop r13
+    cmp qword ptr [rip+fb_two], 0
+    je 61f
+    mov qword ptr [rip+fb_two], 0   # two sequences: each gets its part of the batch
+    mov rax, [rip+fb_na]
+    mov [rip+bt], rax
+    mov rcx, [rip+fb_nb]
+    mov [rip+mcx1+(bt-mcx)], rcx
+    lea rdx, [rip+bt_ids]
+    lea rdx, [rdx+rax*4]
+    mov [rip+mcx1+(bt_tok-mcx)], rdx
+    imul rax, rax, WS_SIZE
+    add rax, [rip+ws0]
+    mov [rip+mcx1+(ws_base-mcx)], rax
+61: pop r13
     pop r12
     pop rbp
     pop rbx
+    ret
+
+# A pass for two sequences: rsi tokens (ids at rdi) of the sequence in mcx and rcx tokens
+# (ids at rdx) of the one in mcx1, each 1 .. N_SETS - 1.  Every token is computed as
+# fwd_batch computes it for its sequence alone.  Afterwards each sequence has its part:
+# the logits of its tokens from its ws_base on, its states in its sets; commit each with
+# fwd_commit while it is the sequence in mcx (model_swap).
+# Clobbers all caller-saved registers.
+fwd_batch2:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    test rsi, rsi
+    jz .Lbatch
+    test rcx, rcx
+    jz .Lbatch
+    cmp rsi, N_SETS-1
+    ja .Lbatch
+    cmp rcx, N_SETS-1
+    ja .Lbatch
+    mov [rip+fb_na], rsi
+    mov [rip+fb_nb], rcx
+    lea r8, [rip+bt_ids]
+    xor eax, eax
+1:  mov r9d, [rdi+rax*4]
+    mov [r8+rax*4], r9d
+    inc rax
+    cmp rax, rsi
+    jb 1b
+    lea r8, [r8+rsi*4]
+    xor eax, eax
+2:  mov r9d, [rdx+rax*4]
+    mov [r8+rax*4], r9d
+    inc rax
+    cmp rax, rcx
+    jb 2b
+    lea rax, [rip+bt_ids]
+    mov [rip+bt_tok], rax
+    lea rax, [rsi+rcx]
+    mov [rip+bt], rax
+    mov rax, [rip+ws0]
+    mov [rip+ws_base], rax
+    mov qword ptr [rip+bt_big], 0
+    lea r9, [rip+mcx]
+    xor r8d, r8d
+    mov rdx, [rip+fb_na]
+    call lay_seg
+    lea r9, [rip+mcx1]
+    mov r8, [rip+fb_na]
+    mov rdx, [rip+fb_nb]
+    call lay_seg
+    mov qword ptr [rip+fb_two], 1
+    jmp .Lfb_run
+
+# The layout of a batch.  lay_seg: the rdx tokens from index r8 of the batch on are the
+# next tokens of the sequence r9 (mcx or mcx1): token j of them reads set j and writes
+# set j + 1 of the sequence (two sets in turn when there are more than N_SETS - 1; then
+# the whole batch is committed).  lay_solo: the batch is bt tokens of the sequence in mcx.
+# Clobber rax, rcx, rdx, r8, r9, r10, r11.
+lay_solo:
+    lea r9, [rip+mcx]
+    xor r8d, r8d
+    mov rdx, [rip+bt]
+    xor eax, eax
+    cmp rdx, N_SETS-1
+    seta al
+    mov [rip+bt_big], rax
+lay_seg:
+    xor ecx, ecx
+1:  cmp rcx, rdx
+    jae 9f
+    mov rax, rcx
+    lea r11, [rcx+1]
+    cmp rdx, N_SETS-1
+    jbe 2f
+    and eax, 1
+    and r11d, 1
+2:  mov rax, [r9+rax*8+sets-mcx]
+    mov r11, [r9+r11*8+sets-mcx]
+    lea r10, [rip+tk_rd]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], rax
+    lea r10, [rip+tk_wr]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], r11
+    mov rax, [r9+n_past-mcx]
+    add rax, rcx
+    lea r10, [rip+tk_pos]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], rax
+    lea r10, [rip+tk_s0]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], r8
+    lea rax, [r8+rdx]
+    lea r10, [rip+tk_e]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], rax
+    lea r10, [rip+tk_cx]
+    lea r10, [r10+r8*8]
+    mov [r10+rcx*8], r9
+    inc rcx
+    jmp 1b
+9:  ret
+
+# The sequence in mcx1 becomes the one the routines work on, and the other way round.
+# Clobbers rax, rsi, rdi.
+model_swap:
+    lea rsi, [rip+mcx]
+    lea rdi, [rip+mcx1]
+    lea rax, [rip+mcx_end]
+1:  vmovaps ymm0, [rsi]
+    vmovaps ymm1, [rdi]
+    vmovaps [rdi], ymm0
+    vmovaps [rsi], ymm1
+    add rsi, 32
+    add rdi, 32
+    cmp rsi, rax
+    jb 1b
+    vzeroupper
     ret
 .Ltok:
     lea rsi, [rip+e_tok]
@@ -4018,19 +4252,15 @@ model_reset:
 # had more than 16 tokens): their state becomes the committed state, the position advances.
 # Clobbers rax, rcx, rdx, r8.
 fwd_commit:
+    mov rax, rdi                    # the set that holds the accepted state (see lay_seg)
     cmp qword ptr [rip+bt], N_SETS-1
     jbe 1f
     cmp rdi, [rip+bt]
     jne .Lcommit
-1:  lea rcx, [rip+sv_tab]
-    mov rdx, [rcx+rdi*8]            # the set that holds the accepted state
-    lea rcx, [rip+sets]
-    xor eax, eax
-2:  cmp [rcx+rax*8], rdx
-    je 3f
-    inc eax
-    jmp 2b
-3:  mov r8, [rcx]
+    and eax, 1
+1:  lea rcx, [rip+sets]
+    mov rdx, [rcx+rax*8]
+    mov r8, [rcx]
     mov [rcx], rdx
     mov [rcx+rax*8], r8
     mov rax, [rip+bt_tok]

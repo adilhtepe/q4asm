@@ -74,6 +74,7 @@ get slower.
 | Command | Use |
 |---|---|
 | `tokenize <text> <files>` | token ids of a text |
+| `gen2 <n> <text A> <text B> <files>` | n greedy tokens after each of two prompts, both sequences in one pass; `gen2s` the same with a pass for each (tests) |
 | `gen <n> <text> <files>` | n greedy tokens after a raw prompt (no chat template), then draft counts, a checksum of the state, and timers |
 | `fwd <dump or -> <id,id,..> <files>` | run token ids, print the argmax per position and timers |
 | `fwd-route <dump or -> <ids> <experts> <files>` | as `fwd` with the experts forced (tests) |

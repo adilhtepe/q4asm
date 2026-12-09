@@ -15,7 +15,7 @@ W ?=
 MODEL ?=
 GGUF_PY ?= $(W)/gguf-py
 export GGUF_PY
-.PHONY: need-w need-model refs check check-fwd check-tok check-chat check-batch check-spec check-srv clean
+.PHONY: need-w need-model refs check check-fwd check-tok check-chat check-batch check-two check-spec check-srv clean
 need-w:
 	@test -n "$(W)" || { echo "q4asm: set W=<llama.cpp tree> on the command line or in local.mk"; exit 1; }
 need-model:
@@ -74,7 +74,9 @@ check-spec: q4asm need-model
 PORT ?= 8197
 check-srv: q4asm need-model
 	python3 tests/serve_run.py $(PORT) ./q4asm $(GGUF)
-check: check-tok check-chat check-fwd check-batch check-spec check-srv
+check-two: q4asm need-model
+	python3 tests/two_check.py ./q4asm $(GGUF)
+check: check-tok check-chat check-fwd check-batch check-two check-spec check-srv
 clean:
 	rm -rf build q4asm
-.PHONY: clean refs check-fwd check-tok check-chat check-batch check-spec check-srv check
+.PHONY: clean refs check-fwd check-tok check-chat check-batch check-two check-spec check-srv check

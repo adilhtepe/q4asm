@@ -225,6 +225,9 @@ the history of the n-gram embedding.
   first-level cache, and each version that is kept is written to its set past the caches.
   Batches of more than 16 tokens (prompts) keep only the last version.
 - A checkpoint is a copy of one set with its position.
+- All of this exists twice (`mcx`, `mcx1`): a pass can carry the tokens of two sequences,
+  each token with the sets, the position and the caches of its own sequence (`lay_seg`,
+  `fwd_batch2`, [D34](decisions.md#d34)).
 
 ## Speculative decoding
 

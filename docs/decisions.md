@@ -763,7 +763,7 @@ faster or more capable under its rule that the text stays that of plain decoding
 
 | vLLM | Here |
 |---|---|
-| Continuous batching: the tokens of several requests in one step, a request joins and leaves between steps | Not built. It is the largest gain for several clients at once (a second token of a pass costs 37 to 40 Mcycles against 126 for a pass of its own), but every block would need its state per sequence. One request at a time with a queue ([D28](#d28)) stays. |
+| Continuous batching: the tokens of several requests in one step, a request joins and leaves between steps | The model can carry two sequences in a pass since [D34](#d34): 1.5 times the throughput of two that take turns. |
 | Suffix decoding: drafts from the longest match in the request's own text and in a list of earlier responses | The first half are the copy drafts ([D17](#d17)). The second half was built, below. |
 | Adaptive number of drafts from measured acceptance and the cost of a step | The copy drafts already grow 4, 9, 15 while they are accepted, the drafts of the MTP block have thresholds that were measured ([D24](#d24)) and a pause when few are accepted. Not changed. |
 | Verification of drafts by rejection sampling (same distribution, another sample) | Not taken: q4asm accepts a draft only when it is the token its own sampler picks with the random number of that position, so the text is the same, not only its distribution. |
@@ -826,3 +826,35 @@ tokens/s against 31 (the constraint costs little; fewer drafts are right).
 
 T-SRV: an object at temperatures 0, 1 and 1.5; streamed the same text; with tools an
 object and no call.
+
+<a id="d34"></a>**D34 - Two sequences in one pass: the model (2026-12-09, the owner's
+request; M8 of [plan.md](plan.md), steps 1 and 2).** A pass can carry the tokens of two
+sequences. Each is computed exactly as alone: the ids and the checksum of the state are
+those of a pass per sequence, and the ids are those of `gen` (test T-TWO).
+
+- What a sequence has in the model lies in one block (`mcx` in `model.s`): its seventeen
+  state sets, the caches by position of the eleven attention blocks, its position, its
+  two last tokens, the hidden states for the MTP block. A second block (`mcx1`) holds a
+  second sequence; `model_swap` exchanges the two, so every routine that works on "the"
+  sequence works on either.
+- A pass has a layout (`lay_seg`): per token the set it reads, the set it writes, its
+  position, the bounds of its sequence in the batch, and its sequence. Where the code
+  said "set t and t + 1", "`n_past` + t" or "the cache of the block", it asks the
+  layout. The chain of the delta rule ([D24](#d24)) starts again where the second
+  sequence begins, the history of the n-gram embedding and the predecessors of a token
+  are those of its own sequence, attention reads the caches of its own sequence, and the
+  scores of the indexer are taken against its own pooled keys.
+- `fwd_batch2` runs up to 16 tokens of each. Afterwards each sequence has its part of
+  the batch (its logits, its states), and is committed as after a pass of its own.
+
+Measured with `gen2` and `gen2s` (the same two texts; one token of each a pass, or a
+pass for each in turn), 120 tokens each, plain decoding: 240 tokens in 7.5 s together
+against 11.5 s in turn, 1.5 times the throughput; each of the two gets 16 tokens/s
+where taking turns gives 10.5 and being alone 21.
+
+One sequence alone runs as before (the cycles of a pass are the same within the noise of
+the machine). Getting there showed that the kernels' loops owe 0.8% to where they lie on
+the 64-byte lines: `model.s` grew, the code of `qdot.s` moved 18 bytes, and a pass cost
+0.8% more until the start of that file was fixed (`.balign 64`, `.skip 36`).
+
+The server does not use this yet (steps 3 and 4 of M8).
