@@ -98,7 +98,8 @@ schema allows no string, any valid JSON value is sent as JSON. This follows the 
 llama.cpp uses for this template (`common/parsers/qwen3-coder.cpp`: JSON alternatives of
 the declared types first, then the text). The difference that remains: llama.cpp also
 constrains the sampler with a grammar built from the tool list, so its tool calls cannot
-name an unknown tool or parameter; q4asm samples freely and reads what the model wrote.
+name an unknown tool or parameter; q4asm sampled freely and read what the model wrote,
+until [D37](#d37).
 
 One request at a time; the token sequence of the last request is kept and a new prompt
 that starts with it only processes the rest.
@@ -904,3 +905,85 @@ quantum).
 T-SRV: two requests at a time, one streamed, give the texts they give alone; three at a
 time; a client that leaves in the middle does not disturb the other request. The log
 line of a request counts the passes that carried two requests.
+
+<a id="d36"></a>**D36 - Where a pass spends its time outside the products, and three things
+that did not help (2026-12-09).** A plain pass for one token, measured with timers on
+every row job (a build made for it): 118.5 million cycles, of which 103 inside the 556
+row jobs of a pass (10 of these waiting for the last thread of a job) and 15.8 (13%)
+with the main thread working alone between two jobs. The products themselves run at
+about the speed of the memory bus; the time above its limit (85.6 million cycles for
+2.9 GB) is these gaps and the waits. The largest gaps, per pass:
+
+| Before | Per gap | Per pass |
+|---|---|---|
+| the first product of a stream mix (`hc_mix`), 80 a pass | 24.9 us | 2.0 ms |
+| the down product of the experts, 40 | 17.7 us | 0.7 ms |
+| the shared expert, 40 | 15.1 us | 0.6 ms |
+| the up and gate products of the experts, 40 | 12.3 us | 0.5 ms |
+| the three products of linear attention, 30 each | 8.7 to 9.8 us | 0.8 ms |
+
+Of the 24.9 us before a stream mix, the norm of the four streams takes 10.7 (4.3 when
+its data is already in the cache: its weights come from memory every pass) and what
+comes before it (the combine of the previous sub-block) 7.2.
+
+Tried and dropped, every result the same as before:
+
+- Fetching further ahead. While the main thread works alone the bus is idle, so the idle
+  threads were given the next one, three or seven small products after the next one to
+  fetch as well: 24.8 to 25.9 thousand million cycles for 200 tokens, the same as without
+  (24.9 to 25.9).
+- Huge pages for the copy of the weights (`madvise(MADV_HUGEPAGE)`; the machine has
+  transparent huge pages on request): 20% slower. The kernel placed 21.3 of the 22.7 GB
+  on the second socket, where it found free huge pages, and half the threads then read
+  the other socket's memory. Without them first touch puts each half where it is read.
+- Prompt batches of 64 tokens instead of 32. A prompt of about 2,900 tokens in batches
+  of 8, 16 and 32: 193, 139 and 119 thousand million cycles (same state checksum). The
+  step from 16 to 32 came mostly from linear attention, whose batches above 16 keep no
+  state versions; 32 to 64 would bring the experts' shared reads only, an estimated 3% from
+  the same timers. Not done.
+
+So the speed of a pass is not where it can be won cheaply any more: the gaps are many
+small serial pieces, each a percent or less of a pass.
+
+
+<a id="d37"></a>**D37 - Tool calls under the grammar of the tool list (2026-12-09).** The
+difference to llama.cpp that [D11](#d11) left: its server samples tool calls under a
+grammar it builds from the tool list (`common/parsers/qwen3-coder.cpp`), q4asm sampled
+freely and read what the model wrote. Now the same rules hold here, as a reader of the
+tokens that the sampler asks (`tg_feed` in `gen.s`, the table of the tools from
+`tg_build` in `chat.s`), as it asks the reader of JSON for `response_format`
+([D33](#d33)):
+
+- before the first call the answer is free text; a call is
+  `<tool_call>` `\n<function=`NAME`>\n` then the parameters, then `</function>\n`
+  `</tool_call>`, with NAME one of the tools;
+- a parameter is `<parameter=`P`>\n` VALUE `\n</parameter>\n`: first the required
+  parameters of the tool, each once, in any order, then any of the optional ones; the
+  function can be closed only when every required one is there;
+- VALUE is any text when the parameter's schema allows a string; else one JSON value of
+  a type the schema allows (`type`, else the types of `enum` or `const`, as in D11);
+- after a call only white space, and a further call unless the request sends
+  `"parallel_tool_calls": false`.
+
+Where llama.cpp checks a value against the whole schema (enum values, nested
+properties, integer against number), this checks the type of the value and that it is
+JSON. `tool_choice` `"required"` and a named function still open the call in the prompt
+([D29](#d29)); the grammar then starts inside it. llama.cpp lets the model write text
+first and forbids the end of the answer without a call; with a named function the model
+then chatted for 120 tokens without calling it, which is not what a client that names a
+function wants.
+
+What it changes, against the build before, nine requests at temperature 0 and 0.7: the
+same calls where they were well formed. A boolean parameter that the model wrote as
+`False` was sent as the string `"False"` and is now `false` or `true`, whichever the model
+puts first among the values the type allows (in one of two requests `true`: a grammar
+picks the most likely allowed token, not the meaning the model had in mind; llama.cpp
+does the same). With `parallel_tool_calls` false the model makes one call where it made
+two. llama.cpp's own server on these requests omitted the optional boolean altogether;
+the prompt it renders is the same byte for byte, so that difference is in the numbers
+(its probability of ending the function there was 0.68, q4asm's choice the other 0.32).
+
+Requests without tools are not touched, and in the free text before a call the sampler
+asks the reader only about the tokens that change something (the end, `<tool_call>`,
+`</tool_call>`). T-SRV: a function the tool list does not have, a parameter the user
+waives, and `parallel_tool_calls` false.

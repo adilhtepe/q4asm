@@ -23,7 +23,7 @@ smp_min_p:  .float 0.0
 smp_top_k:  .long 20                # 1 .. 256; other values mean 256
 rng:        .quad 0x9e3779b97f4a7c15
 spec_on:    .quad 1                 # speculative decoding with the MTP block
-.globl ban_id, jc_on, jc_end1, jc_end2, jc_spec, jc_reset
+.globl ban_id, jc_on, jc_end1, jc_end2, jc_spec, jc_reset, tg_reset, tg_forced
 ban_id:     .quad -1                # a token sample never gives, or -1
 jc_on:      .quad 0                 # the tokens sample gives form one JSON object (see jc_step)
 jc_end1:    .quad -1                # the tokens that end an answer: allowed when the object is complete
@@ -48,6 +48,17 @@ g_2m24:     .float 5.9604644775390625e-8
 .bss
 .section fbss,"aw",@nobits        # per fiber, see fiber.s
 .balign 64
+.globl tg_on, tg_min, tg_par, tg_tab, tg_nt, tg_np, tg_nn
+tg_on:  .space 8                    # tool calls are sampled under the grammar (tg_feed)
+tg_min: .space 8                    # the answer must have a call (tool_choice required or named)
+tg_par: .space 8                    # further calls may follow the first
+tg_tab: .space 8                    # the table of the tools (defs.inc, TG_*), allocated per fiber
+tg_nt:  .space 8                    # tools, parameters and bytes of names in it
+tg_np:  .space 8
+tg_nn:  .space 8
+.balign 8
+tg_st:  .space TS_SIZE              # the reader of the answer so far
+tg_tmp: .space TS_SIZE              # a copy to try a token on
 .balign 8
 pend_x: .space 8                    # a sampled token that is not processed yet, or -1
 .balign 8
@@ -1405,8 +1416,9 @@ sample:
     cmp rax, rcx                    # "none" and the token that opens a tool call)
     jae 0f
     mov dword ptr [rsi+rax*4], 0xff800000   # -inf
-0:  cmp qword ptr [rip+jc_on], 0
-    je sample_from
+0:  mov rax, [rip+jc_on]
+    or rax, [rip+tg_on]
+    jz sample_from
     sub rsp, 8                      # a JSON object is asked for: only tokens that continue
     mov qword ptr [rip+jc_chk], 1   # it, and the reader takes the one that is chosen
     call sample_from
@@ -1812,9 +1824,17 @@ jc_ok:
     push rdi
     push r8
     push r9
+    push r10
+    push r11
     mov edi, eax
+    cmp qword ptr [rip+tg_on], 0
+    jne 1f
     call jc_tok
-    test eax, eax
+    jmp 2f
+1:  call tg_tok
+2:  test eax, eax
+    pop r11
+    pop r10
     pop r9
     pop r8
     pop rdi
@@ -1826,6 +1846,8 @@ jc_ok:
 
 # Token edi was chosen: the reader takes its bytes.  Clobbers rax, rcx, rdx, rsi, rdi, r8, r9.
 jc_take:
+    cmp qword ptr [rip+tg_on], 0
+    jne tg_take
     mov eax, edi
     cmp rax, [rip+jc_spec]
     jae 9f
@@ -1841,6 +1863,537 @@ jc_take:
     inc rsi
     cmp rsi, r9
     jb 1b
+9:  ret
+
+# ---- tool calls under the grammar of llama.cpp ----
+# With tools in the request and tool_choice not "none", llama.cpp's server samples under a
+# grammar built from the tool list (common/parsers/qwen3-coder.cpp): a call is
+#   <tool_call> "\n<function=" NAME ">\n" ARG* "</function>\n" </tool_call>
+#   ARG = "<parameter=" PARAM ">\n" VALUE "\n</parameter>\n"
+# with NAME one of the tools, the required parameters of the tool first, each once and in
+# any order, then any of the optional ones; VALUE is any text when the parameter's schema
+# allows a string, else one JSON value of a type the schema allows.  Before the first call
+# the answer is free text; after a call only white space and (when further calls may
+# follow) another call; with tool_choice "required" or a named function the answer cannot
+# end without a call.  The same here: tg_feed is that grammar as a reader of the tokens,
+# and the sampler asks it, as it asks the reader of JSON (jc_ok, jc_take).  Where
+# llama.cpp checks a JSON value against the whole schema, this checks its type only.
+.equ TG_CONTENT, 0                  # states of the reader
+.equ TG_LIT, 1                      # a fixed text, then the state TS_LN
+.equ TG_FNAME, 2                    # the name of the tool
+.equ TG_ARGS, 3                     # '<' of a parameter or of the end of the function
+.equ TG_ARGS2, 4                    # 'p' or '/' after it
+.equ TG_PNAME, 5                    # the name of a parameter
+.equ TG_VSTR, 6                     # a value that is text, to "\n</parameter>\n"
+.equ TG_VJSON, 7                    # a value that is JSON
+.equ TG_VTAIL, 8                    # white space after it, then "</parameter>\n"
+.equ TG_ETC, 9                      # the token </tool_call>
+.equ TG_AFTER, 10                   # after a call
+.section .rodata
+.balign 4
+tg_jt:
+    .long .Lg_good - tg_jt, .Lg_lit - tg_jt, .Lg_fname - tg_jt, .Lg_args - tg_jt
+    .long .Lg_args2 - tg_jt, .Lg_pname - tg_jt, .Lg_vstr - tg_jt, .Lg_vjson - tg_jt
+    .long .Lg_vtail - tg_jt, .Lg_bad - tg_jt, .Lg_after - tg_jt
+tg_l_fn:    .asciz "\n<function="
+tg_l_nl:    .asciz "\n"
+tg_l_par:   .asciz "arameter="
+tg_l_efn:   .asciz "function>\n"
+tg_l_epar:  .asciz "/parameter>\n"
+tg_vend:    .asciz "\n</parameter>\n"
+.text
+
+# The reader before the first token of an answer.  Clobbers rax, rcx, rdi.
+tg_reset:
+    lea rdi, [rip+tg_st]
+    xor eax, eax
+    mov ecx, TS_SIZE/8
+    rep stosq
+    mov qword ptr [rip+tg_st+TS_TOOL], -1
+    ret
+
+# tool_choice "required" or a function's name: the prompt already opens the call (chat.s,
+# force_tool), with "<tool_call>" (edi = 1) or with the line that names the function as
+# well (edi = 2; the table then holds that tool only).  Clobbers rax.
+tg_forced:
+    cmp qword ptr [rip+tg_on], 0
+    je 9f
+    cmp edi, 2
+    je 2f
+    lea rax, [rip+tg_l_fn]
+    mov [rip+tg_st+TS_LP], rax
+    mov qword ptr [rip+tg_st+TS_LN], TG_FNAME
+    mov qword ptr [rip+tg_st+TS_ST], TG_LIT
+    mov qword ptr [rip+tg_st+TS_NLEN], 0
+    ret
+2:  mov qword ptr [rip+tg_st+TS_TOOL], 0
+    mov qword ptr [rip+tg_st+TS_SEEN], 0
+    mov qword ptr [rip+tg_st+TS_ST], TG_ARGS
+9:  ret
+
+# May token edi come next?  -> eax = 1 yes, 0 no.  Clobbers rcx, rdx, rsi, rdi, r8, r9,
+# r10, r11.
+tg_tok:
+    cmp qword ptr [rip+tg_st+TS_ST], TG_CONTENT
+    jne 1f
+    mov eax, edi                    # free text: only the tokens that change something
+    cmp rax, [rip+jc_end1]
+    je 1f
+    cmp rax, [rip+jc_end2]
+    je 1f
+    cmp edi, [rip+id_tc]
+    je 1f
+    cmp edi, [rip+id_etc]
+    je 1f
+    mov eax, 1
+    ret
+1:  push rdi
+    lea rsi, [rip+tg_st]
+    lea rdi, [rip+tg_tmp]
+    mov ecx, TS_SIZE/8
+    rep movsq
+    pop rdi
+    lea r8, [rip+tg_tmp]
+    call tg_feed
+    setnc al
+    movzx eax, al
+    ret
+
+# Token edi was chosen: the reader takes it.  Clobbers rax, rcx, rdx, rsi, rdi, r8 - r11.
+tg_take:
+    lea r8, [rip+tg_st]
+    jmp tg_feed
+
+# The reader at r8 takes token edi -> carry set when the token cannot come here (the
+# reader is then in no defined state).  Clobbers rax, rcx, rdx, rsi, rdi, r9, r10, r11.
+tg_feed:
+    push rbx
+    push r12
+    mov ebx, edi
+    mov rax, rbx
+    cmp rax, [rip+jc_end1]
+    je 50f
+    cmp rax, [rip+jc_end2]
+    je 50f
+    cmp ebx, [rip+id_tc]
+    je 60f
+    cmp ebx, [rip+id_etc]
+    je 70f
+    cmp qword ptr [r8+TS_ST], TG_CONTENT
+    je 90f                          # free text: any other token
+    cmp rbx, [rip+jc_spec]
+    jae 91f                         # in a call: no other special token
+    mov edi, ebx
+    call tok_piece
+    test rdx, rdx
+    jz 91f
+    mov r12, rax
+    lea r9, [rax+rdx]
+1:  mov al, [r12]
+    call tg_byte
+    jc 91f
+    inc r12
+    cmp r12, r9
+    jb 1b
+    jmp 90f
+50: mov rax, [r8+TS_ST]             # the end of the answer: after a call, or in free text
+    cmp rax, TG_AFTER               # when no call is required
+    je 90f
+    cmp rax, TG_CONTENT
+    jne 91f
+    cmp qword ptr [rip+tg_min], 0
+    je 90f
+    jmp 91f
+60: mov rax, [r8+TS_ST]             # <tool_call>: in free text, or after a call when
+    cmp rax, TG_CONTENT             # further calls may follow
+    je 61f
+    cmp rax, TG_AFTER
+    jne 91f
+    cmp qword ptr [rip+tg_par], 0
+    je 91f
+61: lea rax, [rip+tg_l_fn]
+    mov [r8+TS_LP], rax
+    mov qword ptr [r8+TS_LN], TG_FNAME
+    mov qword ptr [r8+TS_ST], TG_LIT
+    mov qword ptr [r8+TS_NLEN], 0
+    jmp 90f
+70: cmp qword ptr [r8+TS_ST], TG_ETC   # </tool_call>: where the function ended
+    jne 91f
+    inc qword ptr [r8+TS_CALLS]
+    mov qword ptr [r8+TS_ST], TG_AFTER
+    mov qword ptr [r8+TS_WS], 0
+90: clc
+    pop r12
+    pop rbx
+    ret
+91: stc
+    pop r12
+    pop rbx
+    ret
+
+# The reader at r8 takes the byte al -> carry set when it cannot come here.  Keeps r8, r9,
+# r12, rbx.  Clobbers rax, rcx, rdx, rsi, rdi, r10, r11.
+tg_byte:
+    movzx r11d, al
+    mov rcx, [r8+TS_ST]
+    lea rdx, [rip+tg_jt]
+    movsxd rcx, dword ptr [rdx+rcx*4]
+    add rcx, rdx
+    jmp rcx
+.Lg_good:
+    clc
+    ret
+.Lg_bad:
+    stc
+    ret
+.Lg_lit:
+    mov rcx, [r8+TS_LP]
+    cmp r11b, [rcx]
+    jne .Lg_bad
+    inc rcx
+    mov [r8+TS_LP], rcx
+    cmp byte ptr [rcx], 0
+    jne .Lg_good
+    mov rcx, [r8+TS_LN]
+    mov [r8+TS_ST], rcx
+    jmp .Lg_good
+.Lg_fname:
+    cmp r11b, '>'
+    jne 1f
+    push r11
+    mov r11, -1
+    call tg_tool_scan               # a tool of exactly this name?
+    pop r11
+    test rax, rax
+    jns 5f
+1:  call tg_tool_scan               # a tool whose name goes on with this byte?
+    test rax, rax
+    js .Lg_bad
+    jmp .Lg_append
+5:  mov [r8+TS_TOOL], rax
+    mov qword ptr [r8+TS_SEEN], 0
+    lea rcx, [rip+tg_l_nl]
+    mov [r8+TS_LP], rcx
+    mov qword ptr [r8+TS_LN], TG_ARGS
+    mov qword ptr [r8+TS_ST], TG_LIT
+    jmp .Lg_good
+.Lg_append:                         # the byte to the name so far
+    mov rcx, [r8+TS_NLEN]
+    cmp rcx, 255
+    jae .Lg_bad
+    mov [r8+TS_NBUF+rcx], r11b
+    inc qword ptr [r8+TS_NLEN]
+    jmp .Lg_good
+.Lg_args:
+    cmp r11b, '<'
+    jne .Lg_bad
+    mov qword ptr [r8+TS_ST], TG_ARGS2
+    jmp .Lg_good
+.Lg_args2:
+    cmp r11b, 'p'
+    jne 1f
+    lea rcx, [rip+tg_l_par]
+    mov [r8+TS_LP], rcx
+    mov qword ptr [r8+TS_LN], TG_PNAME
+    mov qword ptr [r8+TS_ST], TG_LIT
+    mov qword ptr [r8+TS_NLEN], 0
+    jmp .Lg_good
+1:  cmp r11b, '/'                   # the end of the function: when every required
+    jne .Lg_bad                     # parameter is there
+    call tg_tool_ent
+    mov rcx, [rax+16]
+    cmp rcx, [r8+TS_SEEN]
+    jne .Lg_bad
+    lea rcx, [rip+tg_l_efn]
+    mov [r8+TS_LP], rcx
+    mov qword ptr [r8+TS_LN], TG_ETC
+    mov qword ptr [r8+TS_ST], TG_LIT
+    jmp .Lg_good
+.Lg_pname:
+    cmp r11b, '>'
+    jne 1f
+    push r11
+    mov r11, -1
+    call tg_par_scan
+    pop r11
+    test rax, rax
+    jns 5f
+1:  call tg_par_scan
+    test rax, rax
+    js .Lg_bad
+    jmp .Lg_append
+5:  mov r10, [rip+tg_tab]           # parameter rax: its types, and whether it is one of
+    mov rcx, rax                    # the required ones
+    shl rcx, 4
+    add rcx, r10
+    mov edx, [rcx+TG_POFF+8]
+    mov [r8+TS_MASK], rdx
+    cmp dword ptr [rcx+TG_POFF+12], 0
+    je 6f
+    push rax
+    call tg_tool_ent
+    pop rcx
+    mov edx, [rax+8]
+    sub rcx, rdx                    # its place among the tool's parameters
+    mov edx, 1
+    shl rdx, cl
+    or [r8+TS_SEEN], rdx
+6:  mov qword ptr [r8+TS_VPOS], 0
+    xor eax, eax
+    mov [r8+TS_JS], rax
+    mov [r8+TS_JS+8], rax
+    mov [r8+TS_JS+16], rax
+    mov [r8+TS_JS+24], rax
+    mov [r8+TS_JS+32], rax
+    mov [r8+TS_JS+40], rax
+    mov [r8+TS_JS+48], rax
+    mov qword ptr [r8+TS_JS], JM_VALUE
+    lea rcx, [rip+tg_l_nl]
+    mov [r8+TS_LP], rcx
+    mov qword ptr [r8+TS_ST], TG_LIT
+    mov qword ptr [r8+TS_LN], TG_VSTR
+    test qword ptr [r8+TS_MASK], 64
+    jnz .Lg_good
+    mov qword ptr [r8+TS_LN], TG_VJSON
+    jmp .Lg_good
+.Lg_vstr:                           # any byte; "\n</parameter>\n" ends the value
+    mov rcx, [r8+TS_VPOS]
+    lea rdx, [rip+tg_vend]
+    cmp r11b, [rdx+rcx]
+    jne 1f
+    inc rcx
+    mov [r8+TS_VPOS], rcx
+    cmp byte ptr [rdx+rcx], 0
+    jne .Lg_good
+    mov qword ptr [r8+TS_ST], TG_ARGS
+    jmp .Lg_good
+1:  xor ecx, ecx                    # ("\n" occurs in it only at the start and the end)
+    cmp r11b, 10
+    jne 2f
+    mov ecx, 1
+2:  mov [r8+TS_VPOS], rcx
+    jmp .Lg_good
+.Lg_vjson:
+    cmp qword ptr [r8+TS_JS+16], 0
+    jne 5f                          # inside an object or array: the reader of JSON
+    mov rax, [r8+TS_JS]
+    cmp rax, JM_VALUE
+    jne 2f
+    cmp r11b, ' '                   # before the value: white space (the reader counts it),
+    je 5f                           # then the first byte must be of an allowed type
+    cmp r11b, 10
+    je 5f
+    cmp r11b, 9
+    je 5f
+    cmp r11b, 13
+    je 5f
+    xor edx, edx
+    mov ecx, 2
+    cmp r11b, '{'
+    cmove edx, ecx
+    mov ecx, 4
+    cmp r11b, '['
+    cmove edx, ecx
+    mov ecx, 8
+    cmp r11b, '-'
+    cmove edx, ecx
+    lea eax, [r11-'0']
+    cmp eax, 9
+    cmovbe edx, ecx
+    mov ecx, 16
+    cmp r11b, 't'
+    cmove edx, ecx
+    cmp r11b, 'f'
+    cmove edx, ecx
+    mov ecx, 32
+    cmp r11b, 'n'
+    cmove edx, ecx
+    test rdx, [r8+TS_MASK]
+    jz .Lg_bad
+    jmp 5f
+2:  cmp rax, JM_ZERO                # a number of the top level that may end here:
+    je 3f                           # does this byte go on with it?
+    cmp rax, JM_INT
+    je 3f
+    cmp rax, JM_FRAC
+    je 3f
+    cmp rax, JM_EXP
+    jne 5f
+3:  lea ecx, [r11-'0']
+    cmp ecx, 9
+    ja 31f
+    cmp rax, JM_ZERO
+    jne 5f
+    jmp 4f
+31: cmp r11b, '.'
+    jne 32f
+    cmp rax, JM_FRAC
+    jae 4f
+    jmp 5f
+32: mov cl, r11b
+    or cl, 0x20
+    cmp cl, 'e'
+    jne 4f
+    cmp rax, JM_EXP
+    jne 5f
+4:  mov qword ptr [r8+TS_ST], TG_VTAIL  # the number ended before this byte
+    mov qword ptr [r8+TS_WS], 0
+    mov qword ptr [r8+TS_NL], 0
+    jmp .Lg_vtail
+5:  push r8
+    lea r8, [r8+TS_JS]
+    mov al, r11b
+    call jc_step
+    pop r8
+    jc .Lg_bad
+    cmp qword ptr [r8+TS_JS+16], 0
+    jne .Lg_good
+    mov rax, [r8+TS_JS]             # a complete value at the top level
+    cmp rax, JM_AFTER
+    je 6f
+    cmp rax, JM_DONE
+    jne .Lg_good
+6:  mov qword ptr [r8+TS_ST], TG_VTAIL
+    mov qword ptr [r8+TS_WS], 0
+    mov qword ptr [r8+TS_NL], 0
+    jmp .Lg_good
+.Lg_vtail:
+    cmp r11b, '<'
+    jne 1f
+    cmp qword ptr [r8+TS_NL], 0     # "</parameter>\n" after a "\n"
+    je .Lg_bad
+    lea rcx, [rip+tg_l_epar]
+    mov [r8+TS_LP], rcx
+    mov qword ptr [r8+TS_LN], TG_ARGS
+    mov qword ptr [r8+TS_ST], TG_LIT
+    jmp .Lg_good
+1:  xor ecx, ecx
+    cmp r11b, 10
+    jne 2f
+    mov ecx, 1
+    jmp 3f
+2:  cmp r11b, ' '
+    je 3f
+    cmp r11b, 9
+    je 3f
+    cmp r11b, 13
+    jne .Lg_bad
+3:  mov [r8+TS_NL], rcx
+.Lg_ws:
+    inc qword ptr [r8+TS_WS]
+    cmp qword ptr [r8+TS_WS], JC_WS
+    ja .Lg_bad
+    jmp .Lg_good
+.Lg_after:                          # after a call: white space
+    cmp r11b, ' '
+    je .Lg_ws
+    cmp r11b, 10
+    je .Lg_ws
+    cmp r11b, 9
+    je .Lg_ws
+    cmp r11b, 13
+    je .Lg_ws
+    jmp .Lg_bad
+
+# The entry of the tool of the call -> rax.  Clobbers rdx.
+tg_tool_ent:
+    mov rax, [r8+TS_TOOL]
+    shl rax, 5
+    add rax, [rip+tg_tab]
+    ret
+
+# The first tool whose name matches the name so far (TS_NBUF) -> rax, or -1: r11 = -1,
+# a name equal to it; else a name that goes on with the byte r11.
+# Clobbers rcx, rdx, rsi, rdi, r10.
+tg_tool_scan:
+    push rbx
+    mov r10, [rip+tg_tab]
+    xor ebx, ebx
+1:  cmp rbx, [rip+tg_nt]
+    jae 8f
+    mov rax, rbx
+    shl rax, 5
+    mov edx, [r10+rax+4]
+    mov esi, [r10+rax]
+    lea rsi, [r10+rsi+TG_NOFF]
+    call tg_cmp
+    je 9f
+    inc rbx
+    jmp 1b
+8:  mov rbx, -1
+9:  mov rax, rbx
+    pop rbx
+    ret
+
+# The same for the parameters of the tool of the call that may come now: the required
+# ones not given yet, or, once all are there, the optional ones.
+tg_par_scan:
+    push rbx
+    push r12
+    push r13
+    call tg_tool_ent
+    mov r12, rax
+    mov ebx, [r12+8]                # first parameter
+    mov r13d, [r12+12]
+    add r13, rbx                    # end
+    mov r10, [rip+tg_tab]
+1:  cmp rbx, r13
+    jae 8f
+    mov rax, rbx
+    shl rax, 4
+    add rax, r10
+    mov rcx, [r12+16]
+    cmp rcx, [r8+TS_SEEN]
+    je 2f
+    cmp dword ptr [rax+TG_POFF+12], 0   # required ones are missing: only those, once each
+    je 7f
+    mov ecx, ebx
+    sub ecx, [r12+8]
+    mov rdx, [r8+TS_SEEN]
+    shr rdx, cl
+    test edx, 1
+    jnz 7f
+    jmp 3f
+2:  cmp dword ptr [rax+TG_POFF+12], 0   # all there: the optional ones
+    jne 7f
+3:  mov edx, [rax+TG_POFF+4]
+    mov esi, [rax+TG_POFF]
+    lea rsi, [r10+rsi+TG_NOFF]
+    call tg_cmp
+    je 9f
+7:  inc rbx
+    jmp 1b
+8:  mov rbx, -1
+9:  mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# rsi = a name, rdx = its length -> ZF set when it matches the name so far (see
+# tg_tool_scan).  Clobbers rax, rcx, rdi.
+tg_cmp:
+    mov rcx, [r8+TS_NLEN]
+    cmp r11, -1
+    jne 1f
+    cmp rdx, rcx
+    jne 9f
+    jmp 2f
+1:  cmp rdx, rcx
+    jbe 8f
+    cmp r11b, [rsi+rcx]
+    jne 9f
+2:  lea rdi, [r8+TS_NBUF]
+3:  test rcx, rcx
+    jz 7f
+    dec rcx
+    mov al, [rdi+rcx]
+    cmp al, [rsi+rcx]
+    jne 9f
+    jmp 3b
+7:  cmp al, al
+    ret
+8:  test rsp, rsp                   # ZF clear
 9:  ret
 
 # The same choice from any logits: rsi = logits, rcx = their number, rdx = address of the

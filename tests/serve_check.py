@@ -266,6 +266,30 @@ calls = m["message"].get("tool_calls") or []
 case("tool_choice with a name: that function", len(calls) >= 1 and calls[0]["function"]["name"] == "shell"
      and isinstance(json.loads(calls[0]["function"]["arguments"]), dict), json.dumps(calls)[:160])
 
+# ---- tool calls under the grammar of the tool list (D36) ----------------------------------------
+W = [{"type": "function", "function": {"name": "weather_lookup", "description": "Weather of a city",
+      "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"},
+      "metric": {"type": "boolean"}}, "required": ["city", "days"]}}}]
+for label, msgs in (("a function the tool list does not have", [
+                        {"role": "system", "content": "To get the weather, call the function get_weather with the argument location."},
+                        {"role": "user", "content": "What's the weather in Ankara?"}]),
+                    ("an optional parameter the user waives", [
+                        {"role": "user", "content": "Weather in Izmir please, I don't care about the number of days."}])):
+    m = chat({"messages": msgs, "tools": W, "temperature": 0, "max_tokens": 120})["choices"][0]["message"]
+    calls = m.get("tool_calls") or []
+    ok = len(calls) >= 1
+    for c in calls:
+        args = json.loads(c["function"]["arguments"])
+        ok = ok and c["function"]["name"] == "weather_lookup" and "city" in args and isinstance(args.get("days"), int)
+        ok = ok and set(args) <= {"city", "days", "metric"} and isinstance(args.get("metric", False), bool)
+    case("asked for %s: a call of the tool list, its required parameters, JSON of the declared types" % label,
+         ok, json.dumps(calls)[:160])
+two = {"messages": [{"role": "user", "content": "Read /etc/hostname and /etc/os-release, both at once."}],
+       "tools": tr["tools"], "temperature": 0, "max_tokens": 200}
+n2 = len(chat(two)["choices"][0]["message"].get("tool_calls") or [])
+n1 = len(chat(dict(two, parallel_tool_calls=False))["choices"][0]["message"].get("tool_calls") or [])
+case("parallel_tool_calls false: one call where the model makes two", n2 == 2 and n1 == 1, "%d and %d" % (n2, n1))
+
 # ---- the prompt cache --------------------------------------------------------------------------
 doc = " ".join("Record %d: the depot at mile %d holds %d crates." % (i, 3 * i + 1, 7 * i % 23) for i in range(60))
 c1 = {"messages": [{"role": "system", "content": doc},

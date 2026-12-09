@@ -109,7 +109,10 @@ get slower.
   it has alone. `/health` and `/v1/models` are always answered, and up to eight further
   chat requests wait in the server.
 - `stop` takes up to four strings of less than 256 bytes; `tool_choice` takes `auto`,
-  `none`, `required` or a named function ([D29](decisions.md#d29)).
+  `none`, `required` or a named function ([D29](decisions.md#d29)); tool calls are
+  sampled under the grammar of the tool list as in llama.cpp, with the types of the
+  values checked but not the schema inside them ([D37](decisions.md#d37));
+  `parallel_tool_calls: false` allows one call.
 - `response_format` of type `json_object` makes the answer one JSON object; `json_schema`
   does the same, the schema is not enforced ([D33](decisions.md#d33)).
-- `n`, `logprobs` and image parts are not implemented. Tool calls are not constrained by a grammar ([D11](decisions.md#d11)).
+- `n`, `logprobs` and image parts are not implemented.

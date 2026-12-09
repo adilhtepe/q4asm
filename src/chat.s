@@ -20,7 +20,7 @@
 
 .section fbss,"aw",@nobits        # per fiber, see fiber.s
 .balign 64
-.globl cfd, client_gone, rbuf, rb_p
+.globl cfd, client_gone, rbuf, rb_p, id_tc, id_etc
 .balign 8
 cfd: .space 8                       # socket of the current client
 .balign 8
@@ -256,6 +256,9 @@ chat_init:
     mov edi, PB_SIZE
     call alloc
     mov [rip+pbuf], rax
+    mov edi, TG_BUF
+    call alloc
+    mov [rip+tg_tab], rax
     mov edi, IDS_MAX*4
     call alloc
     mov [rip+ids], rax
@@ -1088,8 +1091,25 @@ schema_type:
     mov rsi, rax
     lea rdi, [rip+keybuf]
     call js_get
-    mov r14, rax                    # the schema of the parameter, or 0
-    mov rsi, rax
+    mov rsi, rax                    # the schema of the parameter, or 0
+    call ty_of_schema
+    jmp 9f
+7:  mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    jmp 1b
+8:  mov eax, 0x7e
+9:  pop r14
+    pop rbx
+    ret
+
+# JSON types (see schema_type) the schema at rsi (or 0) allows -> eax: its "type" (a name
+# or a list of names), else the kinds of the values of "enum", else that of "const",
+# else all.  Clobbers rcx, rdx, rsi, rdi, r8, r9.
+ty_of_schema:
+    push rbx
+    push r14
+    mov r14, rsi
     lea rdi, [rip+k_type]
     call js_get
     test rax, rax
@@ -1139,15 +1159,235 @@ schema_type:
 52: mov eax, r14d
 6:  test eax, eax
     jnz 9f
-    jmp 8f
-7:  mov rsi, rbx
-    call js_next
-    mov rbx, rax
-    jmp 1b
 8:  mov eax, 0x7e
 9:  pop r14
     pop rbx
     ret
+
+# The table of the tools of the request for the grammar of tool calls (tg_feed in gen.s):
+# per tool its name, decoded, and its parameters (the keys of "properties") with the JSON
+# types ty_of_schema gives and whether "required" names them.  With tool_choice naming a
+# function only that tool.  Nothing when response_format asks for JSON (llama.cpp's
+# grammar is then that of the JSON), with tool_choice "none", or when the table does not
+# fit (then the calls are sampled freely, as before).  Clobbers all caller-saved registers.
+tg_build:
+    mov qword ptr [rip+tg_on], 0
+    cmp qword ptr [rip+jc_on], 0
+    jne 99f
+    cmp qword ptr [rip+ban_id], -1
+    jne 99f
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24                     # parameters object, current key
+    mov qword ptr [rip+tg_nt], 0
+    mov qword ptr [rip+tg_np], 0
+    mov qword ptr [rip+tg_nn], 0
+    mov r15, [rip+tg_tab]
+    xor ebp, ebp                    # the name tool_choice gives, or 0
+    cmp qword ptr [rip+tc_force], 2
+    jne 1f
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_tool_choice]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+k_function]
+    call js_get
+    mov rsi, rax
+    lea rdi, [rip+k_name]
+    call js_get
+    test rax, rax
+    jz 90f
+    cmp byte ptr [rax], '"'
+    jne 90f
+    mov rbp, rax
+1:  mov rsi, [rip+body]
+    lea rdi, [rip+k_tools]
+    call js_get
+    mov rsi, rax
+    call js_first
+    mov rbx, rax                    # rbx = a tool
+2:  test rbx, rbx
+    jz 50f
+    mov rsi, rbx                    # {"type": "function", "function": {..}} or the function
+    lea rdi, [rip+k_function]
+    call js_get
+    test rax, rax
+    jnz 3f
+    mov rax, rbx
+3:  mov r12, rax
+    mov rsi, r12
+    lea rdi, [rip+k_name]
+    call js_get
+    test rax, rax
+    jz 40f
+    cmp byte ptr [rax], '"'
+    jne 40f
+    mov r13, rax
+    mov rsi, rax
+    call str_end
+    sub rax, r13                    # the name as written, with its quotes
+    cmp rax, 512
+    jae 90f
+    test rbp, rbp
+    jz 5f
+    xor ecx, ecx                    # the tool tool_choice names?
+4:  mov dl, [r13+rcx]
+    cmp dl, [rbp+rcx]
+    jne 40f
+    inc rcx
+    cmp rcx, rax
+    jb 4b
+5:  mov r14, [rip+tg_nt]
+    cmp r14, TG_TMAX
+    jae 90f
+    mov rdi, [rip+tg_nn]
+    add rdi, rax
+    cmp rdi, TG_NMAX
+    ja 90f
+    shl r14, 5
+    add r14, r15                    # r14 = its entry
+    mov rax, [rip+tg_nn]
+    mov [r14], eax
+    lea rdi, [r15+rax+TG_NOFF]
+    mov rsi, r13
+    call js_str
+    sub rdi, r15
+    sub rdi, TG_NOFF
+    mov rax, rdi
+    sub eax, [r14]
+    mov [r14+4], eax
+    mov [rip+tg_nn], rdi
+    mov rax, [rip+tg_np]
+    mov [r14+8], eax
+    mov dword ptr [r14+12], 0
+    mov qword ptr [r14+16], 0
+    mov rsi, r12                    # its parameters
+    lea rdi, [rip+k_parameters]
+    call js_get
+    mov [rsp], rax
+    mov rsi, rax
+    lea rdi, [rip+k_properties]
+    call js_get
+    test rax, rax
+    jz 30f
+    cmp byte ptr [rax], '{'
+    jne 30f
+    mov rsi, rax
+    call js_obj_first
+10: test rax, rax
+    jz 30f
+    mov [rsp+8], rax                # a key
+    cmp qword ptr [rip+tg_np], TG_PMAX
+    jae 90f
+    cmp dword ptr [r14+12], 64
+    jae 90f
+    mov r13, rax
+    mov rsi, rax
+    call str_end
+    sub rax, r13
+    cmp rax, 250
+    jae 90f
+    mov rdi, [rip+tg_nn]
+    add rdi, rax
+    cmp rdi, TG_NMAX
+    ja 90f
+    lea rdi, [rip+keybuf]           # the key as written, for js_is_str
+    lea rsi, [r13+1]
+    lea rcx, [rax-2]
+    rep movsb
+    mov byte ptr [rdi], 0
+    mov r13, [rip+tg_np]            # r13 = the parameter's entry
+    shl r13, 4
+    lea r13, [r15+r13+TG_POFF]
+    mov rax, [rip+tg_nn]
+    mov [r13], eax
+    lea rdi, [r15+rax+TG_NOFF]
+    mov rsi, [rsp+8]
+    call js_str
+    sub rdi, r15
+    sub rdi, TG_NOFF
+    mov rax, rdi
+    sub eax, [r13]
+    mov [r13+4], eax
+    mov [rip+tg_nn], rdi
+    mov rsi, [rsp+8]                # its types
+    call js_obj_val
+    mov rsi, rax
+    call ty_of_schema
+    mov [r13+8], eax
+    mov dword ptr [r13+12], 0
+    mov rsi, [rsp]                  # required?
+    lea rdi, [rip+k_required]
+    call js_get
+    mov rsi, rax
+    call js_first
+11: test rax, rax
+    jz 13f
+    mov [rsp+16], rax
+    mov rsi, rax
+    lea rdi, [rip+keybuf]
+    call js_is_str
+    je 12f
+    mov rsi, [rsp+16]
+    call js_next
+    jmp 11b
+12: mov dword ptr [r13+12], 1
+    mov ecx, [r14+12]
+    mov eax, 1
+    shl rax, cl
+    or [r14+16], rax
+13: inc dword ptr [r14+12]
+    inc qword ptr [rip+tg_np]
+    mov rsi, [rsp+8]                # the next key
+    call js_obj_val
+    mov rsi, rax
+    call js_obj_next
+    jmp 10b
+30: inc qword ptr [rip+tg_nt]
+40: mov rsi, rbx
+    call js_next
+    mov rbx, rax
+    jmp 2b
+50: cmp qword ptr [rip+tg_nt], 0
+    je 90f
+    mov qword ptr [rip+tg_on], 1
+    xor eax, eax
+    cmp qword ptr [rip+tc_force], 0
+    setne al
+    mov [rip+tg_min], rax
+    mov qword ptr [rip+tg_par], 1   # further calls, unless the request says otherwise
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_parallel]
+    call js_get
+    test rax, rax
+    jz 51f
+    cmp byte ptr [rax], 'f'
+    jne 51f
+    mov qword ptr [rip+tg_par], 0
+51: mov eax, [rip+id_im_end]
+    mov [rip+jc_end1], rax
+    mov eax, [rip+id_eot]
+    mov [rip+jc_end2], rax
+    mov eax, [rip+id_im_start]      # the special tokens are the last ids of the vocabulary
+    .irp name, im_end, eot, think, ethink, tc, etc
+    mov ecx, [rip+id_\name]
+    cmp ecx, eax
+    cmovb eax, ecx
+    .endr
+    mov [rip+jc_spec], rax
+    call tg_reset
+90: add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+99: ret
 
 # Bit (see schema_type) of the type of the JSON value at rsi.  Clobbers nothing else.
 kind_bit:
@@ -1662,6 +1902,8 @@ force_tool:
     mov qword ptr [rip+in_tool], 1
     mov rax, [rip+cap]
     mov [rip+cap_p], rax
+    mov edi, 1                      # the grammar of the calls starts after <tool_call>
+    call tg_forced
     cmp qword ptr [rip+tc_force], 2
     jne 9f
     mov rsi, [rip+body]
@@ -1703,6 +1945,8 @@ force_tool:
     mov ecx, 64
     call tok_encode
     add [rip+n_ids], rax
+    mov edi, 2                      # and after the line that names the function
+    call tg_forced
 8:  pop rbx
 9:  ret
 
@@ -2211,6 +2455,7 @@ chat_complete:
 7:  call req_stop
     call req_tool_choice
     call req_format
+    call tg_build
     mov qword ptr [rip+f_stream], 0
     mov rsi, [rip+body]
     lea rdi, [rip+k_stream]
@@ -2603,6 +2848,7 @@ k_max_completion_tokens: .asciz "max_completion_tokens"
 k_stream:   .asciz "stream"
 k_stop:     .asciz "stop"
 k_tool_choice: .asciz "tool_choice"
+k_parallel: .asciz "parallel_tool_calls"
 k_format:   .asciz "response_format"
 v_json_object: .asciz "json_object"
 v_json_schema: .asciz "json_schema"

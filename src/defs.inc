@@ -79,3 +79,27 @@
 .equ SEG_Q, 24                      # activation: int8 (float kernel: the f32 vector)
 .equ SEG_D, 32                      # activation scales
 .equ SEG_BS, 40                     # activation sums per 16 (K-quant kernels)
+# The table of the tools of a request (chat.s tg_build, gen.s tg_feed): per tool 32 bytes
+# (name offset u32, name length u32, first parameter u32, parameters u32, mask of the
+# required ones u64), per parameter 16 bytes (name offset u32, length u32, JSON types u32,
+# required u32), then the names, decoded.
+.equ TG_TMAX, 256
+.equ TG_PMAX, 2048
+.equ TG_POFF, TG_TMAX*32
+.equ TG_NOFF, TG_POFF + TG_PMAX*16
+.equ TG_NMAX, 65536
+.equ TG_BUF, TG_NOFF + TG_NMAX
+.equ TS_ST, 0                       # the reader of tool calls (tg_feed): its state,
+.equ TS_LP, 8                       # the next byte of a fixed text,
+.equ TS_LN, 16                      # the state after that text,
+.equ TS_TOOL, 24                    # the tool of the call,
+.equ TS_SEEN, 32                    # its required parameters given so far (bits),
+.equ TS_CALLS, 40                   # calls finished,
+.equ TS_WS, 48                      # white-space bytes in a row,
+.equ TS_NL, 56                      # the last was a line feed,
+.equ TS_VPOS, 64                    # bytes of "\n</parameter>\n" matched,
+.equ TS_MASK, 72                    # JSON types the value may have,
+.equ TS_NLEN, 80                    # the name being written: its length,
+.equ TS_JS, 88                      # a reader of JSON for the value (56 bytes, see jc_step),
+.equ TS_NBUF, 144                   # and the name
+.equ TS_SIZE, 400
