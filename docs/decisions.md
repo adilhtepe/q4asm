@@ -1434,3 +1434,24 @@ The same requests show where new sessions part: a session's system prompt holds 
 that the other has not, at token 12,232; after it 3,016 tokens are again the same. What
 comes after such a line cannot come from the cache. The new session of the evening took
 533 s for 45,463 tokens, 9,984 of them from the cache.
+
+<a id="d53"></a>**D53 - The checkpoint a parting request went back to is pinned (2026-12-11, the
+owner's "devam et").** The journal of 2026-12-10 had the framework's prompts at 50,000 to
+70,000 tokens of context processed at 39 to 46 tokens a second, against 77 below 10,000.
+Measured on a server of its own, with ~1,750 tokens appended to a context in the cache,
+prompt speed hardly depends on the context: 69 and 74 tokens/s after 2,000 tokens, 68.5
+after 17,000, 66 after 59,000 (the base itself from 17,000 to 59,000 at 65.8). The
+journal's lower figures came from two requests at a time (prompt batches of 32 while
+another request runs) and from the other server on the machine; the attention of a token
+is bounded by its 2,048 selected cells, and the indexer's scores and choice grow with the
+context but stay small.
+
+The same runs showed a request that changes the end of the one before (its last message
+edited) twice. The first went back to 59,136 of 59,164 shared tokens; the checkpoint there
+was already within the 128 tokens of [D50](#d50), so nothing was taken or pinned, and it
+gave way to the checkpoints of the new end. The second, sharing 59,167, went back to
+55,040: 4,127 tokens again, 93 s. Now, when the cache goes back to a checkpoint inside
+those 128 tokens, that checkpoint is pinned. The second request then goes back to 59,136
+too, 27 s. T-SRV has the case (a prompt of 6,672 tokens whose end is changed twice; at that
+size the checkpoint stayed under the rule before as well, so the case guards the path, and
+the run above shows the gain). Results are the same bit for bit.

@@ -109,7 +109,8 @@ Points worth knowing:
   shares its beginning with, a checkpoint 128 tokens before the parting point is taken and
   pinned: it does not give way while the conversation grows, and the next new conversation,
   which may part a few tokens earlier or later (a date or an id), goes back to it
-  (`ck_pin`, [D50](decisions.md#d50)). The server's log line gives, per request, the
+  (`ck_pin`, [D50](decisions.md#d50)); when the cache went back to a checkpoint already
+  inside those 128 tokens, that one is pinned ([D53](decisions.md#d53)). The server's log line gives, per request, the
   tokens taken from the cache and the tokens the prompt shared with the sequence it went
   on from.
 - **Several conversations.** A prompt that would overwrite 256 tokens or more of the

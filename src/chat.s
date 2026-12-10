@@ -2557,8 +2557,8 @@ chat_complete:
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence as it was
     test r12, r12
     jz 131f
-    cmp rbx, r12                    # the cache went back to a point after it (a pin that
-    ja 131f                         # serves): nothing to take
+    cmp rbx, r12                    # the cache went back to a point after it: that
+    ja 133f                         # checkpoint is pinned instead
     mov rsi, [rip+ids]              # the prompt up to that point, a checkpoint there, pinned
     lea rsi, [rsi+rbx*4]            # (ck_pin in gen.s), then the rest
     mov rdx, r12
@@ -2570,6 +2570,8 @@ chat_complete:
 132:call ck_take
     call ck_pin
     mov rbx, r12
+    jmp 131f
+133:call ck_pin
 131:mov rsi, [rip+ids]
     lea rsi, [rsi+rbx*4]
     mov rdx, [rip+n_ids]
@@ -3114,4 +3116,4 @@ lit62: .asciz " tokens/s\n"
 .text
 e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
 .equ e_reqsave_n, . - e_reqsave
-.skip 111, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+.skip 104, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

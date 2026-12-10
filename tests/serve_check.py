@@ -412,6 +412,23 @@ cBr = rBr["usage"]["prompt_tokens_details"]["cached_tokens"]
 case("a request that goes back four turns takes the prompt up to there from the cache",
      cBr >= turns[2], "%d cached of %d; the prompts were %s tokens" % (cBr, rBr["usage"]["prompt_tokens"], turns))
 
+# A request asked again with a different end (its last message changed) parts just before
+# the end of the prompt before; the checkpoint the first such request went back to is
+# pinned, so the second goes back as far.
+docA = " ".join("Record %d: the pump in station %d moves %d litres." % (i, 9 * i + 4, 19 * i % 61) for i in range(330))
+rA = chat({"messages": [{"role": "user", "content": docA + "\n\nSummarize."}], "temperature": 0, "max_tokens": 1})
+def appended(k):
+    return {"messages": [{"role": "user", "content": docA + "\n\n" + " ".join(
+        "Appendix %d, row %d: the valve on pipe %d is set to %d turns." % (k, i, 7 * i + k, (13 * i + k) % 29)
+        for i in range(60)) + "\n\nSummarize."}], "temperature": 0, "max_tokens": 1}
+rA1 = chat(appended(1))
+rA2 = chat(appended(2))
+cA1 = rA1["usage"]["prompt_tokens_details"]["cached_tokens"]
+cA2 = rA2["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("a request whose end changed twice goes back as far the second time",
+     rA["usage"]["prompt_tokens"] > 5000 and cA1 > 4000 and cA2 >= cA1,
+     "%d and %d cached of %d; the first prompt %d tokens" % (cA1, cA2, rA2["usage"]["prompt_tokens"], rA["usage"]["prompt_tokens"]))
+
 # ---- a second connection while a request runs --------------------------------------------------
 import threading
 import time

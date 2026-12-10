@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D52), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D53), and those
 files own the numbers.
 
 ## Where it stands
@@ -143,6 +143,10 @@ In the order they were made, each kept only after the same checks passed:
     An agent framework sometimes goes back a few turns and goes on from an earlier
     answer; such a request now goes back to the end of that turn's prompt, where one of
     the framework's took 7,000 tokens again (about 100 s).
+22. **The checkpoint a parting request went back to is pinned** ([D53](decisions.md#d53)).
+    A prompt asked again with another end goes back as far the second time: after a
+    context of 59,175 tokens, 27 s instead of 93 s. Prompt speed itself does not fall with
+    the context: 66 to 74 tokens/s for 1,750 new tokens after 2,000, 17,000 or 59,000.
 
 ## What did not help
 
