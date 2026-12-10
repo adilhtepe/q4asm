@@ -1144,4 +1144,19 @@ sequence itself and 44% are right. Starting such a copy with 2 drafts instead of
 instead of 37.4 on the close request. Only after a first draft of at least 0.90: 36.0.
 Every copy, of the sequence too, from 2 drafts: new code 34.6 instead of 33.0, but the
 rewrite 54.9 instead of 56.1 and the close request 33.9. Every copy only after a first
-draft of at least 0.90: 32.9, 55.7 and 35.7.
+draft of at least 0.90: 32.9, 55.7 and 35.7. In later runs: a copy from 2 drafts while
+fewer than 60% of the copied drafts were right lately (a running share like `sp_ema`)
+changed nothing, because the rewrite before new code keeps that share high; a copy of the
+sequence from 4 drafts only when the place it copies from matches the last 6 tokens or
+more (`ng_find` checks 4), else from 2: new code 33.3 against 32.8, the close request 36.0
+against 37.2; from 10 tokens: 34.3 and 35.1, the rewrite 54.8 against 55.7. Every rule that
+gains on new code loses about as much on the close request, whose copies of its own text
+are right more often (45 of 73 against 37 of 85 on new code).
+
+The list of [D41](#d41) puts the frequent tokens first, so fewer rows for the head were
+tried again with it (32,768 and 16,384 rows instead of 65,536, three rounds, an English
+essay added): 32,768 rows lost 1.8% on new code and 2.9% on the close request, 16,384 rows
+12% and 23%. The list holds the tokens of its texts, but code uses many more: of a
+198-token Python answer that none of its texts was close to, 197 tokens are in 65,536
+rows, 193 in 32,768 and 185 in 16,384, and a token the head cannot propose breaks a chain
+of three drafts.
