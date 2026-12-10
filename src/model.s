@@ -213,6 +213,8 @@ WSF top_i, 8*4
 WSF top_w, 8*4
 WSF eu, 8*512*4                     # up of the eight chosen experts
 WSF eg, 8*512*4                     # their gate, then silu(gate) * up
+WSF seu, 512*4                      # up of the shared expert
+WSF seg, 512*4                      # its gate, then silu(gate) * up
 WSF exs, 8*D*4                      # their outputs
 WSF ex, D*4
 WSF moe, D*4
@@ -314,6 +316,8 @@ WSF logits, VOCAB_MAX*4
 
 .bss
 .balign 64
+.lcomm side_body, 8                 # side_set: the body for side_run
+.lcomm side_late, 8                 # the body side_done runs through tok_par (0 = none)
 .lcomm tk_rd, TMAX*8                # the layout of a batch (lay_seg), per token: the state set it reads,
 .lcomm tk_wr, TMAX*8                # the set it writes,
 .lcomm tk_pos, TMAX*8               # its position,
@@ -1764,8 +1768,10 @@ ffn:
 8:  inc r13
     cmp r13, 256
     jb 4b
-    call warm_begin                 # and their down matrices while this product ends and
-    xor r13d, r13d                  # the next is set up
+    call mv_run
+    PROF_OFF P_MATVEC
+    call warm_begin                 # their down matrices, while the shared expert's up and
+    xor r13d, r13d                  # gate are computed
 81: mov rax, [rip+ws_base]
     mov esi, [rax+O_top_i+r13*4]
     shl rsi, 11
@@ -1776,14 +1782,25 @@ ffn:
     cmp r13, 8
     jb 81b
     call warm_publish
-    call mv_run
+    lea rdi, [rip+ffn_mul]          # silu(gate) * up of the experts: on the main thread
+    call side_set                   # while the shared expert's up and gate are computed
+    sub rsp, 32                     # shared expert: up and gate
+    LT rdi, X_FUS
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_seu
+    LT rdi, X_FGS
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_seg
+    mov rdi, rsp
+    mov esi, O_xm
+    mov ecx, 2
+    call prod_multi
+    add rsp, 32
+    call side_done
+    PROF_ON P_MATVEC
     LT rdi, X_FDE                   # down of the chosen experts: one product
     call mv_begin
     TPAR_BEGIN
-    lea rsi, [rbp+O_eg]             # silu(gate) * up; the silu is done (post_gate_silu)
-    lea rdx, [rbp+O_eu]
-    mov ecx, 8*512
-    call vec_mul
     xor r13d, r13d
 9:  mov rax, r13
     shl rax, 11
@@ -1826,47 +1843,15 @@ ffn:
     call mv_run
     PROF_OFF P_MATVEC
     TPAR_BEGIN
-    lea rdi, [rbp+O_moe]            # weighted sum, in the order of the choice
-    xor eax, eax
-    mov ecx, D
-    rep stosd
-    xor r13d, r13d
-1:  vbroadcastss ymm0, dword ptr [rbp+O_top_w+r13*4]
-    mov rax, r13
-    shl rax, 13
-    lea rax, [rbp+O_exs+rax]
-    xor ecx, ecx
-2:  vmulps ymm1, ymm0, [rax+rcx]
-    vaddps ymm1, ymm1, [rbp+O_moe+rcx]
-    vmovups [rbp+O_moe+rcx], ymm1
-    add ecx, 32
-    cmp ecx, D*4
-    jb 2b
-    inc r13
-    cmp r13, 8
-    jb 1b
-    DUMPW d_mout, moe, D
-    TPAR_END
-    sub rsp, 32                     # shared expert: up and gate
-    LT rdi, X_FUS
-    mov [rsp], rdi
-    mov qword ptr [rsp+8], O_eu
-    LT rdi, X_FGS
-    mov [rsp+16], rdi
-    mov qword ptr [rsp+24], O_eg
-    mov rdi, rsp
-    mov esi, O_xm
-    mov ecx, 2
-    call prod_multi
-    add rsp, 32
-    TPAR_BEGIN
-    lea rsi, [rbp+O_eg]
-    lea rdx, [rbp+O_eu]
+    lea rsi, [rbp+O_seg]
+    lea rdx, [rbp+O_seu]
     mov ecx, 512
     jmp swiglu
     TPAR_END
+    lea rdi, [rip+ffn_sum]          # the weighted sum of the experts: on the main thread
+    call side_set                   # while the shared expert's down is computed
     LT rdi, X_FDS
-    mov esi, O_eg
+    mov esi, O_seg
     mov edx, O_ex
     xor ecx, ecx
     MWARM O_R, 2*HCD*4              # the combine and the next mixer: R and xn
@@ -1882,6 +1867,7 @@ ffn:
     mov rax, [r8+rax+X_HAN*8]
 16: NWARM
 15: call prod_dense
+    call side_done
     TPAR_BEGIN
     vmovss xmm0, [rbp+O_sgate]
     call sigmoidf
@@ -1908,6 +1894,86 @@ ffn:
 .Lexp_type:
     lea rsi, [rip+e_exptype]
     jmp die
+
+# Bodies of ffn, run as TPAR bodies are (rbp = the token's workspace, r12 = the token).
+# silu(gate) * up of the eight chosen experts; the silu is done (post_gate_silu).
+ffn_mul:
+    lea rsi, [rbp+O_eg]
+    lea rdx, [rbp+O_eu]
+    mov ecx, 8*512
+    jmp vec_mul
+# The weighted sum of their outputs, in the order of the choice.
+ffn_sum:
+    lea rdi, [rbp+O_moe]
+    xor eax, eax
+    mov ecx, D
+    rep stosd
+    xor r13d, r13d
+1:  vbroadcastss ymm0, dword ptr [rbp+O_top_w+r13*4]
+    mov rax, r13
+    shl rax, 13
+    lea rax, [rbp+O_exs+rax]
+    xor ecx, ecx
+2:  vmulps ymm1, ymm0, [rax+rcx]
+    vaddps ymm1, ymm1, [rbp+O_moe+rcx]
+    vmovups [rbp+O_moe+rcx], ymm1
+    add ecx, 32
+    cmp ecx, D*4
+    jb 2b
+    inc r13
+    cmp r13, 8
+    jb 1b
+    DUMPW d_mout, moe, D
+    ret
+
+# Work on every token that the next product does not read (rdi = a TPAR body).  With a batch
+# of at most SIDE_MAX tokens the main thread does it once it has handed out that product,
+# before its own part of it (side_fn, thread.s; the other threads take over that part if it
+# is late); with more tokens side_done does it after the product, through tok_par.
+# Clobbers rax.
+.equ SIDE_MAX, 1                    # 1 measured better than 3 (D44)
+side_set:
+    cmp qword ptr [rip+bt], SIDE_MAX
+    ja 1f
+    mov [rip+side_body], rdi
+    lea rax, [rip+side_run]
+    mov [rip+side_fn], rax
+    ret
+1:  mov [rip+side_late], rdi
+    ret
+# After the product: what side_set left to do.  Clobbers all caller-saved registers.
+side_done:
+    cmp qword ptr [rip+side_fn], 0  # (no row job ran)
+    je 1f
+    mov qword ptr [rip+side_fn], 0
+    call side_run
+1:  mov rdi, [rip+side_late]
+    test rdi, rdi
+    jz 2f
+    mov qword ptr [rip+side_late], 0
+    jmp tok_par
+2:  ret
+side_run:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    TLOOP
+    push rbp
+    push r12
+    call [rip+side_body]
+    pop r12
+    pop rbp
+    TNEXT
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
 
 # Linear-attention half (SPEC.md 5) for every token, in order: xm -> bo.  Token t reads
 # the conv window and the delta-net state of state set t and writes those of set t + 1.

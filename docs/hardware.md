@@ -98,7 +98,8 @@ pass over the weights. The design rules that follow from it:
   from memory once per pass, however many tokens the pass has.
 - **Do not let the bus wait.** Between two products the main thread works alone and the
   bus is idle. Threads without work ask for the weights of the next product in that time
-  (`prefetcht1`), each for the slice it will read.
+  (`prefetcht1`), each for the slice it will read. Work the next product does not need is
+  done while it runs instead ([D44](decisions.md#d44)).
 
 ## What follows from two sockets
 

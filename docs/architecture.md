@@ -193,7 +193,13 @@ activations to quantize (`tok_par`). With four or more tokens it is a row job on
 threads. With two or three (a token and its drafts) the main thread shares it with two
 helper threads, the next cores of its processor, through a mailbox that only these three
 touch (`pool_pair` in `thread.s`): waking 23 threads for a few thousand cycles of work
-costs more than it saves ([D24](decisions.md#d24)).
+costs more than it saves ([D24](decisions.md#d24)). Work that the next product does not
+read is not done before it: for a single token the main thread does it right after it has
+handed out the product, before its own share of rows, which the other threads take over
+if it is late (`side_set`, `side_fn`). The feed-forward half does it twice: silu(gate)
+times up of the 8 experts while the shared expert's up and gate are computed, and the
+weighted sum of the experts' outputs while the shared expert's down is computed
+([D44](decisions.md#d44)).
 
 ### The worker thread
 

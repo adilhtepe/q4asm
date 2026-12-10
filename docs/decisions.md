@@ -1201,3 +1201,41 @@ or 2,000 idle rounds: plain decoding 0 to 1.3% faster, drafted code 1.4 to 1.8% 
 with the main thread also helping its socket, at once or after 5,000 cycles, both slower
 (1.2 to 2.8%). In a batch's product a thread often finishes late, and helping at once is
 what balances it; the cost of the empty job hides inside real ones.
+
+<a id="d44"></a>**D44 - The feed-forward half's own work beside its products (2026-12-10, from
+the owner's request to close the gaps of a pass).** Between the products of the
+feed-forward half the main thread worked alone twice: silu(gate) times up of the 8 chosen
+experts (8 x 512 values) before their down product, and the weighted sum of their outputs
+(8 x 2048) before the output of the half. Neither is read by the shared expert's
+products, so these now come between: the shared expert's up and gate are computed before
+the experts' down (into fields of their own, `seu` and `seg`, since `eu` and `eg` are
+still being read), and its down product comes before the output. For a single token the
+main thread does the work right after it has handed out the product, before its own share
+of the rows, which the other threads take from it if it is late (`side_fn` in `pool_rows`,
+`side_set` in `model.s`). For larger batches the work stays where the order requires it,
+after the product, through `tok_par`. Every value is computed with the same operations in
+the same order; the state checksums are equal in every run, and `make check` passes.
+
+Two runs, the order of the builds turned by one each round, millions of cycles (medians of
+the seven rounds together): plain decoding 2.3% fewer (25,389 to 24,804; faster in 7 of 7
+rounds), Turkish with drafts 0.6% fewer, a 3,000-token prompt 0.3%, the others within
+0.5% (drafted code +0.2%, Turkish with `-M -F` +0.4%). Alone, the first run of three
+rounds missed the rule on file-block drafts (+0.8%) and the second of four met it; pooled,
+the rule holds. Through the server, `-M -F`, three rounds in turn: new code 33.2 to 33.3
+tokens/s (medians), Turkish 28.9 to 29.0, the rewrite 57.3 both, a request close to an
+earlier answer 37.5 to 37.9, English 27.6 to 27.7. Doing the work for up to three tokens
+the same way (SIDE_MAX 3) was not better than for one (on the base before D43: plain
+decoding 1.9% against 1.7%, prompts 0.5% slower against unchanged): for two or three
+tokens the helper cores of `pool_pair` already share that work.
+
+Tried with it and not adopted, each with equal checksums:
+- the weighted sum and the output of the half as a post-op of the shared expert's down
+  product, on the threads that compute its rows (E32), three rounds: file-block drafts
+  1.9% slower (2.4% with the change of D44), Turkish with `-M -F` 1.2% faster (3.1%),
+  the rest within 0.3%;
+- the combine of the mixer, R += bo 2 sigmoid(inj) for the four streams, as a post-op of
+  the product that writes bo (E33; attention halves alone, and all three halves with
+  E32), four rounds: prompts 0.7 to 1.0% slower, drafted code 0.2 to 0.7% slower, plain
+  decoding no faster than with the change of D44 alone. In a batch the products are arithmetic, the post-op runs once per token
+  and part, and what is added to a product lengthens it; between products the same work
+  is a short job of its own.

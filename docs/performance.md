@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D43), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D44), and those
 files own the numbers.
 
 ## Where it stands
@@ -18,7 +18,7 @@ files own the numbers.
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
-| Plain decoding, no drafts | | 21 passes/s |
+| Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
@@ -32,7 +32,7 @@ text before, in any conversation ([D32](decisions.md#d32)).
 One pass reads 2.9 GB of weights. A program that does nothing but read memory, with 24
 threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 
-- 31 passes a second is the bound for plain decoding. The engine makes 21.
+- 31 passes a second is the bound for plain decoding. The engine makes 22.
 - With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
   tokens per second. The engine makes 28 to 33.
 - The owner's wish of 40 tokens per second is therefore the ceiling of this server for
@@ -120,6 +120,10 @@ In the order they were made, each kept only after the same checks passed:
     as two heads. Rows of a head do not depend on each other; with a quarter of a head as
     the unit, 0.9 to 2.3% fewer cycles with drafts and for prompts, and 1.8 to 3.1%
     more tokens per second through the server.
+16. **The feed-forward half's own work beside its products** ([D44](decisions.md#d44)).
+    For a single token, silu(gate) times up of the experts and the weighted sum of their
+    outputs are done by the main thread while the shared expert's products run, which do
+    not read them: plain decoding 2.3% faster, the rest unchanged.
 
 ## What did not help
 
@@ -140,6 +144,7 @@ They are listed because the reasons are more useful than the attempts.
 | The work per token of a token and its drafts as a job for all threads | nothing | waking 23 threads costs what the three short calls take |
 | Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
 | The delta rule of a single token in parts of heads | nothing | that job reads and writes 4 MB of state per block in about 95 microseconds, 44 GB/s; more units do not shorten it |
+| The weighted sum of the experts and the combine of the mixer done by the threads that compute the rows of bo ([D44](decisions.md#d44)) | prompts 0.7 to 1.0% slower, a single token not faster | in a batch the products are arithmetic, and work added to them lengthens them |
 | Bookkeeping of fixed shares on lines of their own, threads helping others only after a while ([D43](decisions.md#d43)) | plain decoding up to 1.3% faster, drafts 1.4 to 2.8% slower | in a batch's product a thread often finishes late, and helping at once is what balances it |
 | Q8_0 values stored so that the kernel needs no horizontal adds | nothing | the kernel is bound by the two ports for integer vector instructions, not by these adds |
 | Tiles of rows and groups of activations for large batches | slower | a run per activation over rows in the cache is already at the speed of the kernel |

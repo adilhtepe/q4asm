@@ -67,6 +67,10 @@ mw2_ptr:    .skip 8                 # and a second such region (the norm weights
 mw2_len:    .skip 8                 # mixer), outside the workspaces
 mw_ptr:     .skip 8                 # memory the main thread fetches after its part of the
 mw_len:     .skip 8                 # next row job (bytes, 0 = none); set by the caller
+.globl side_fn
+side_fn:    .skip 8                 # work the main thread does once it has handed out the next
+                                    # row job, before its own part (0 = none; fn(), keeps
+                                    # rbx, rbp, r12 .. r15); set by the caller
 .balign 128
 
 .section .rodata
@@ -522,7 +526,12 @@ pool_rows:
     mov qword ptr [rip+job_kind], 1
     lock inc dword ptr [rip+job_seq]
     call wake
-    xor edi, edi
+    mov rax, [rip+side_fn]          # work of the caller that the job does not wait for
+    test rax, rax                   # (the other threads take over the main thread's share
+    jz 73f                          # if it is late)
+    mov qword ptr [rip+side_fn], 0
+    call rax
+73: xor edi, edi
     mov esi, [rip+job_seq]
     call dyn_worker
     mov rcx, [rip+mw_len]           # what the caller will read once the job is done: its
