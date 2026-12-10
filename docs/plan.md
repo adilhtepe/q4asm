@@ -35,6 +35,7 @@ Owner's goal: [D7](decisions.md#d7).
 | a third draft while first drafts are mostly right, `-s 3` by default ([D42](decisions.md#d42)) | generation 33.0 on new code, 28.6 on Turkish (32.5 and 28.4 before, in the same runs); the rewrite unchanged |
 | the delta rule of a batch in quarters of heads ([D43](decisions.md#d43)) | generation 33.4 on new code, 28.9 on Turkish, 57.1 on the rewrite, 37.9 on a request close to an earlier answer (2026-12-10; 32.8, 28.4, 55.4 and 36.9 before, in the same runs) |
 | the feed-forward half's work for a single token beside the shared expert's products ([D44](decisions.md#d44)) | plain decoding 124 million cycles a token, 22 passes/s (127 before, in the same runs); with drafts and prompts unchanged (2026-12-10) |
+| prompt batches of 128 ([D48](decisions.md#d48)) | a prompt of 17,327 tokens through the server in 238-243 s, 72 tokens/s (246 s, 70 before); generation unchanged (2026-12-10) |
 
 Where a token's time goes now (millions of cycles, about 147 in total): hyper-connection
 mixers 21, linear attention 50, full attention 12, feed-forward 40-46, output layer 15.

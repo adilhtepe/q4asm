@@ -891,7 +891,7 @@ gen_feed:
     test rax, rax
     jnz 7f
 11: mov rbx, r13
-    call fb_feed_max                # 64 tokens a batch, 32 while another request runs
+    call fb_feed_max                # 128 tokens a batch, 32 while another request runs
     cmp rbx, rax
     jbe 2f
     mov rbx, rax

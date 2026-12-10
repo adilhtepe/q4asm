@@ -80,7 +80,7 @@ sequenceDiagram
     T->>G: prompt tokens
     G->>G: bring back a kept conversation if the prompt continues one,<br/>keep the common prefix, or go back to a state checkpoint
     loop the rest of the prompt, in batches
-        G->>M: fwd_batch (up to 64 tokens)
+        G->>M: fwd_batch (up to 128 tokens)
     end
     loop until end of turn or max_tokens
         G->>M: fwd_batch (the token and its drafts)
@@ -131,7 +131,7 @@ Points worth knowing:
 
 ## The forward pass
 
-`fwd_batch` takes 1 to 32 consecutive tokens and computes the logits of the positions
+`fwd_batch` takes 1 to 128 consecutive tokens and computes the logits of the positions
 asked for. The mathematics is [SPEC.md](../SPEC.md); [model.md](model.md) explains it in
 plain words.
 
@@ -181,7 +181,9 @@ activations per segment:
   for the whole batch**; the kernels for several activations unpack each block of weights
   once ([D18](decisions.md#d18)), and the Q8_0 kernel multiplies each piece of a row with
   up to four activations while it is in the first-level cache
-  ([D24](decisions.md#d24)).
+  ([D24](decisions.md#d24)). A prompt goes in batches of 128 tokens
+  ([D48](decisions.md#d48)): in a batch of 128, about a third of a block's 256 experts
+  are chosen, by about 11 tokens each.
 
 Rows are handed out in two ways. A large product is cut into chunks that the threads of a
 socket take from a counter, and a thread that runs out helps the other socket. A product

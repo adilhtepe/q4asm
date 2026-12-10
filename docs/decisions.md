@@ -1294,3 +1294,35 @@ chunks it lengthens the tail by about as much. Put first, it was no better. Fewe
 pay only where the job removed costs more than the tail it adds; no other pair qualifies
 (q, k and v, and the two indexer products, already share a job; the rest wait for each
 other or differ in format).
+
+<a id="d48"></a>**D48 - Prompt batches of 128 (2026-12-10, the owner's choice: long prompts).**
+A prompt went 64 tokens a batch ([D38](#d38)). The expectation was that the experts read
+their weights for about two tokens each in such a batch and would gain most from a larger
+one. The count says otherwise: the tokens of a prompt choose alike, and in a batch of 128
+about a third of a block's 256 experts are chosen, by about 11 tokens each. Their kernels
+then run at about 230 GB/s of weights times activations, bound by the integer units, and a
+larger batch reads a third fewer bytes (Q4_K 140 to 90 GB, Q5_K 166 to 108 GB on a prompt
+of about 2,900 tokens) in about the same time. What a batch of 128 saves is the fixed cost
+of a batch, half as often: the output layer for its last token (799 to 470 million cycles
+on that prompt), the gaps between the jobs.
+
+What had to grow: `TMAX` (128), the activation slots (1088), the segments and pairs a
+product may have (`MAX_SEG` 1280, `MAX_PAIR` 2560: a batch's expert job has up to 2048
+pairs), the workspaces (128 of them, about 90 MB more). Every result is the same bit for
+bit; T-BATCH now also compares 100 tokens in one batch. While the other fiber has a
+request, prompts keep batches of 32.
+
+Measured in rotated order: the 2,900-token prompt 1.8%, 1.3% and 1.2% faster in three runs
+of three rounds, with 100 tokens after it 1.8%; plain decoding, Turkish, drafted code
+within 0.3%; generation with copy drafts 1.4%, 0.6% and 0.4% slower in the three runs (0.4%
+on the median of all nine rounds; the same build with 64 and 5 MB of padding in place of
+the larger slots was 0.4% slower too, so it is where the memory lies, not the batch).
+Through the server, a prompt of 17,327 tokens (`tests/bench_long.py 8197 60000`, two
+rounds alternating): 238 and 243 s (72.7 and 71.4 tokens/s) against 246 s (70.4) for the
+build before, whose other round ran into load (299 s).
+
+Two things learnt on the way. Where the activation slots lie in memory moves a pass by
+several percent: the same slots placed last, after all other static data, made the prompt
+8% and copy drafts 3% slower, and on huge pages of their own 2% and 3.5% slower, with
+plain decoding 5% slower. They stay where they were. And the experts of a prompt are not
+where its time could be won by reading less: all its products are bound by arithmetic.

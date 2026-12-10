@@ -88,7 +88,10 @@ pass over the weights. The design rules that follow from it:
   lossless.
 - **Get more tokens out of one read.** A batch of several positions reads the weights once.
   Speculative decoding turns that into speed: see
-  [architecture.md](architecture.md#speculative-decoding).
+  [architecture.md](architecture.md#speculative-decoding). In a prompt, batches of 128
+  tokens read a third fewer bytes than batches of 64, but take about as long: there the
+  kernels are bound by the processor's integer units, not by the bus
+  ([D48](decisions.md#d48)).
 - **Do not read what will only be overwritten.** The 2 MB state of a linear-attention
   block is written new with every token. Written the usual way, the processor first reads
   every line it is about to replace; it is written past the caches (`vmovntps`) instead.

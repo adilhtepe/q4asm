@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D47), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D48), and those
 files own the numbers.
 
 ## Where it stands
@@ -17,7 +17,7 @@ files own the numbers.
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
-| A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
+| A prompt of 17,327 tokens ([D48](decisions.md#d48)) | | 240 s (72 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -124,6 +124,10 @@ In the order they were made, each kept only after the same checks passed:
     For a single token, silu(gate) times up of the experts and the weighted sum of their
     outputs are done by the main thread while the shared expert's products run, which do
     not read them: plain decoding 2.3% faster, the rest unchanged.
+17. **Prompt batches of 128** ([D48](decisions.md#d48)). A batch's fixed costs come half
+    as often; the experts read a third fewer bytes but take as long, since in a prompt
+    every product is bound by arithmetic. Prompts 1.2-1.8% faster, a prompt of 17,327
+    tokens through the server in 240 s (72 tokens/s, 70 before).
 
 ## What did not help
 

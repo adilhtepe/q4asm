@@ -44,9 +44,9 @@ Tried on 2026-12-07 with OpenClaw 2026.12.4 in a state directory of its own
 `openclaw agent --local` read a file with its tool and answered from it, two requests, the
 second with 11585 of 11605 prompt tokens from the cache. The first request of a new
 server processes OpenClaw's system prompt of about 11600 tokens, which took four to
-five minutes in that trial; since [D20](decisions.md#d20) a prompt of 14477 tokens takes
-249 s (58 tokens/s), so about three and a half minutes are to be expected (OpenClaw itself
-was not run again after D20).
+five minutes in that trial; since [D48](decisions.md#d48) a prompt of 17327 tokens takes
+about 240 s (72 tokens/s), so about two and a half minutes are to be expected for OpenClaw's
+(OpenClaw itself was not run again for this measurement).
 
 As a service: `deploy/q4asm.service` is a systemd user unit for port 8189; put the paths
 of the binary and of the model files into it, copy it to `~/.config/systemd/user/` and
@@ -62,7 +62,7 @@ get slower.
 | Option | Meaning | Default |
 |---|---|---|
 | `-t <n>` | threads | 24 (one per core of the target server) |
-| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 64 | 1 |
+| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
