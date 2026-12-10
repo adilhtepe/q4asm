@@ -143,6 +143,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   goes back there instead of 2,800 to 6,400 tokens earlier, and a further draft follows only
   one at least 0.95 probable ([D51](decisions.md#d51)). The file of kept conversations stays
   valid (same state; a pinned checkpoint is a bit of its age).
+  Since build fa0f1f3 the ends of the last six prompts stay among the checkpoints
+  ([D52](decisions.md#d52)): a request of the framework that goes on from an answer a few
+  turns back no longer processes thousands of shared tokens again.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
