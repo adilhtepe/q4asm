@@ -1114,3 +1114,34 @@ its 85 ids above 65,535 are in the list). Two new prompts, raw `gen 150`, second
 runs: an essay on tea in the Black Sea region, drafts accepted 57 of 101 without the
 list and 65 of 100 with it, 5.3% fewer cycles; a letter of complaint to a mayor, 36 of 73
 and 54 of 82, 10.8% fewer cycles.
+
+<a id="d42"></a>**D42 - A third draft while first drafts are mostly right (2026-12-10, from the
+owner's list of at least twenty tries; the counters of the research session).** The rule of
+[D13](#d13) made at most two drafts a round, the second only after a first draft at least
+0.90 probable. It was tuned on the old draft block, whose later drafts were right far less
+often than its first. The research session counted, with every gate off and the block of
+`-M` (the updated one), how often a draft was right given that the one before it was:
+0.87, 0.85 and 0.76 for drafts 1, 2 and 3 on new code in a chat, 0.47, 0.34 and 0.33 on
+Turkish; with the old block 0.93, 0.61 and 0.34, and 0.51, 0.23 and 0.06. So a third draft
+pays where the block is reliable and does not where it is not. The rule now makes up to
+three (`sp_depth` 3, the default of `-s`); the third with the same gates as the second and
+only while `sp_ema`, the running share of rounds whose first draft was right, is at least
+0.80 (`sp_hi`). Dropping to one draft a round below a share of 0.70 was tried with it and
+added less than 0.7%, so it was left out.
+
+Through the server, a fresh server each time, `-M` and `-F` as the service runs: three
+rounds of the same code with the old values and with these, new code 32.4 to 32.6 tokens/s
+against 32.9 to 33.0, Turkish 28.1 to 28.4 against 28.7, the rewrite 55.6 to 56.1 against
+55.7 to 55.9. In a second run of three rounds, against the build before (medians): new code
+32.5 and 33.0, Turkish 28.4 and 28.6, the rewrite 56.1 and 56.1, and a request close to an
+earlier answer (copies from what the server generated before) 37.3 and 37.4. With it, on
+new code, the research session counted 21 third drafts and 17 of them right.
+
+Copies were tried with it and not adopted (same runs, medians against this rule). Copies
+from the list of earlier answers (`corp_find`) are made only on the request close to an
+earlier answer, and there 77% of copied drafts are right; on new code the copies are of the
+sequence itself and 44% are right. Starting such a copy with 2 drafts instead of 4: 36.1
+instead of 37.4 on the close request. Only after a first draft of at least 0.90: 36.0.
+Every copy, of the sequence too, from 2 drafts: new code 34.6 instead of 33.0, but the
+rewrite 54.9 instead of 56.1 and the close request 33.9. Every copy only after a first
+draft of at least 0.90: 32.9, 55.7 and 35.7.

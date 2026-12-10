@@ -248,7 +248,8 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   the tokens of Turkish text ([D41](decisions.md#d41)). A miss costs speed, never
   correctness. Those rows are copied at load into a matrix of their own, half on each
   socket ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
-  0.90 probable.
+  0.90 probable, a third in the same way and only while at least 80% of the rounds' first
+  drafts were right lately ([D42](decisions.md#d42)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such

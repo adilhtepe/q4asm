@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D41), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D42), and those
 files own the numbers.
 
 ## Where it stands
@@ -12,8 +12,8 @@ files own the numbers.
 | | llama.cpp server | q4asm |
 |---|---|---|
 | A 430-token file written again with one name changed | 23.3 tokens/s | 56.7 |
-| New code | 16.3 | 32.6 |
-| Turkish prose | 15.4 | 28.3 |
+| New code | 16.3 | 33.0 |
+| Turkish prose | 15.4 | 28.6 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
@@ -111,6 +111,10 @@ In the order they were made, each kept only after the same checks passed:
     first 65,536 tokens, and 40% of the tokens of Turkish prose lie above them. With the
     rows of a list of the tokens of Turkish, English and code text: 9% more tokens per
     second on Turkish, code and English as before.
+14. **A third draft** ([D42](decisions.md#d42)). The updated draft block is right about as
+    often at its second and third drafts as at its first on code; a third draft is made
+    while at least 80% of the first drafts were right lately: 1.5% more on new code, 0.7%
+    on Turkish.
 
 ## What did not help
 

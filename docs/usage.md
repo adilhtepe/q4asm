@@ -63,7 +63,7 @@ get slower.
 |---|---|---|
 | `-t <n>` | threads | 24 (one per core of the target server) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 64 | 1 |
-| `-s <n>` | most MTP drafts per round (up to 3); 0 turns speculative decoding off | 2 |
+| `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |

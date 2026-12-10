@@ -30,12 +30,13 @@ jc_end1:    .quad -1                # the tokens that end an answer: allowed whe
 jc_end2:    .quad -1
 jc_spec:    .quad -1                # ids from here on are special tokens: never part of the object
 .globl sp_depth, sp_chain
-sp_depth:   .quad 2                 # most drafts per round (1 .. 3)
+sp_depth:   .quad 3                 # most drafts per round (1 .. 3)
 sp_chain:   .float 0.90             # a further draft only after one at least this probable
 sp_min:     .float 0.55             # a first draft below this probability is dropped
 sp_min2:    .float 0.45             # a further draft below this probability is left out
 sp_low:     .float 0.40             # running acceptance below this pauses drafting
 sp_ema:     .float 0.8              # running share of rounds whose first draft was right
+sp_hi:      .float 0.80             # a third draft only from this share on
 
 .section .rodata
 .balign 4
@@ -1328,7 +1329,12 @@ gen_next:
     inc qword ptr [rip+sp_drafts]
     cmp r12, [rip+sp_depth]
     jae 6f
-    cmp qword ptr [rip+sp_ok], 0    # only on a run of accepted drafts
+    cmp r12, 2                      # a third draft only while first drafts are mostly right
+    jb 52f
+    vmovss xmm1, [rip+sp_ema]
+    vucomiss xmm1, [rip+sp_hi]
+    jb 6f
+52: cmp qword ptr [rip+sp_ok], 0    # only on a run of accepted drafts
     je 6f
     vucomiss xmm0, [rip+sp_chain]
     jb 6f
