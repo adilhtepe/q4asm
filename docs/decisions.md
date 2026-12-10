@@ -1277,3 +1277,20 @@ build as it is). The distance is not what separates a product from the bus: a pr
 2 MB pays its start and end (about 5 microseconds) on 22 of reading, and a large one runs
 at 84.7 GB/s even with its multiplies replaced by plain loads (`bench-mv`). What remains
 is the hand-out and end of the jobs ([D43](#d43), [D44](#d44)).
+
+<a id="d47"></a>**D47 - The beta/alpha product keeps its own job (2026-12-10).** A pass hands
+out about 545 jobs, and each costs a few microseconds to start and end ([D46](#d46)).
+The one pair of products left that read the same input, have one weight format and one
+row length and do not wait for each other is the qkv/gate product of a linear-attention
+block (26.7 MB) and its beta/alpha product (64 rows, 139 KB). Both went into one job
+(`prod_multi` with the post-op of qkv/gate, which leaves the beta/alpha rows alone): 30
+jobs fewer per pass, 73,568 to 67,298 product calls in 200 tokens, the same output. Three
+rounds in rotated order: plain decoding 1.1% slower, drafted code 0.3% slower, the prompt
+0.2% slower, Turkish 2.0% faster, the rest within 0.9%. The cycles of the linear blocks did not
+change (8,906 and 8,871 million before, 8,880 and 8,891 after), and the time the threads
+wait for each other rose from about 1,975 to 2,285 million: the small product had run on
+fixed shares at the cost of an empty job, and at the end of a large product handed out by
+chunks it lengthens the tail by about as much. Put first, it was no better. Fewer jobs
+pay only where the job removed costs more than the tail it adds; no other pair qualifies
+(q, k and v, and the two indexer products, already share a job; the rest wait for each
+other or differ in format).
