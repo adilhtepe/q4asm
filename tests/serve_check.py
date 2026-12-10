@@ -393,6 +393,25 @@ case("a third new conversation goes back to a pinned checkpoint near where the s
      "%d cached of %d; the second %d of %d, then %d tokens" % (cZ, rZ["usage"]["prompt_tokens"], cY,
                                                                rY["usage"]["prompt_tokens"], rY2["usage"]["prompt_tokens"]))
 
+# An agent framework may go back a few turns: a request that repeats the conversation up
+# to an earlier answer and goes on from there.  The ends of the last six prompts stay
+# among the checkpoints, so it goes back to the end of that turn's prompt.
+docB = [" ".join("Turn %d row %d: the meter on line %d shows %d units." % (t, i, 4 * i + t, (17 * i + t) % 53)
+                 for i in range(60)) for t in range(7)]
+kB = {"messages": [{"role": "system", "content": "Answer with one number."}], "temperature": 0, "max_tokens": 6}
+turns = []
+for t in range(7):
+    kB["messages"].append({"role": "user", "content": docB[t] + "\n\nWhat does the meter of row %d show?" % t})
+    rB = chat(kB)
+    turns.append(rB["usage"]["prompt_tokens"])
+    kB["messages"].append(rB["choices"][0]["message"])
+branch = {"messages": kB["messages"][:1 + 2 * 3] + [{"role": "user", "content": "And the meter of row 9 of turn 2?"}],
+          "temperature": 0, "max_tokens": 6}
+rBr = chat(branch)
+cBr = rBr["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("a request that goes back four turns takes the prompt up to there from the cache",
+     cBr >= turns[2], "%d cached of %d; the prompts were %s tokens" % (cBr, rBr["usage"]["prompt_tokens"], turns))
+
 # ---- a second connection while a request runs --------------------------------------------------
 import threading
 import time
@@ -416,7 +435,9 @@ time.sleep(3)
 h0 = time.time()
 ok = alive()
 h1 = time.time() - h0
-case("health answers while a prompt is processed", ok and h1 < 2 and th.is_alive(), "%.2f s" % h1)
+# The server looks at new connections between the batches of a prompt; a batch of 128
+# tokens (D48) takes up to about 3 s at this length, so an answer may wait that long.
+case("health answers while a prompt is processed", ok and h1 < 5 and th.is_alive(), "%.2f s" % h1)
 ts = threading.Thread(target=run, args=("short", kS))
 ts.start()
 ts.join()

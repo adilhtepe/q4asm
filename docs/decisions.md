@@ -1401,3 +1401,36 @@ the close request 38.1 (37.6), new code 33.1 (33.0), English 27.9 (28.0), the re
 (56.8). A third draft from 85%: Turkish +1.8%, the rewrite -0.5%; both together: the
 rewrite -1.9%. 0.95 alone was adopted. Only a value in `.data` changes; what is generated
 does not, as every draft is checked by the model.
+
+<a id="d52"></a>**D52 - The ends of the last six prompts among the checkpoints (2026-12-10,
+from the requests the server saved with `-L`).** The agent framework's 36 requests of the
+evening of 2026-12-10 had one that repeated a conversation of 64,816 tokens up to 61,943
+and went on from there: it went back to a checkpoint at 54,908 and processed 9,772 tokens
+(307 s), 7,035 of them shared. The journal of the day has seven such requests that share
+more than 20,000 tokens and found less, 13,184 tokens in all. The point where it parted
+was just after the end of a prompt five turns back; of the sixteen checkpoints the four
+most recent stayed ([D49](#d49)), and those are the end of the last prompt and the
+checkpoints taken every 256 tokens while it was fed.
+
+Now the checkpoint at the end of a prompt is marked (`ck_end`, a second bit of its age),
+and `ck_victim` keeps the most recent checkpoint and the ends of the six most recent
+prompts; the others spread as before, and a pinned one ([D50](#d50)) stays. A checkpoint
+taken again in its place keeps its pin. The rules were replayed on the saved prompts (a
+model of the sequences, the kept conversations and the checkpoints that gives the
+cached counts the journal gave: 9,984 for the new session, 55,808 for the request above
+against 54,908): 71,803 tokens to process instead of 76,073, the request above from
+61,870. Keeping the four most recent as well: 70,011 here, but in a simulation of growing
+sessions with pinned new sessions (40 runs) 776 tokens again at a new session's start
+instead of 546; keeping one and six ends: 540 there, and with a branch in 3 or 10% of the
+turns 104 or 182 tokens again per branch instead of 1,760 or 1,806. Sixteen checkpoints
+are 63 MB each; 24 would have cost 3.5 GB more for less (69,336 tokens).
+
+T-SRV has the case: a conversation of seven turns (9,088 tokens), then a request that
+repeats it up to the third answer and asks something else: 3,906 of its 3,932 tokens
+from the cache (the end of the third prompt), where the build before took 3,584. Results
+are the same bit for bit: only which checkpoint stays changes.
+
+The same requests show where new sessions part: a session's system prompt holds a line
+that the other has not, at token 12,232; after it 3,016 tokens are again the same. What
+comes after such a line cannot come from the cache. The new session of the evening took
+533 s for 45,463 tokens, 9,984 of them from the cache.

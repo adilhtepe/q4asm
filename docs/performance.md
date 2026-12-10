@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D51), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D52), and those
 files own the numbers.
 
 ## Where it stands
@@ -139,6 +139,10 @@ In the order they were made, each kept only after the same checks passed:
 20. **A further draft only after one at least 0.95 probable** ([D51](decisions.md#d51)).
     Fewer later drafts that are wrong: 3.2% more tokens per second on Turkish, 1.3% on a
     request close to an earlier answer, the rest unchanged.
+21. **The ends of the last six prompts among the checkpoints** ([D52](decisions.md#d52)).
+    An agent framework sometimes goes back a few turns and goes on from an earlier
+    answer; such a request now goes back to the end of that turn's prompt, where one of
+    the framework's took 7,000 tokens again (about 100 s).
 
 ## What did not help
 

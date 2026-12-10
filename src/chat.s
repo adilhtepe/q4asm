@@ -2578,7 +2578,7 @@ chat_complete:
     call gen_feed
     cmp rax, 1
     je .Lgone                       # the client left while the prompt was processed
-14: call ck_take                    # the end of the prompt: where the next request most likely continues or parts
+14: call ck_end                     # the end of the prompt: where the next request most likely continues or parts
     mov rsi, [rip+cur_logits]       # and its logits, for the same prompt asked again
     mov rdi, [rip+pe_logits]
     cmp rsi, rdi

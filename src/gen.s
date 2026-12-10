@@ -13,8 +13,10 @@
 .equ PK_STATE, PK_CKAGE + N_CK*8    # its committed state; then (pk_ck) the N_CK checkpoints
                                     # and (pk_ctx) the caches indexed by position
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
-.equ CK_KEEP, 4                     # the most recent checkpoints, which always stay (ck_victim)
+.equ CK_KEEP, 1                     # the most recent checkpoints, which always stay (ck_victim)
+.equ CK_KEEPEND, 6                  # and the ends of the most recent prompts (ck_end)
 .equ CK_PIN, 62                     # bit of a checkpoint's age: pinned, it does not give way (ck_pin)
+.equ CK_END, 61                     # bit of a checkpoint's age: taken at the end of a prompt
 .equ PIN_NEAR, 1024                 # a pin this close before a new one serves both
 
 .section fdata,"aw",@progbits       # per fiber, see fiber.s: the settings of a request
@@ -153,7 +155,7 @@ jc_chk: .space 8                    # sample_from asks jc_ok about every token i
 .lcomm cand_p, TOPK_MAX*4
 
 .text
-.globl gen_reset, gen_feed, sample, gen_init, ck_take, ck_pin, gen_rewind, gen_begin, gen_next, park_switch
+.globl gen_reset, gen_feed, sample, gen_init, ck_take, ck_pin, ck_end, gen_rewind, gen_begin, gen_next, park_switch
 .globl keep_write, keep_read, gen_init2, gen_park
 
 # Allocate the checkpoint memory.  Call once, after model_init.
@@ -218,15 +220,16 @@ gen_reset:
     ret
 
 # Save the committed state as a checkpoint at the current position: in the slot of this
-# position, else a free one, else the one chosen by ck_victim.  Clobbers rax, rcx, rdx, rsi,
-# rdi, r8.
+# position (which keeps its pin), else a free one, else the one chosen by ck_victim.
+# Clobbers rax, rcx, rdx, rsi, rdi, r8.
 ck_take:
     lea rsi, [rip+ck_pos]
     lea rdi, [rip+ck_age]
     mov rax, [rip+seq_n]
+    xor r8d, r8d                    # the pin of a checkpoint taken again in its place
     xor ecx, ecx
 1:  cmp [rsi+rcx*8], rax
-    je 3f
+    je 30f
     inc ecx
     cmp ecx, N_CK
     jb 1b
@@ -237,10 +240,17 @@ ck_take:
     cmp ecx, N_CK
     jb 2b
     call ck_victim
+    xor r8d, r8d
+    jmp 3f
+30: mov r8, [rdi+rcx*8]
+    shr r8, CK_PIN
+    and r8d, 1
+    shl r8, CK_PIN
 3:  mov [rsi+rcx*8], rax
     mov rax, [rip+ck_clock]
     inc rax
     mov [rip+ck_clock], rax
+    or rax, r8
     mov [rdi+rcx*8], rax
     mov rdi, [rip+state_size]
     imul rdi, rcx
@@ -248,9 +258,11 @@ ck_take:
     jmp state_save
 
 # The checkpoint that gives way when all are in use -> ecx.  The CK_KEEP most recent ones
-# stay (the end of the last prompt is where the next request most likely continues or
-# parts); of the others, the one whose loss leaves the smallest gap between the
-# checkpoints before and after it.  So the checkpoints spread over the whole sequence, and
+# stay, and the ends of the CK_KEEPEND most recent prompts: the next request most likely
+# continues the last one, or parts at the end of an earlier turn (an agent framework
+# that goes back a few turns, D52).  Of the others, the one whose loss leaves the
+# smallest gap between the checkpoints before and after it: so the checkpoints spread
+# over the whole sequence, and
 # a new conversation that begins like an earlier long one (the same system prompt and
 # tools) goes back to a checkpoint near the end of what they share, where dropping the
 # oldest kept only the last 4,000 tokens of a long prompt (D49).  The latest checkpoint
@@ -263,25 +275,38 @@ ck_victim:
     push r10
     push r11
     push r12
+    push r13
     mov r12, -1                     # smallest gap so far
     xor edx, edx                    # its slot
     xor ecx, ecx
-1:  mov r8, [rdi+rcx*8]             # newer checkpoints than this one
+1:  mov r8, [rdi+rcx*8]             # newer checkpoints than this one, and newer prompt ends
     bt r8, CK_PIN                   # (a pinned one stays, and is not counted)
     jc 8f
+    btr r8, CK_END
     xor r9d, r9d
+    xor r13d, r13d
     xor ebx, ebx
 2:  mov r10, [rdi+rbx*8]
     bt r10, CK_PIN
     jc 3f
-    cmp r10, r8
+    mov r11, r10
+    btr r11, CK_END
+    cmp r11, r8
     jbe 3f
     inc r9
+    bt r10, CK_END
+    jnc 3f
+    inc r13
 3:  inc ebx
     cmp ebx, N_CK
     jb 2b
     cmp r9, CK_KEEP
     jb 8f
+    bt qword ptr [rdi+rcx*8], CK_END
+    jnc 31f
+    cmp r13, CK_KEEPEND
+    jb 8f
+31:
     mov r8, [rsi+rcx*8]             # its neighbours by position
     xor r10d, r10d                  # before it (or the start)
     mov r11, -1                     # after it (or none)
@@ -309,11 +334,29 @@ ck_victim:
     cmp ecx, N_CK
     jb 1b
     mov ecx, edx
+    pop r13
     pop r12
     pop r11
     pop r10
     pop r9
     pop rbx
+    ret
+
+# ck_take, the checkpoint marked as the end of a prompt (ck_victim keeps the last
+# CK_KEEPEND of them).  Clobbers all caller-saved registers.
+ck_end:
+    call ck_take
+    lea rsi, [rip+ck_pos]
+    lea rdi, [rip+ck_age]
+    mov rax, [rip+seq_n]
+    xor ecx, ecx
+1:  cmp [rsi+rcx*8], rax
+    je 2f
+    inc ecx
+    cmp ecx, N_CK
+    jb 1b
+    ret
+2:  bts qword ptr [rdi+rcx*8], CK_END
     ret
 
 # Pin the checkpoint at the current position, which ck_take has just saved: ck_victim
@@ -927,6 +970,7 @@ keep_read:
     je 4f
     mov rax, [r13+PK_CKAGE+rcx*8]
     btr rax, CK_PIN
+    btr rax, CK_END
     cmp rax, [rip+ck_clock]
     jbe 4f
     mov [rip+ck_clock], rax
@@ -2655,4 +2699,4 @@ sample_from:
     pop rbx
     ret
 .text
-.skip 23, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 146, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
