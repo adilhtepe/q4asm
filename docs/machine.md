@@ -130,7 +130,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   prompt of every session is processed from its start: with prompts of 40,000 tokens
   that is ten minutes each. Since build bf102f8 a prompt goes 128 tokens a batch
   ([D48](decisions.md#d48)): 240 s for 17,327 tokens through a server of its own, 246 s
-  before.
+  before. Since build e416166 the checkpoints spread over the whole sequence
+  ([D49](decisions.md#d49)): a new session that begins like the one before goes back into
+  what they share, and the log line (`journalctl --user -u q4asm`) says per request how many
+  tokens came from the cache and how many the prompt shared.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
