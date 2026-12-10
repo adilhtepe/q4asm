@@ -70,6 +70,11 @@ get slower.
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)) | the model's own |
 | `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 65,536 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 65,536 ids |
+| `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
+
+`python3 tools/ids_text.py <model.gguf> <a.ids> [<from> [<to>]]` prints the text of saved
+token ids; with a second `.ids` file in place of the range it prints how many tokens the two
+prompts share and the text on both sides of where they part.
 
 The draft block that Qwen updated on 2026-12-07 proposes better drafts than the one in the
 model files of that week: 6 to 7% more tokens per second on new text, the same on text

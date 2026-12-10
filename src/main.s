@@ -73,6 +73,8 @@ e_notensor: .asciz "q4asm: no tensor of that name\n"
 .lcomm mtp_path, 8                # -M: file of the draft block, or 0
 .globl mtp_list
 .lcomm mtp_list, 8                # -F: file of token ids for the draft head, or 0
+.globl req_dir
+.lcomm req_dir, 8                 # -L: directory each chat request is saved to, or 0
 .text
 .globl _start
 _start:
@@ -196,7 +198,18 @@ _start:
     mov [rip+mtp_list], rax
     add rbp, 16
     sub rbx, 2
-63: mov rdi, r14
+63: mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x4c2d      # "-L <directory>": every chat request is saved there
+    jne 64f
+    cmp byte ptr [rsi+2], 0
+    jne 64f
+    cmp rbx, 4
+    jb .Lusage
+    mov rax, [rbp+16]
+    mov [rip+req_dir], rax
+    add rbp, 16
+    sub rbx, 2
+64: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -1162,3 +1175,5 @@ mtp_is40:
     ret
 1:  test rsp, rsp                   # ZF clear
     ret
+.text
+.skip 82, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured

@@ -117,7 +117,10 @@ Points worth knowing:
   With `-k <file>` the kept sequences are written to a file when the server is told to
   end and read at the next start (`keep_write`, `keep_read`), and with `-K <seconds>`
   also whenever the server was idle that long after a request, in pieces between which
-  it looks for a connection ([D30](decisions.md#d30)).
+  it looks for a connection ([D30](decisions.md#d30)). With `-L <directory>` every chat
+  request is saved there, the document as it came and the token ids of its prompt
+  (`req_save` in `chat.s`), once the prompt is compared with the sequences the server
+  holds; `tools/ids_text.py` shows those ids as text and where two prompts part.
 - **Two requests at a time.** The server looks at new connections between batches and
   tokens: a GET is answered at once, a chat request goes to a queue. Two fibers
   (`fiber.s`), each with a stack and with its own copy of everything a request keeps in

@@ -2521,7 +2521,8 @@ chat_complete:
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence that was left
     jmp 100b
 11: mov [rip+n_shared], rbx
-    cmp rbx, [rip+seq_n]            # the cache must be a prefix of the prompt ...
+    call req_save
+    cmp rbx, [rip+seq_n]           # the cache must be a prefix of the prompt ...
     jne 12f
     cmp rbx, [rip+n_ids]            # ... and when it is all of it, its logits must be there
     jb 13f
@@ -2740,6 +2741,114 @@ rb_usage:
     ret
 
 # One line per request on stderr: token counts and times.
+# -L: the request document and the token ids of its prompt go to two files of the
+# directory req_dir, named by the wall clock in ms: <ms>.json as it came, and <ms>.ids,
+# a u32 (little-endian) for each token.  Nothing happens without -L.  Keeps rbx, r12-r15;
+# clobbers the other registers.
+req_save:
+    cmp qword ptr [rip+req_dir], 0
+    je 9f
+    push rbx
+    push r12
+    sub rsp, 528                    # timespec at rsp, path at rsp+16
+    mov eax, 228                    # clock_gettime
+    xor edi, edi                    # CLOCK_REALTIME
+    mov rsi, rsp
+    syscall
+    lea rdi, [rsp+16]
+    lea rbx, [rsp+16+400]
+    mov rsi, [rip+req_dir]
+1:  mov al, [rsi]                   # the directory, if it is not too long for the buffer
+    test al, al
+    jz 2f
+    cmp rdi, rbx
+    jae 8f
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp 1b
+2:  mov byte ptr [rdi], '/'
+    inc rdi
+    imul rbx, [rsp], 1000
+    mov rax, [rsp+8]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    add rax, rbx
+    call fmt_u64
+    mov r12, rdi                    # where the name ends
+    mov dword ptr [rdi], 0x6f736a2e # ".json"
+    mov word ptr [rdi+4], 0x006e
+    mov rsi, [rip+body]
+    call cstr_len
+    lea rdi, [rsp+16]
+    call req_file
+    mov dword ptr [r12], 0x7364692e # ".ids"
+    mov byte ptr [r12+4], 0
+    lea rdi, [rsp+16]
+    mov rsi, [rip+ids]
+    mov rdx, [rip+n_ids]
+    shl rdx, 2
+    call req_file
+8:  add rsp, 528
+    pop r12
+    pop rbx
+9:  ret
+
+# Write rdx bytes at rsi to the new file named at rdi (mode 0600); a file that cannot be
+# opened is named on stderr.  Clobbers rax, rcx, rdx, rsi, rdi, r8-r11.
+req_file:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    mov rbx, rdi
+    mov eax, SYS_open
+    mov esi, 0x80241                # O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
+    mov edx, 0x180
+    syscall
+    test rax, rax
+    js 7f
+    mov rdi, rbx
+    mov rbx, rax
+1:  test r13, r13
+    jz 2f
+    mov eax, SYS_write
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    syscall
+    test rax, rax
+    jle 2f
+    add r12, rax
+    sub r13, rax
+    jmp 1b
+2:  mov eax, 3                      # close
+    mov rdi, rbx
+    syscall
+    jmp 9f
+7:  mov eax, SYS_write
+    mov edi, 2
+    lea rsi, [rip+e_reqsave]
+    mov edx, e_reqsave_n
+    syscall
+    mov rsi, rbx
+    call cstr_len
+    mov eax, SYS_write
+    mov edi, 2
+    mov rsi, rbx
+    syscall
+    mov eax, SYS_write
+    mov edi, 2
+    lea rsi, [rip+lg_nl]
+    mov edx, 1
+    syscall
+9:  pop r13
+    pop r12
+    pop rbx
+    ret
+
 log_request:
     call now_ms
     mov r8, rax
@@ -2978,4 +3087,6 @@ lg_tokens: .asciz " tokens\n"
 lit61: .asciz "."
 lit62: .asciz " tokens/s\n"
 .text
-.skip 100, 0xcc                     # keeps the code of the files after this one where it was measured (D49)
+e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
+.equ e_reqsave_n, . - e_reqsave
+.skip 74, 0xcc                      # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

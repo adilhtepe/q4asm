@@ -117,7 +117,8 @@ if "--keep-before" in sys.argv or "--keep-after" in sys.argv:
         k2 = json.loads(json.dumps(k1))
         k2["messages"] += [r1["choices"][0]["message"], {"role": "user", "content": "And item 14?"}]
         r2 = chat(k2)
-        json.dump({"k2": k2, "p1": r1["usage"]["prompt_tokens"], "answer": r2["choices"][0]["message"]["content"]},
+        json.dump({"k2": k2, "p1": r1["usage"]["prompt_tokens"], "p2": r2["usage"]["prompt_tokens"],
+                   "answer": r2["choices"][0]["message"]["content"]},
                   open(note, "w"))
         case("a conversation before the restart", r1["usage"]["prompt_tokens"] > 1500, str(r2["usage"]))
     else:
