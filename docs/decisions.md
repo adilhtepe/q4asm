@@ -1239,3 +1239,28 @@ Tried with it and not adopted, each with equal checksums:
   decoding no faster than with the change of D44 alone. In a batch the products are arithmetic, the post-op runs once per token
   and part, and what is added to a product lengthens it; between products the same work
   is a short job of its own.
+
+<a id="d45"></a>**D45 - No second branch of drafts (2026-12-10, measured before building).** A
+round verifies one chain of drafts; when its first draft is wrong the pass yields one
+token. A tree would verify the draft head's second candidate for the same position as
+well, as a sibling that reads the state after the token and not the first draft. Before
+building it (attention with a mask, a state set per branch, cache entries at a position
+held twice, a commit that follows the branch), a probe build counted, on five texts of
+400 tokens (code, Turkish, English, `-M -F`, 2,000 tokens, about 835 rounds):
+
+| Round | p2, the second candidate's probability | Rounds | Second right | First right |
+|---|---|---|---|---|
+| first MTP draft wrong | below 0.2 | 81 | 31 | |
+| | 0.2 to 0.4 | 19 | 14 | |
+| first draft below `sp_min`, so no drafts | below 0.3 | 115 | 19 | 30 |
+| | 0.3 and more | 22 | 8 | 12 |
+
+A position added to a pass costs about a third of a pass here, since each token reads its
+own eight experts ([D24](#d24)). The second candidate would have to be added in every
+drafted round to catch the 45 rounds of the first row pair; gated by p2 it catches 14 or
+fewer and is still paid for in every round whose first draft is right. The best case is
+the last row: both candidates as drafts when the first is flat and the second at least
+0.3, 20 hits in 22 rounds for 44 added positions, about 5 passes of 835 saved, 0.6%,
+below the 0.7% a change must show, for the largest change to the forward pass yet. Not
+built. With a dense model, or with drafts that read no weights of their own, the account
+would be different.
