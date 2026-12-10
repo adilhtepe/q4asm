@@ -146,6 +146,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   Since build fa0f1f3 the ends of the last six prompts stay among the checkpoints
   ([D52](decisions.md#d52)): a request of the framework that goes on from an answer a few
   turns back no longer processes thousands of shared tokens again.
+  Since build f6416b5 a request that changes the end of the one before goes back as far
+  the second time ([D53](decisions.md#d53)). Prompt speed hardly falls with the context
+  (66 tokens/s after 59,000 tokens); the slower prompts in the journal at long contexts
+  ran beside another request or beside the llama.cpp server at work.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
