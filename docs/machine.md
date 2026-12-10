@@ -138,6 +138,11 @@ tokens it keeps (up to four), and uses no processor time between requests.
   is saved there as it came, with the token ids of its prompt (`tools/ids_text.py` shows them
   as text), so that real sessions can be read and replayed; at the traffic of 2026-12-10
   that is about 100 MB a day, and nothing deletes the files.
+  Since build 65fd5da a new session pins a checkpoint 128 tokens before where it parts from
+  the session before ([D50](decisions.md#d50)), so the next new session of the framework
+  goes back there instead of 2,800 to 6,400 tokens earlier, and a further draft follows only
+  one at least 0.95 probable ([D51](decisions.md#d51)). The file of kept conversations stays
+  valid (same state; a pinned checkpoint is a bit of its age).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
