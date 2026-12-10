@@ -104,7 +104,11 @@ Points worth knowing:
   tokens of a prompt and one at its end. Sixteen are kept: the four most recent, and twelve
   spread over the whole sequence, so that a new conversation that begins like an earlier
   long one (the same system prompt and tools) goes back to a checkpoint near the end of
-  what they share ([D49](decisions.md#d49)). The server's log line gives, per request, the
+  what they share ([D49](decisions.md#d49)). When a new conversation parts from the one it
+  shares its beginning with, a checkpoint 128 tokens before the parting point is taken and
+  pinned: it does not give way while the conversation grows, and the next new conversation,
+  which may part a few tokens earlier or later (a date or an id), goes back to it
+  (`ck_pin`, [D50](decisions.md#d50)). The server's log line gives, per request, the
   tokens taken from the cache and the tokens the prompt shared with the sequence it went
   on from.
 - **Several conversations.** A prompt that would overwrite 256 tokens or more of the
@@ -266,8 +270,8 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   the tokens of Turkish text ([D41](decisions.md#d41)). A miss costs speed, never
   correctness. Those rows are copied at load into a matrix of their own, half on each
   socket ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
-  0.90 probable, a third in the same way and only while at least 80% of the rounds' first
-  drafts were right lately ([D42](decisions.md#d42)).
+  0.95 probable ([D51](decisions.md#d51)), a third in the same way and only while at least
+  80% of the rounds' first drafts were right lately ([D42](decisions.md#d42)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such

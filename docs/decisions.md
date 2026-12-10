@@ -1355,3 +1355,49 @@ Whether the framework's sessions begin alike (a system prompt with the date or a
 id near its start would not) is not known yet; the log line will tell. The code after
 `chat.s` keeps its place modulo 256 bytes (100 bytes of padding at the end of that file):
 a shift of the code had moved speeds by about 1% before ([D43](#d43)).
+
+<a id="d50"></a>**D50 - A pinned checkpoint where new conversations part (2026-12-10, after the
+owner looked at the log line of [D49](#d49)).** On the afternoon of 2026-12-10 four new
+sessions of the agent framework shared 16,346, 16,409, 16,361 and 16,367 tokens with the
+session before (its system prompt and tools; the few tokens after them differ, as a date
+or an id would), but went back to positions 9,984, 9,984, 9,984 and 13,568: the sessions
+had grown to 40,000-60,000 tokens, and of the twelve checkpoints spread over them none was
+left near the end of what the next session shares. 2,800 to 6,400 tokens were processed
+again at the start of each, 40 to 160 s.
+
+Now a prompt that parts from the sequence after more than 1,024 shared tokens and before
+its own end is fed up to 128 tokens before the parting point; there a checkpoint is taken
+and pinned (`ck_pin` in `gen.s`, a bit of its age), then the rest. `ck_victim` passes over
+a pinned checkpoint and does not count it among the most recent. One pin per sequence: a
+pin at most 1,024 tokens before the new one stays, as it serves both; else it is let go,
+and the pinned bit is not read as an age when the file of kept conversations is read
+again. The 128 tokens are there because the next session may part a few tokens earlier:
+in a simulation of the four sessions' sizes (parting points spread over 64 tokens,
+sessions growing to 40,000-60,000 tokens, 40 runs of five new sessions), pinning at the
+parting point itself left 1,795 tokens to process again on average, where it is not
+reached half of the time; 128 tokens before it, 546; without a pin, 2,159. The first new
+session after a start has no pin yet.
+
+T-SRV has the case: a conversation of 8,413 tokens, a second with the same system prompt
+and a line of its own that grows to 14,427 tokens, and a third: it takes 2,707 of its
+2,870 tokens from the cache, 128 before where the second parted, where the build before
+took 2,560. With sessions that grow only to 19,000 tokens (four turns), the checkpoints
+near the parting point had stayed anyway; the pin took 63 tokens more from the cache
+(116.1 and 117.1 s for the first turns of three new sessions instead of 118.9 and 118.4
+s, two rounds). Results are the same bit for bit: a prompt fed in two parts gives the
+same state as in one (T-BATCH compares such splits byte by byte), and going back to a checkpoint was already the
+path of such a prompt. The server now saves every request with `-L`
+([usage](usage.md)), so the framework's prompts show where they part.
+
+<a id="d51"></a>**D51 - A further draft only after one at least 0.95 probable (2026-12-10, the
+owner's "try everything").** The draft head chains a second and a third draft only after
+a draft of at least `sp_chain`, which was 0.90 since [D21](#d21). The values of the draft
+rule were tried again with the updated block and the list of `-F`, through the server
+(new code, a rewrite, a request close to an earlier answer, Turkish, English), two rounds:
+a third draft from 75% or 85% of right first drafts instead of 80%; a chain from 0.85 or
+0.95; a first draft from 0.50 or 0.60 instead of 0.55. Then three rounds in turning order
+after a run to warm up: with 0.95, Turkish 29.1 tokens/s in each round (28.2 with 0.90),
+the close request 38.1 (37.6), new code 33.1 (33.0), English 27.9 (28.0), the rewrite 56.9
+(56.8). A third draft from 85%: Turkish +1.8%, the rewrite -0.5%; both together: the
+rewrite -1.9%. 0.95 alone was adopted. Only a value in `.data` changes; what is generated
+does not, as every draft is checked by the model.

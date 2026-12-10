@@ -70,6 +70,8 @@ n_new: .space 8
 .balign 8
 n_cached: .space 8
 n_shared: .space 8                  # tokens the prompt has in common with the sequence it continues
+.equ PIN_MIN, 1024                  # shortest shared beginning that gets a pinned checkpoint
+.equ PIN_BACK, 128                  # the pin lies this far before the parting point
 .equ STOP_N, 4                      # stop strings of a request that are used
 .equ STOP_L, 256                    # bytes of each
 .balign 8
@@ -2522,7 +2524,15 @@ chat_complete:
     jmp 100b
 11: mov [rip+n_shared], rbx
     call req_save
-    cmp rbx, [rip+seq_n]           # the cache must be a prefix of the prompt ...
+    xor r12d, r12d                  # a prompt that parts from the sequence inside it, after
+    cmp rbx, [rip+seq_n]            # PIN_MIN tokens and before its own end: a new
+    jae 110f                        # conversation that shares the beginning of an earlier
+    cmp rbx, [rip+n_ids]            # one; a checkpoint PIN_BACK tokens before the parting
+    jae 110f                        # point is pinned, as the next new conversation may part
+    cmp rbx, PIN_MIN                # a little earlier (a date or an id where they differ)
+    jb 110f
+    lea r12, [rbx-PIN_BACK]
+110:cmp rbx, [rip+seq_n]           # the cache must be a prefix of the prompt ...
     jne 12f
     cmp rbx, [rip+n_ids]            # ... and when it is all of it, its logits must be there
     jb 13f
@@ -2545,7 +2555,22 @@ chat_complete:
     mov [rip+cur_logits], rax
 13: mov [rip+n_cached], rbx
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence as it was
-    mov rsi, [rip+ids]
+    test r12, r12
+    jz 131f
+    cmp rbx, r12                    # the cache went back to a point after it (a pin that
+    ja 131f                         # serves): nothing to take
+    mov rsi, [rip+ids]              # the prompt up to that point, a checkpoint there, pinned
+    lea rsi, [rsi+rbx*4]            # (ck_pin in gen.s), then the rest
+    mov rdx, r12
+    sub rdx, rbx
+    jz 132f
+    call gen_feed
+    cmp rax, 1
+    je .Lgone
+132:call ck_take
+    call ck_pin
+    mov rbx, r12
+131:mov rsi, [rip+ids]
     lea rsi, [rsi+rbx*4]
     mov rdx, [rip+n_ids]
     sub rdx, rbx
@@ -3089,4 +3114,4 @@ lit62: .asciz " tokens/s\n"
 .text
 e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
 .equ e_reqsave_n, . - e_reqsave
-.skip 74, 0xcc                      # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+.skip 111, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

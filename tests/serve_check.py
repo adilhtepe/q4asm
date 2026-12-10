@@ -365,6 +365,33 @@ cached = rD1["usage"]["prompt_tokens_details"]["cached_tokens"]
 case("a new conversation with the system prompt of a long one goes back into it",
      rC1["usage"]["prompt_tokens"] > 6000 and cached >= 1024 and cached < rD1["usage"]["prompt_tokens"],
      "%d cached of %d, the long one %d" % (cached, rD1["usage"]["prompt_tokens"], rC1["usage"]["prompt_tokens"]))
+# The next new conversation parts a little earlier or later than the one before (a date or
+# an id where the system prompts differ); a checkpoint PIN_BACK tokens before the point
+# where the second one parted stays while that one grows, and the third goes back to it.
+docT = " ".join("Clause %d: a parcel of zone %d pays %d lira." % (i, 3 * i + 1, 7 * i % 41) for i in range(150))
+docU = " ".join("Entry %d: the valve on pipe %d is set to %d turns." % (i, 5 * i + 2, 11 * i % 23) for i in range(260))
+docW = " ".join("Item %d: the lamp in room %d draws %d watts." % (i, 8 * i + 1, 13 * i % 47) for i in range(300))
+def sysT(k):
+    return docT + "\nSession %d, opened at 09:%02d." % (k, 10 + 7 * k)
+rX = chat({"messages": [{"role": "system", "content": sysT(1)},
+                        {"role": "user", "content": docU + "\n\nHow many turns is the valve of entry 3 set to? Answer with the number."}],
+           "temperature": 0, "max_tokens": 8})
+kY = {"messages": [{"role": "system", "content": sysT(2)},
+                   {"role": "user", "content": docW + "\n\nHow many watts does the lamp of item 5 draw? Answer with the number."}],
+      "temperature": 0, "max_tokens": 8}
+rY = chat(kY)
+kY["messages"] += [rY["choices"][0]["message"],
+                   {"role": "user", "content": docU + "\n\nAnd how many turns is the valve of entry 7 set to?"}]
+rY2 = chat(kY)
+rZ = chat({"messages": [{"role": "system", "content": sysT(3)},
+                        {"role": "user", "content": "Which zone has clause 4? Answer with the number."}],
+           "temperature": 0, "max_tokens": 8})
+cY = rY["usage"]["prompt_tokens_details"]["cached_tokens"]
+cZ = rZ["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("a third new conversation goes back to a pinned checkpoint near where the second parted",
+     rY2["usage"]["prompt_tokens"] > 8000 and cZ > cY + 100,
+     "%d cached of %d; the second %d of %d, then %d tokens" % (cZ, rZ["usage"]["prompt_tokens"], cY,
+                                                               rY["usage"]["prompt_tokens"], rY2["usage"]["prompt_tokens"]))
 
 # ---- a second connection while a request runs --------------------------------------------------
 import threading

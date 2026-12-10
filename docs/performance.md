@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D49), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D51), and those
 files own the numbers.
 
 ## Where it stands
@@ -132,6 +132,13 @@ In the order they were made, each kept only after the same checks passed:
     pass: a new conversation that begins like an earlier long one goes back into what they
     share instead of processing it again, where only the last 4,000 tokens of a long
     prompt had checkpoints.
+19. **A pinned checkpoint where new conversations part** ([D50](decisions.md#d50)). Not
+    a faster pass either: the next new conversation of an agent framework goes back to
+    128 tokens before the end of what it shares with the one before, where the framework's
+    sessions of 2026-12-10 went back 2,800 to 6,400 tokens before it (40 to 160 s each).
+20. **A further draft only after one at least 0.95 probable** ([D51](decisions.md#d51)).
+    Fewer later drafts that are wrong: 3.2% more tokens per second on Turkish, 1.3% on a
+    request close to an earlier answer, the rest unchanged.
 
 ## What did not help
 

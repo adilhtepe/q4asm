@@ -14,6 +14,8 @@
                                     # and (pk_ctx) the caches indexed by position
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
 .equ CK_KEEP, 4                     # the most recent checkpoints, which always stay (ck_victim)
+.equ CK_PIN, 62                     # bit of a checkpoint's age: pinned, it does not give way (ck_pin)
+.equ PIN_NEAR, 1024                 # a pin this close before a new one serves both
 
 .section fdata,"aw",@progbits       # per fiber, see fiber.s: the settings of a request
 .balign 8
@@ -32,7 +34,7 @@ jc_end2:    .quad -1
 jc_spec:    .quad -1                # ids from here on are special tokens: never part of the object
 .globl sp_depth, sp_chain
 sp_depth:   .quad 3                 # most drafts per round (1 .. 3)
-sp_chain:   .float 0.90             # a further draft only after one at least this probable
+sp_chain:   .float 0.95             # a further draft only after one at least this probable
 sp_min:     .float 0.55             # a first draft below this probability is dropped
 sp_min2:    .float 0.45             # a further draft below this probability is left out
 sp_low:     .float 0.40             # running acceptance below this pauses drafting
@@ -151,7 +153,7 @@ jc_chk: .space 8                    # sample_from asks jc_ok about every token i
 .lcomm cand_p, TOPK_MAX*4
 
 .text
-.globl gen_reset, gen_feed, sample, gen_init, ck_take, gen_rewind, gen_begin, gen_next, park_switch
+.globl gen_reset, gen_feed, sample, gen_init, ck_take, ck_pin, gen_rewind, gen_begin, gen_next, park_switch
 .globl keep_write, keep_read, gen_init2, gen_park
 
 # Allocate the checkpoint memory.  Call once, after model_init.
@@ -252,7 +254,8 @@ ck_take:
 # a new conversation that begins like an earlier long one (the same system prompt and
 # tools) goes back to a checkpoint near the end of what they share, where dropping the
 # oldest kept only the last 4,000 tokens of a long prompt (D49).  The latest checkpoint
-# by position always stays.  rsi = ck_pos, rdi = ck_age, all slots in use.
+# by position always stays, and so does a pinned one (ck_pin).  rsi = ck_pos, rdi =
+# ck_age, all slots in use.
 # Clobbers rdx, r8.
 ck_victim:
     push rbx
@@ -264,9 +267,14 @@ ck_victim:
     xor edx, edx                    # its slot
     xor ecx, ecx
 1:  mov r8, [rdi+rcx*8]             # newer checkpoints than this one
+    bt r8, CK_PIN                   # (a pinned one stays, and is not counted)
+    jc 8f
     xor r9d, r9d
     xor ebx, ebx
-2:  cmp [rdi+rbx*8], r8
+2:  mov r10, [rdi+rbx*8]
+    bt r10, CK_PIN
+    jc 3f
+    cmp r10, r8
     jbe 3f
     inc r9
 3:  inc ebx
@@ -307,6 +315,38 @@ ck_victim:
     pop r9
     pop rbx
     ret
+
+# Pin the checkpoint at the current position, which ck_take has just saved: ck_victim
+# passes over it.  The server pins a point a little before where a new conversation parts
+# from the one it shares its beginning with (the same system prompt and tools, then
+# something of its own), so that the next new conversation goes back there instead of to
+# a checkpoint thousands of tokens before it (D50).  One pin per sequence: a pin at or
+# before this position and less than PIN_NEAR tokens before it stays, as it serves
+# both; else it is let go.  Clobbers rax, rcx, rdx, rsi, rdi.
+ck_pin:
+    lea rsi, [rip+ck_pos]
+    lea rdi, [rip+ck_age]
+    mov rax, [rip+seq_n]
+    xor ecx, ecx
+1:  bt qword ptr [rdi+rcx*8], CK_PIN
+    jnc 2f
+    mov rdx, rax
+    sub rdx, [rsi+rcx*8]
+    cmp rdx, PIN_NEAR               # unsigned: the pin is at or before here, and near
+    jb 9f
+    btr qword ptr [rdi+rcx*8], CK_PIN
+2:  inc ecx
+    cmp ecx, N_CK
+    jb 1b
+    xor ecx, ecx
+3:  cmp [rsi+rcx*8], rax
+    je 4f
+    inc ecx
+    cmp ecx, N_CK
+    jb 3b
+    ret
+4:  bts qword ptr [rdi+rcx*8], CK_PIN
+9:  ret
 
 # Go back to the latest checkpoint at or before position rdi; later checkpoints are
 # dropped.  Without one the sequence is reset.  Returns rax = the new length of the
@@ -886,6 +926,7 @@ keep_read:
 3:  cmp qword ptr [r13+PK_CKPOS+rcx*8], -1
     je 4f
     mov rax, [r13+PK_CKAGE+rcx*8]
+    btr rax, CK_PIN
     cmp rax, [rip+ck_clock]
     jbe 4f
     mov [rip+ck_clock], rax
@@ -2613,3 +2654,5 @@ sample_from:
     pop r12
     pop rbx
     ret
+.text
+.skip 23, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured

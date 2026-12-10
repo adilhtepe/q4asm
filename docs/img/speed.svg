@@ -28,8 +28,8 @@
 <text x="286" y="260" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">Turkish prose</text>
 <rect x="300" y="230" width="184.8" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
 <text x="492.8" y="246" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">15.4</text>
-<rect x="300" y="256" width="346.79999999999995" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="654.8" y="272" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">28.9</text>
+<rect x="300" y="256" width="349.20000000000005" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="657.2" y="272" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">29.1</text>
 <line x1="792.0" y1="56" x2="792.0" y2="300" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="784.0" y="66" font-size="12" fill="#dc2626" text-anchor="end" font-weight="normal">what the memory bus allows for new text: 41</text>
 <rect x="300" y="340" width="14" height="14" rx="2" fill="#94a3b8" stroke="none" stroke-width="1"/>
