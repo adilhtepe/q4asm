@@ -200,6 +200,16 @@ values come from measurements on this server and would have to be found again on
 | batch threshold for per-token work on the workers | 4 tokens | `tok_par`, `src/model.s` | below it the hand-out costs more than it saves, [D19](decisions.md#d19) |
 | `N_SETS`, `N_CK` | 17, 16 | `src/model.s`, `src/gen.s` | state versions per batch and checkpoints kept, 66 MB each: about 2.2 GB |
 
+Measured again on 2026-12-10 with the build of [D42](decisions.md#d42), three rounds of
+plain decoding, decoding with the block of `-M` and the list of `-F`, and a prompt of about
+2,900 tokens, the build in the tree run both first and last in every round (the first run
+of a round is 0.4 to 1.3% slower by its place alone): `mv_static` 2 and 8 MB, `mv_big`
+256 KB and 1 MB, `STEAL_SPIN` 1500 and 6000, `Q8M_G` 8, `AUX_HELPERS` 3, `ATT_CH` 64 and
+256. None was faster by 0.7% on any of the three; `ATT_CH` 64 changes the bits of prompt
+processing. The values above stay. The service's anonymous memory, the private weights
+and the state, was 11.46 GiB on node 0 and 11.39 GiB on node 1 after a start, and
+`numa_balancing` is 0, so the kernel does not move it later.
+
 ## Keeping this branch
 
 The branch is `main` with one commit on top. After `main` moves:
