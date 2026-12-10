@@ -134,6 +134,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   ([D49](decisions.md#d49)): a new session that begins like the one before goes back into
   what they share, and the log line (`journalctl --user -u q4asm`) says per request how many
   tokens came from the cache and how many the prompt shared.
+  Since build 946af80 it runs with `-L ~/.local/state/q4asm/requests`: every chat request
+  is saved there as it came, with the token ids of its prompt (`tools/ids_text.py` shows them
+  as text), so that real sessions can be read and replayed; at the traffic of 2026-12-10
+  that is about 100 MB a day, and nothing deletes the files.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
