@@ -144,6 +144,10 @@ different sockets.
   multiple of 4 KB apart.** The same field of eight tokens falls into the same sets. The
   batch job of the delta rule copies the keys, queries and values of at most seven tokens
   to its stack first, laid out so that none of them is 4 KB from the row being updated.
+- **Twelve threads on a socket, sixteen heads.** A job with one unit per head of linear
+  attention gives four threads two heads and eight threads one, and lasts as long as two.
+  The batch job of the delta rule hands out quarters of heads instead
+  ([D43](decisions.md#d43)).
 - **L3 is shared and inclusive, and its content is replaced in roughly a millisecond** while weights
   stream through it. Nothing the main thread keeps between two products can be assumed to
   be in a cache; the work between products is kept short for that reason.

@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D42), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D43), and those
 files own the numbers.
 
 ## Where it stands
@@ -11,10 +11,10 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 56.7 |
-| New code | 16.3 | 33.0 |
-| Turkish prose | 15.4 | 28.6 |
-| A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.8 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 57.1 |
+| New code | 16.3 | 33.4 |
+| Turkish prose | 15.4 | 28.9 |
+| A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
 | Prompt processing | 32 to 46 | 53 to 77 |
 | A prompt of 14,477 tokens | | 249 s (58 tokens/s) |
@@ -115,6 +115,11 @@ In the order they were made, each kept only after the same checks passed:
     often at its second and third drafts as at its first on code; a third draft is made
     while at least 80% of the first drafts were right lately: 1.5% more on new code, 0.7%
     on Turkish.
+15. **The delta rule of a batch in quarters of heads** ([D43](decisions.md#d43)). Its job
+    had one unit per head, 16 heads for the 12 threads of a socket, so it lasted as long
+    as two heads. Rows of a head do not depend on each other; with a quarter of a head as
+    the unit, 0.9 to 2.3% fewer cycles with drafts and for prompts, and 1.8 to 3.1%
+    more tokens per second through the server.
 
 ## What did not help
 
@@ -134,6 +139,8 @@ They are listed because the reasons are more useful than the attempts.
 | Prefetching the attention cache | nothing | the cost was a cache conflict, not latency |
 | The work per token of a token and its drafts as a job for all threads | nothing | waking 23 threads costs what the three short calls take |
 | Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
+| The delta rule of a single token in parts of heads | nothing | that job reads and writes 4 MB of state per block in about 95 microseconds, 44 GB/s; more units do not shorten it |
+| Bookkeeping of fixed shares on lines of their own, threads helping others only after a while ([D43](decisions.md#d43)) | plain decoding up to 1.3% faster, drafts 1.4 to 2.8% slower | in a batch's product a thread often finishes late, and helping at once is what balances it |
 | Q8_0 values stored so that the kernel needs no horizontal adds | nothing | the kernel is bound by the two ports for integer vector instructions, not by these adds |
 | Tiles of rows and groups of activations for large batches | slower | a run per activation over rows in the cache is already at the speed of the kernel |
 | Other thresholds for the drafts, after drafts became cheaper, and again with the new draft block | within the spread | more drafts gain on one text and lose on another |

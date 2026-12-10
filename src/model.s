@@ -1987,8 +1987,8 @@ lin_attn:
     sete al
     mov [rip+djb_all], rax
     lea rdi, [rip+delta_job_b]
-    mov esi, 16
-    mov edx, 16
+    mov esi, 16*DJB_S
+    mov edx, 16*DJB_S
     mov ecx, 1
     call pool_rows
     lea rdi, [rip+lin_p3]
@@ -2307,7 +2307,10 @@ delta_job:
 # workspaces do not fight for the same cache lines); between two groups the row goes
 # through its set.  When the batch does not keep every version (djb_all = 0), only the
 # version at the end of a group is written.
-# rdi = node (heads 16 node ..), rsi = first, rdx = end.
+# A head is DJB_S parts of 128 / DJB_S rows, as in delta_job.
+# rdi = node (heads 16 node ..), rsi = first part, rdx = end part (parts of a node: 16 DJB_S).
+.equ DJB_SL, 2
+.equ DJB_S, 1 << DJB_SL
 .equ DJB_G, 7                       # tokens per group: with the row, 8 slots of 512 bytes = 4 KiB,
                                     # so no q or k slot is 4 KiB from the row (store-to-load aliasing)
 .equ DJB_ROW, 0
@@ -2319,6 +2322,8 @@ delta_job:
 .equ DJB_G0, 4096+136               # first token of the group
 .equ DJB_LNT, 4096+144              # 1: the group's last version is not read again in this pass
 .equ DJB_SP, 4096+152
+.equ DJB_U, 4096+160                # the part
+.equ DJB_J0, 4096+168               # its first row
 .equ DJB_Q, 4608
 .equ DJB_V, 8192
 .equ DJB_OUT, 8192+3584
@@ -2368,10 +2373,17 @@ delta_job_b:
     sub rsp, DJB_FRAME+64
     and rsp, -64
     mov [rsp+DJB_SP], rax
-    shl rdi, 4
-    lea r12, [rsi+rdi]
+    shl rdi, 4+DJB_SL
+    add rsi, rdi
+    mov [rsp+DJB_U], rsi
     lea rbp, [rdx+rdi]
-10: mov qword ptr [rsp+DJB_G0], 0   # a head
+10: mov rax, [rsp+DJB_U]            # a part: head r12, rows DJB_J0 .. + 128 / DJB_S
+    mov r12, rax
+    shr r12, DJB_SL
+    and eax, DJB_S-1
+    shl eax, 7-DJB_SL
+    mov [rsp+DJB_J0], rax
+    mov qword ptr [rsp+DJB_G0], 0
 11: mov rax, [rsp+DJB_G0]           # a group of tokens of one sequence: r10 = its size
     lea rcx, [rip+tk_e]
     mov r10, [rcx+rax*8]
@@ -2385,6 +2397,9 @@ delta_job_b:
     add r13, [rip+djb_off]
     mov rdx, r12
     shl rdx, 16
+    add r13, rdx
+    mov rdx, [rsp+DJB_J0]
+    shl rdx, 9
     add r13, rdx
     mov [rsp+DJB_SRC], r13
     lea rcx, [rip+tk_e]
@@ -2436,7 +2451,7 @@ delta_job_b:
     inc r11
     cmp r11, r10
     jb 13b
-    xor ebx, ebx
+    mov rbx, [rsp+DJB_J0]
 20: mov r13, [rsp+DJB_SRC]          # a row: first from the set, then from the stack
     xor r11d, r11d
 21: mov rax, r11
@@ -2509,20 +2524,23 @@ delta_job_b:
     jb 21b
     add qword ptr [rsp+DJB_SRC], 512
     inc ebx
-    cmp ebx, 128
-    jb 20b
+    test ebx, 128/DJB_S-1
+    jnz 20b
     xor r11d, r11d
-30: mov rax, [rsp+DJB_G0]           # the outputs of the head to the workspaces
+30: mov rax, [rsp+DJB_G0]           # the outputs of the part to the workspaces
     add rax, r11
     imul rdi, rax, WS_SIZE
     add rdi, [rip+ws_base]
     mov rax, r12
     shl rax, 9
+    mov rcx, [rsp+DJB_J0]
     lea rdx, [rdi+rax+O_dout]
+    lea rdx, [rdx+rcx*4]
     mov r8, r11
     shl r8, 9
     lea rsi, [rsp+r8+DJB_OUT]
-    call djb_cp
+    lea rsi, [rsi+rcx*4]
+    call djb_cpr
     inc r11
     cmp r11, r10
     jb 30b
@@ -2531,8 +2549,10 @@ delta_job_b:
     mov [rsp+DJB_G0], rax
     cmp rax, [rip+bt]
     jb 11b
-    inc r12
-    cmp r12, rbp
+    mov rax, [rsp+DJB_U]
+    inc rax
+    mov [rsp+DJB_U], rax
+    cmp rax, rbp
     jb 10b
     sfence
     mov rsp, [rsp+DJB_SP]
@@ -2552,6 +2572,16 @@ djb_cp:
     cmp ecx, 512
     jb 1b
     ret
+# Copy the 512 / DJB_S bytes of a part from rsi to rdx.  Clobbers rcx, ymm0.
+djb_cpr:
+    xor ecx, ecx
+1:  vmovups ymm0, [rsi+rcx]
+    vmovups [rdx+rcx], ymm0
+    add ecx, 32
+    cmp ecx, 512/DJB_S
+    jb 1b
+    ret
+    .fill 15, 1, 0x90               # (layout: the code after this keeps its place mod 128)
 
 # Rotate the first 64 dims of a vector with a cos / sin table (SPEC.md 10).
 # rsi = vector, rax = table (cos[32], sin[32]).  Clobbers rcx, xmm0-xmm5.

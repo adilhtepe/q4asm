@@ -1160,3 +1160,44 @@ essay added): 32,768 rows lost 1.8% on new code and 2.9% on the close request, 1
 198-token Python answer that none of its texts was close to, 197 tokens are in 65,536
 rows, 193 in 32,768 and 185 in 16,384, and a token the head cannot propose breaks a chain
 of three drafts.
+
+<a id="d43"></a>**D43 - The delta rule of a batch in quarters of heads (2026-12-10, from the
+owner's request to close the gaps of a pass).** The batch job of the delta rule
+(`delta_job_b`, [D24](#d24)) had one unit per head: 16 heads for the 12 threads of a
+socket, so four threads walked two heads, eight walked one, and the job lasted as long as
+two heads. Row j of a head reads only row j of the state and the head's query, key, value,
+decay and beta, so the rows can be split without changing a bit. A unit is now a quarter
+of a head, 32 rows: 64 units for 12 threads. Each part copies the head's queries, keys and
+values of its tokens again (four times the copies, about 1.5 KB per token and head) and
+writes only its rows' outputs. The state checksums are equal in every run, and
+`make check` passes.
+
+Three rounds, the order of the builds turned by one each round, millions of cycles
+(medians): drafted code with `-M -F` 2.3% fewer, drafts of the file's own block 1.3%,
+Turkish with drafts 0.9% and 1.6% (`-M -F`), a 3,000-token prompt 1.2%. Plain decoding
+does not run the job (-1.4% in this run, +0.1% in another). Through the server, a fresh
+server each time, `-M -F` as the service runs, three rounds in turn: new code 32.8 to
+33.4 tokens/s, Turkish 28.4 to 28.9, the rewrite 55.4 to 57.1, a request close to an
+earlier answer 36.9 to 37.9, English prose 27.4 to 27.6; every round of the new build
+above every round of the old.
+
+Built first without it, the change moved the code after the job by 113 bytes, and plain
+decoding, which never runs the job, was 0.7% slower. Fifteen bytes of padding after the
+job keep the code after it where it was modulo 128 bytes; with them plain decoding is as
+before. Layout alone moves a workload by up to about 1% on this machine (E24 in the
+experiment log); a change smaller than that is not believed from one layout.
+
+The same split of the single-token job (`delta_job`, plain decoding) into halves,
+quarters and eighths changed nothing (0.0 to -0.1%): that job reads and writes 4 MB of
+state per block in about 95 microseconds (44 GB/s), and more units do not shorten it.
+
+Tried with it and not adopted: fixed shares ([D21](#d21)) without the traffic of their own
+bookkeeping. A job with nothing to do took 7 microseconds: the threads saw it after 0.4,
+but the main thread polled each share's done word on the line its owner's
+compare-and-swap writes, and each thread looked at the 11 other shares of its socket
+right after its own. With done words on lines of their own, one update per share, the
+main thread reading all of them at once, and threads helping others only after 30, 200
+or 2,000 idle rounds: plain decoding 0 to 1.3% faster, drafted code 1.4 to 1.8% slower;
+with the main thread also helping its socket, at once or after 5,000 cycles, both slower
+(1.2 to 2.8%). In a batch's product a thread often finishes late, and helping at once is
+what balances it; the cost of the empty job hides inside real ones.

@@ -26,10 +26,10 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 
 | Request (generation, tokens per second) | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 | 56.7 |
-| New code | 16.3 | 33.0 |
-| Turkish prose | 15.4 | 28.6 |
-| A task the server did before, in a new conversation | | 37.8 |
+| A 430-token file written again with one name changed | 23.3 | 57.1 |
+| New code | 16.3 | 33.4 |
+| Turkish prose | 15.4 | 28.9 |
+| A task the server did before, in a new conversation | | 37.9 |
 | Prompt processing | 32 to 46 | 53 to 77 |
 
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. The llama.cpp server
@@ -156,7 +156,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D42) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D43) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 
