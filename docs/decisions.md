@@ -1264,3 +1264,16 @@ the last row: both candidates as drafts when the first is flat and the second at
 below the 0.7% a change must show, for the largest change to the forward pass yet. Not
 built. With a dense model, or with drafts that read no weights of their own, the account
 would be different.
+
+<a id="d46"></a>**D46 - The prefetch distances and kind stay (2026-12-10).** Products run at
+77 to 82 GB/s by weight format in plain decoding (f32 77, Q4_K 79, Q5_K 77, Q6_K 82, the
+rearranged Q8_0 82; bf16 69, about 1.5% of a pass), against 91.5 GB/s for a program that
+only reads. The kernels ask for their weights ahead (`PF_D` 1536 bytes for Q8_0, `PF_K`
+768 for the K formats, [D20](#d20), [D22](#d22)). Two rounds in rotated order, plain
+decoding, drafted code with `-M -F` and a 3,000-token prompt: `PF_D` 1024 or 2304,
+`PF_K` 512 or 1152, and `prefetchnta` in place of `prefetcht0` all stay within 0.5% of the
+build as it is on the first two (the prompt's spread was larger: one slow run of the
+build as it is). The distance is not what separates a product from the bus: a product of
+2 MB pays its start and end (about 5 microseconds) on 22 of reading, and a large one runs
+at 84.7 GB/s even with its multiplies replaced by plain loads (`bench-mv`). What remains
+is the hand-out and end of the jobs ([D43](#d43), [D44](#d44)).

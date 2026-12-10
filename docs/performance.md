@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D45), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D46), and those
 files own the numbers.
 
 ## Where it stands
@@ -144,6 +144,7 @@ They are listed because the reasons are more useful than the attempts.
 | The work per token of a token and its drafts as a job for all threads | nothing | waking 23 threads costs what the three short calls take |
 | Shared words of the pool moved once more, by which thread reads them together | 0.1 to 0.2% | what the layout could give, it had given |
 | The delta rule of a single token in parts of heads | nothing | that job reads and writes 4 MB of state per block in about 95 microseconds, 44 GB/s; more units do not shorten it |
+| Other prefetch distances for the kernels (Q8_0 1024 or 2304 bytes, K formats 512 or 1152) and `prefetchnta` ([D46](decisions.md#d46)) | within 0.5% | a product is slower than the bus by its start and end, not by when it asks for its weights |
 | A second branch of drafts: the draft head's second candidate verified beside the first ([D45](decisions.md#d45)) | not built: at most 0.6% by a count of its hits | a position costs a third of a pass, since each token reads its own experts |
 | The weighted sum of the experts and the combine of the mixer done by the threads that compute the rows of bo ([D44](decisions.md#d44)) | prompts 0.7 to 1.0% slower, a single token not faster | in a batch the products are arithmetic, and work added to them lengthens them |
 | Bookkeeping of fixed shares on lines of their own, threads helping others only after a while ([D43](decisions.md#d43)) | plain decoding up to 1.3% faster, drafts 1.4 to 2.8% slower | in a batch's product a thread often finishes late, and helping at once is what balances it |
