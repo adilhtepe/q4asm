@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D48), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D49), and those
 files own the numbers.
 
 ## Where it stands
@@ -128,6 +128,10 @@ In the order they were made, each kept only after the same checks passed:
     as often; the experts read a third fewer bytes but take as long, since in a prompt
     every product is bound by arithmetic. Prompts 1.2-1.8% faster, a prompt of 17,327
     tokens through the server in 240 s (72 tokens/s, 70 before).
+18. **Checkpoints spread over the whole sequence** ([D49](decisions.md#d49)). Not a faster
+    pass: a new conversation that begins like an earlier long one goes back into what they
+    share instead of processing it again, where only the last 4,000 tokens of a long
+    prompt had checkpoints.
 
 ## What did not help
 

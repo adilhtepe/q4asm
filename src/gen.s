@@ -13,6 +13,7 @@
 .equ PK_STATE, PK_CKAGE + N_CK*8    # its committed state; then (pk_ck) the N_CK checkpoints
                                     # and (pk_ctx) the caches indexed by position
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
+.equ CK_KEEP, 4                     # the most recent checkpoints, which always stay (ck_victim)
 
 .section fdata,"aw",@progbits       # per fiber, see fiber.s: the settings of a request
 .balign 8
@@ -214,29 +215,26 @@ gen_reset:
     rep stosq
     ret
 
-# Save the committed state as a checkpoint at the current position; the oldest one is
-# replaced.  Clobbers rax, rcx, rdx, rsi, rdi, r8.
+# Save the committed state as a checkpoint at the current position: in the slot of this
+# position, else a free one, else the one chosen by ck_victim.  Clobbers rax, rcx, rdx, rsi,
+# rdi, r8.
 ck_take:
     lea rsi, [rip+ck_pos]
     lea rdi, [rip+ck_age]
     mov rax, [rip+seq_n]
-    xor edx, edx                    # slot to use: this position again, a free one, the oldest
-    mov r8, -1
     xor ecx, ecx
 1:  cmp [rsi+rcx*8], rax
     je 3f
-    cmp qword ptr [rsi+rcx*8], -1
-    jne 2f
-    mov edx, ecx
-    xor r8d, r8d
-2:  cmp [rdi+rcx*8], r8
-    jae 4f
-    mov r8, [rdi+rcx*8]
-    mov edx, ecx
-4:  inc ecx
+    inc ecx
     cmp ecx, N_CK
     jb 1b
-    mov ecx, edx
+    xor ecx, ecx
+2:  cmp qword ptr [rsi+rcx*8], -1
+    je 3f
+    inc ecx
+    cmp ecx, N_CK
+    jb 2b
+    call ck_victim
 3:  mov [rsi+rcx*8], rax
     mov rax, [rip+ck_clock]
     inc rax
@@ -246,6 +244,69 @@ ck_take:
     imul rdi, rcx
     add rdi, [rip+ck_mem]
     jmp state_save
+
+# The checkpoint that gives way when all are in use -> ecx.  The CK_KEEP most recent ones
+# stay (the end of the last prompt is where the next request most likely continues or
+# parts); of the others, the one whose loss leaves the smallest gap between the
+# checkpoints before and after it.  So the checkpoints spread over the whole sequence, and
+# a new conversation that begins like an earlier long one (the same system prompt and
+# tools) goes back to a checkpoint near the end of what they share, where dropping the
+# oldest kept only the last 4,000 tokens of a long prompt (D49).  The latest checkpoint
+# by position always stays.  rsi = ck_pos, rdi = ck_age, all slots in use.
+# Clobbers rdx, r8.
+ck_victim:
+    push rbx
+    push r9
+    push r10
+    push r11
+    push r12
+    mov r12, -1                     # smallest gap so far
+    xor edx, edx                    # its slot
+    xor ecx, ecx
+1:  mov r8, [rdi+rcx*8]             # newer checkpoints than this one
+    xor r9d, r9d
+    xor ebx, ebx
+2:  cmp [rdi+rbx*8], r8
+    jbe 3f
+    inc r9
+3:  inc ebx
+    cmp ebx, N_CK
+    jb 2b
+    cmp r9, CK_KEEP
+    jb 8f
+    mov r8, [rsi+rcx*8]             # its neighbours by position
+    xor r10d, r10d                  # before it (or the start)
+    mov r11, -1                     # after it (or none)
+    xor ebx, ebx
+4:  mov r9, [rsi+rbx*8]
+    cmp r9, r8
+    jae 5f
+    cmp r9, r10
+    cmova r10, r9
+    jmp 6f
+5:  je 6f
+    cmp r9, r11
+    cmovb r11, r9
+6:  inc ebx
+    cmp ebx, N_CK
+    jb 4b
+    cmp r11, -1
+    je 8f
+    sub r11, r10
+    cmp r11, r12
+    jae 8f
+    mov r12, r11
+    mov edx, ecx
+8:  inc ecx
+    cmp ecx, N_CK
+    jb 1b
+    mov ecx, edx
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop rbx
+    ret
 
 # Go back to the latest checkpoint at or before position rdi; later checkpoints are
 # dropped.  Without one the sequence is reset.  Returns rax = the new length of the

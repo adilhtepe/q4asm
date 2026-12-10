@@ -69,6 +69,7 @@ max_new: .space 8
 n_new: .space 8
 .balign 8
 n_cached: .space 8
+n_shared: .space 8                  # tokens the prompt has in common with the sequence it continues
 .equ STOP_N, 4                      # stop strings of a request that are used
 .equ STOP_L, 256                    # bytes of each
 .balign 8
@@ -2519,7 +2520,8 @@ chat_complete:
     mov [rip+n_resumed], rax
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence that was left
     jmp 100b
-11: cmp rbx, [rip+seq_n]            # the cache must be a prefix of the prompt ...
+11: mov [rip+n_shared], rbx
+    cmp rbx, [rip+seq_n]            # the cache must be a prefix of the prompt ...
     jne 12f
     cmp rbx, [rip+n_ids]            # ... and when it is all of it, its logits must be there
     jb 13f
@@ -2752,6 +2754,10 @@ log_request:
     call rb_cstr
     mov rax, [rip+n_cached]
     call rb_u64
+    lea rsi, [rip+lit57s]
+    call rb_cstr
+    mov rax, [rip+n_shared]
+    call rb_u64
     lea rsi, [rip+lit57]
     call rb_cstr
     mov rax, [rip+t_prompt]
@@ -2962,7 +2968,8 @@ lit53: .asciz ",\"prompt_tokens_details\":{\"cached_tokens\":"
 lit54: .asciz "}}"
 lit55: .asciz "q4asm: prompt "
 lit56: .asciz " tokens ("
-lit57: .asciz " cached) in "
+lit57s: .asciz " cached of "
+lit57: .asciz " shared) in "
 lit58: .asciz " ms; generated "
 lit59: .asciz " tokens in "
 lit60: .asciz " ms = "
@@ -2970,3 +2977,5 @@ lg_resumed: .asciz "       went back to a kept sequence of "
 lg_tokens: .asciz " tokens\n"
 lit61: .asciz "."
 lit62: .asciz " tokens/s\n"
+.text
+.skip 100, 0xcc                     # keeps the code of the files after this one where it was measured (D49)

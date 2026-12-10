@@ -346,6 +346,25 @@ cached = rB2["usage"]["prompt_tokens_details"]["cached_tokens"]
 case("the second conversation comes back as well",
      cached >= rB1["usage"]["prompt_tokens"] - 8, "%d cached of %d" % (cached, rB2["usage"]["prompt_tokens"]))
 
+# ---- a new conversation that begins like an earlier long one -----------------------------------
+# The same system prompt, then a long document (more than the 16 checkpoints of 256 tokens
+# cover), then a new conversation with that system prompt only: it goes back to a checkpoint
+# inside the system prompt (D49), where the oldest checkpoints used to be dropped first.
+docS = " ".join("Rule %d: a crate of class %d goes to shelf %d." % (i, 2 * i + 3, 5 * i % 31) for i in range(110))
+docC = " ".join("Line %d: the gauge on tank %d reads %d bar." % (i, 6 * i + 1, 9 * i % 37) for i in range(250))
+kC1 = {"messages": [{"role": "system", "content": docS},
+                    {"role": "user", "content": docC + "\n\nWhat does the gauge of line 4 read? Answer with the number."}],
+       "temperature": 0, "max_tokens": 8}
+rC1 = chat(kC1)                     # about 7,100 tokens: a minute and a half
+kD1 = {"messages": [{"role": "system", "content": docS},
+                    {"role": "user", "content": "Which shelf takes a crate of class 9? Answer with the number."}],
+       "temperature": 0, "max_tokens": 8}
+rD1 = chat(kD1)
+cached = rD1["usage"]["prompt_tokens_details"]["cached_tokens"]
+case("a new conversation with the system prompt of a long one goes back into it",
+     rC1["usage"]["prompt_tokens"] > 6000 and cached >= 1024 and cached < rD1["usage"]["prompt_tokens"],
+     "%d cached of %d, the long one %d" % (cached, rD1["usage"]["prompt_tokens"], rC1["usage"]["prompt_tokens"]))
+
 # ---- a second connection while a request runs --------------------------------------------------
 import threading
 import time

@@ -1326,3 +1326,32 @@ several percent: the same slots placed last, after all other static data, made t
 8% and copy drafts 3% slower, and on huge pages of their own 2% and 3.5% slower, with
 plain decoding 5% slower. They stay where they were. And the experts of a prompt are not
 where its time could be won by reading less: all its products are bound by arithmetic.
+
+<a id="d49"></a>**D49 - Checkpoints spread over the whole sequence (2026-12-10, the owner's
+choice: long prompts).** The server's own timings (durations and token counts, no
+content) of the agent framework's sessions on 2026-12-08: new sessions of 40,000 to 48,000
+tokens took 600 to 740 s each, and found 0 or 3,072 tokens in the cache. A prompt that
+shares only a part of a sequence goes back to a state checkpoint inside the common part;
+one is taken every 256 tokens of a prompt and one at its end, and of the 16 kept the
+oldest gave way. After a prompt of 48,000 tokens the checkpoints covered only its last
+4,000, so a new session could not go back into the system prompt and tools it shares with
+the session before.
+
+Now `ck_victim` chooses which checkpoint gives way: the four most recent stay (the end of
+the last prompt is where the next request most likely continues, or parts when the
+template drops the reasoning of the last answer); of the others, the one whose loss
+leaves the smallest gap between its neighbours. The twelve spread over the sequence. In a
+simulation of the rule, after a prompt of 48,165 tokens a new session that shares the
+first 11,600 goes back to position 9,984 instead of 0; after five more turns of 3,600
+tokens, still to 9,984. T-SRV has the case: after a conversation of 7,100 tokens, a new
+one with its system prompt (about 2,100 tokens) took 2,048 from the cache, where the build
+before took none (with the first version of the case, 2.4 s instead of 28.3 s). Results
+are the same bit for bit: going back to a checkpoint was already the path of every
+request that parts from the sequence. The log line now also says how many tokens the
+prompt shared with the sequence (`(2048 cached of 2140 shared)`), so the framework's
+sessions show how much there is to gain without anything of their content.
+
+Whether the framework's sessions begin alike (a system prompt with the date or a session
+id near its start would not) is not known yet; the log line will tell. The code after
+`chat.s` keeps its place modulo 256 bytes (100 bytes of padding at the end of that file):
+a shift of the code had moved speeds by about 1% before ([D43](#d43)).

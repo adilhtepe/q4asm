@@ -36,6 +36,7 @@ Owner's goal: [D7](decisions.md#d7).
 | the delta rule of a batch in quarters of heads ([D43](decisions.md#d43)) | generation 33.4 on new code, 28.9 on Turkish, 57.1 on the rewrite, 37.9 on a request close to an earlier answer (2026-12-10; 32.8, 28.4, 55.4 and 36.9 before, in the same runs) |
 | the feed-forward half's work for a single token beside the shared expert's products ([D44](decisions.md#d44)) | plain decoding 124 million cycles a token, 22 passes/s (127 before, in the same runs); with drafts and prompts unchanged (2026-12-10) |
 | prompt batches of 128 ([D48](decisions.md#d48)) | a prompt of 17,327 tokens through the server in 238-243 s, 72 tokens/s (246 s, 70 before); generation unchanged (2026-12-10) |
+| checkpoints spread over the whole sequence ([D49](decisions.md#d49)) | a new conversation with the system prompt of an earlier one of 9,735 tokens: 2,048 of 2,154 tokens from the cache, none before (2.4 s instead of 28.3 s; 2026-12-10) |
 
 Where a token's time goes now (millions of cycles, about 147 in total): hyper-connection
 mixers 21, linear attention 50, full attention 12, feed-forward 40-46, output layer 15.

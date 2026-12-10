@@ -101,7 +101,12 @@ Points worth knowing:
 - **Prefix reuse.** The token sequence and the model state of the last request are kept.
   A prompt that continues it processes only the new tokens. A prompt that shares only a
   part goes back to a state checkpoint inside the common part: one is saved every 256
-  tokens of a prompt and one at its end, and the 16 most recent are kept.
+  tokens of a prompt and one at its end. Sixteen are kept: the four most recent, and twelve
+  spread over the whole sequence, so that a new conversation that begins like an earlier
+  long one (the same system prompt and tools) goes back to a checkpoint near the end of
+  what they share ([D49](decisions.md#d49)). The server's log line gives, per request, the
+  tokens taken from the cache and the tokens the prompt shared with the sequence it went
+  on from.
 - **Several conversations.** A prompt that would overwrite 256 tokens or more of the
   current sequence belongs to another conversation. The current sequence is then kept:
   its tokens, its state, its checkpoints and its part of the attention caches are copied
