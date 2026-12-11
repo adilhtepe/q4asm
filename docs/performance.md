@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D60), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D61), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 77 |
-| A prompt of 17,327 tokens ([D48](decisions.md#d48)) | | 240 s (72 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 79 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61)) | | 218 s (79 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -184,6 +184,11 @@ In the order they were made, each kept only after the same checks passed:
     chunk waits for the others with nothing to gain: 6% of a prompt. The last chunks of
     such a job now shrink to a quarter, so the threads end closer together: prompts 1.1%
     faster.
+30. **Small matrices of a batch in one piece a thread** ([D61](decisions.md#d61)). What
+    [D59](decisions.md#d59) found for the float matrices holds for every matrix below
+    4 MB: its fixed shares come in parts of two or three rows, and each part took the
+    128 activations of the batch (300 KB) through the caches again. One chunk a thread
+    instead: prompts 2.3% faster.
 
 ## What did not help
 

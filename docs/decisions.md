@@ -1688,3 +1688,33 @@ eighth 105,717; a 32nd and at least an eighth 106,926; a 64th and at least an ei
 rounds, order turning, against [D59](#d59)'s build: the prompt 106,239 against 107,451
 (-1.1%; 105,778 to 106,325 against 107,204 to 107,451), with 100 tokens after it -1.2%,
 drafted code and plain decoding 0.0%.
+
+<a id="d61"></a>**D61 - Small matrices of a batch in one piece a thread (2026-12-11, the owner's goal:
+until no improvement is left).** [D59](#d59) gave the float matrices of a prompt batch out
+as one chunk a thread, because a part of a fixed share was one or two rows and each part
+went through all activations of the batch. The same holds for every matrix below 4 MB
+(`mv_static`): the keys and values of attention, the shared expert, the stream mixers'
+down and up matrices, 1 to 2 MB of Q8_0 each. A share of 21 rows of 2 KB comes in eight
+parts of two or three rows; a part is 90 thousand cycles of arithmetic with 128
+activations, and for it the 128 quantized activations, 300 KB, come through the caches
+once more.
+
+The rule of [D59](#d59) now reads without the kernel: a product with 16 or more
+activations a segment is given out as one chunk a thread (not more rows than stay in
+the second-level cache, as before), with the guided end of [D60](#d60). A round of
+drafts, two to sixteen activations, keeps the fixed shares: its activations fit the
+caches, and its small products gain from the parts ([D59](#d59)'s first form).
+
+One run each on the 2,700-token prompt, in alternation: 104,222 and 103,950 million
+cycles against 106,098 and 105,716; the Q8_0 products 53,023 and 52,849 against 54,828
+and 54,702. Three rounds, order turning, against [D60](#d60)'s build: the prompt 104,324
+against 106,802 (-2.3%; 103,953 to 104,513 against 106,003 to 107,061), with 100 tokens
+after it -1.6%, drafted code -0.2%, plain decoding 0.0%; the state the same. With D59 and
+D60 a prompt is 3.9% faster than this morning (108,555). Through the server, the prompt
+of 17,327 tokens of [D48](#d48) (`tests/bench_long.py 8197 60000`, one run): 218.1 s,
+79.4 tokens per second, where it was 238 to 243 s.
+
+Tried on top and left out: the guided end for every chunked job of a batch of 16 tokens
+or more, the experts' job too (which has about 11 activations a segment and so falls
+outside the rule): 106,045 and 103,233 against 104,181 and 105,226 in alternation,
+nothing that shows.
