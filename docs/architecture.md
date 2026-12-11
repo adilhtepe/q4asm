@@ -235,7 +235,9 @@ of the pools for the indexer's queries (`score_job`), the scores of the cells ea
 attends to, and the sum of their values. The first reads every pooled key of the context
 once and holds it against the queries of 8 tokens at a time, which `full_attn` has laid
 side by side for it, the four heads of a score computed together
-([D26](decisions.md#d26), [D66](decisions.md#d66)).
+([D26](decisions.md#d26), [D66](decisions.md#d66)). The last gathers a slice of the
+values of the token's cells, converts 64 cells at a time to floats and adds them up for
+two heads together ([D67](decisions.md#d67)).
 
 ### The worker thread
 

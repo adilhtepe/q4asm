@@ -218,6 +218,14 @@ In the order they were made, each kept only after the same checks passed:
     four heads together: the job takes a third of what it took, and a prompt of 4,330
     tokens at the end of a conversation of 65,000 to 72,000 is 4.5% faster (76 tokens a
     second).
+36. **The sum of the values, two heads a pass** ([D67](decisions.md#d67)). A 256-bit load
+    takes a cycle on this processor, so a float sum with an operand in memory is bound
+    by what it loads, not by the multiplier. The weighted sum of the values in attention
+    converted its half floats inside the sum, once for each of 8 heads; converted once
+    and added up for two heads together it takes half the cycles (4.5 a cell and head
+    where it took 9.2). A long prompt in a long context another 2.1% faster,
+    generation there 0.7 to 1.3% (38.4 tokens a second with drafts at temperature 0),
+    a prompt of 2,700 tokens 1.1%.
 
 ## What did not help
 

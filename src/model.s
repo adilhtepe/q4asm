@@ -254,6 +254,7 @@ WSF logits, VOCAB_MAX*4
 .equ PAD_FOL, 44
 .equ PAD_QS, 8
 .equ PAD_SC, 91
+.equ PAD_V, 156
 .equ PAD_EMB, 134
 .equ PAD_PLE, 21
 .macro TLOOP
@@ -3677,7 +3678,16 @@ attn_soft_job:
 
 # Job 3: weighted sum of V and the output gate.  Row = token * 8 + slice of 32 of the 256
 # dimensions; the 8 heads of the group one after the other, each over the cells in order.
+# The slices are converted to f32 once, VC cells at a time, and the 8 heads take their
+# sums over those cells from there, two heads at a time: what binds such a sum on this
+# processor is the 32 bytes a cycle it loads, and the two heads share the loads of the
+# values.  (Converted inside the sum, once for each head: 9.2 cycles a cell and head;
+# this way 4.5.)
 # rdi = group, rsi = first row, rdx = end row.
+.equ VC, 64                         # cells converted at a time (8 KB as f32)
+.equ VF_CV, SEL_MAX*64              # in the frame: the slice of every cell (f16), the f32
+.equ VF_ACC, VF_CV+VC*128           # of VC cells, the 4 sums of each of the 8 heads,
+.equ VF_L, VF_ACC+1024              # then: row, end, group, the stack pointer
 attn_v_job:
     push rbx
     push rbp
@@ -3685,11 +3695,14 @@ attn_v_job:
     push r13
     push r14
     push r15
-    sub rsp, SEL_MAX*64+24          # the slice of every cell (f16), then: row, end, group
-    mov [rsp+SEL_MAX*64], rsi
-    mov [rsp+SEL_MAX*64+8], rdx
-    mov [rsp+SEL_MAX*64+16], rdi
-1:  mov rax, [rsp+SEL_MAX*64]
+    mov rax, rsp
+    sub rsp, VF_L+32
+    and rsp, -64
+    mov [rsp+VF_L+24], rax
+    mov [rsp+VF_L], rsi
+    mov [rsp+VF_L+8], rdx
+    mov [rsp+VF_L+16], rdi
+1:  mov rax, [rsp+VF_L]
     mov r12, rax
     and r12d, 7
     shl r12, 7                      # byte offset of the slice in the 256 f32 of a head
@@ -3700,7 +3713,7 @@ attn_v_job:
     mov r8, rax                     # workspace of the token
     mov rbp, [r8+O_nsel]
     lea r10, [r8+O_sel]
-    mov r13, [rsp+SEL_MAX*64+16]
+    mov r13, [rsp+VF_L+16]
     mov r9, r13
     shl r9, 9
     lea rax, [rip+tk_sb]
@@ -3724,72 +3737,136 @@ attn_v_job:
     shl rax, 10                     # passes below would fetch every cell 8 times.
     vmovups ymm0, [rax+r9]
     vmovups ymm1, [rax+r9+32]
-    vmovups [rdx], ymm0
-    vmovups [rdx+32], ymm1
+    vmovaps [rdx], ymm0
+    vmovaps [rdx+32], ymm1
     add rdx, 64
     inc rbx
     cmp rbx, rbp
     jb 9b
-    mov r13d, 8
-2:  vxorps ymm4, ymm4, ymm4
-    vxorps ymm5, ymm5, ymm5
-    vxorps ymm6, ymm6, ymm6
-    vxorps ymm7, ymm7, ymm7
-    xor ebx, ebx
-    mov rax, rsp
-3:  vbroadcastss ymm1, dword ptr [r11+rbx*4]
-    vcvtph2ps ymm2, xmmword ptr [rax+0]
-    vmulps ymm2, ymm2, ymm1
-    vaddps ymm4, ymm4, ymm2
-    vcvtph2ps ymm2, xmmword ptr [rax+16]
-    vmulps ymm2, ymm2, ymm1
-    vaddps ymm5, ymm5, ymm2
+    vxorps ymm0, ymm0, ymm0
+    xor eax, eax
+7:  vmovaps [rsp+VF_ACC+rax], ymm0
+    add eax, 32
+    cmp eax, 1024
+    jb 7b
+    xor r9d, r9d                    # first cell of the chunk
+6:  lea r10, [r9+VC]
+    cmp r10, rbp
+    cmova r10, rbp                  # its end
+    mov rax, r9
+    shl rax, 6
+    add rax, rsp
+    lea rdx, [rsp+VF_CV]
+    mov rcx, r9
+5:  vcvtph2ps ymm0, xmmword ptr [rax]
+    vcvtph2ps ymm1, xmmword ptr [rax+16]
     vcvtph2ps ymm2, xmmword ptr [rax+32]
-    vmulps ymm2, ymm2, ymm1
-    vaddps ymm6, ymm6, ymm2
-    vcvtph2ps ymm2, xmmword ptr [rax+48]
-    vmulps ymm2, ymm2, ymm1
-    vaddps ymm7, ymm7, ymm2
+    vcvtph2ps ymm3, xmmword ptr [rax+48]
+    vmovaps [rdx], ymm0
+    vmovaps [rdx+32], ymm1
+    vmovaps [rdx+64], ymm2
+    vmovaps [rdx+96], ymm3
     add rax, 64
+    add rdx, 128
+    inc rcx
+    cmp rcx, r10
+    jb 5b
+    mov rsi, r11                    # weights of the first head of a pair
+    lea rdi, [rsp+VF_ACC]           # its sums
+    mov r8d, 4
+4:  vmovaps ymm8, [rdi]
+    vmovaps ymm9, [rdi+32]
+    vmovaps ymm10, [rdi+64]
+    vmovaps ymm11, [rdi+96]
+    vmovaps ymm12, [rdi+128]
+    vmovaps ymm13, [rdi+160]
+    vmovaps ymm14, [rdi+192]
+    vmovaps ymm15, [rdi+224]
+    lea rax, [rsp+VF_CV]
+    mov rbx, r9
+3:  vbroadcastss ymm4, dword ptr [rsi+rbx*4]
+    vbroadcastss ymm5, dword ptr [rsi+rbx*4+SEL_MAX*4]
+    vmovaps ymm0, [rax]
+    vmovaps ymm1, [rax+32]
+    vmovaps ymm2, [rax+64]
+    vmovaps ymm3, [rax+96]
+    vmulps ymm6, ymm0, ymm4
+    vaddps ymm8, ymm8, ymm6
+    vmulps ymm7, ymm1, ymm4
+    vaddps ymm9, ymm9, ymm7
+    vmulps ymm6, ymm2, ymm4
+    vaddps ymm10, ymm10, ymm6
+    vmulps ymm7, ymm3, ymm4
+    vaddps ymm11, ymm11, ymm7
+    vmulps ymm6, ymm0, ymm5
+    vaddps ymm12, ymm12, ymm6
+    vmulps ymm7, ymm1, ymm5
+    vaddps ymm13, ymm13, ymm7
+    vmulps ymm6, ymm2, ymm5
+    vaddps ymm14, ymm14, ymm6
+    vmulps ymm7, ymm3, ymm5
+    vaddps ymm15, ymm15, ymm7
+    add rax, 128
     inc rbx
-    cmp rbx, rbp
+    cmp rbx, r10
     jb 3b
-    vmovups ymm0, [r14+0]
+    vmovaps [rdi], ymm8
+    vmovaps [rdi+32], ymm9
+    vmovaps [rdi+64], ymm10
+    vmovaps [rdi+96], ymm11
+    vmovaps [rdi+128], ymm12
+    vmovaps [rdi+160], ymm13
+    vmovaps [rdi+192], ymm14
+    vmovaps [rdi+224], ymm15
+    add rsi, 2*SEL_MAX*4
+    add rdi, 256
+    dec r8d
+    jnz 4b
+    mov r9, r10
+    cmp r9, rbp
+    jb 6b
+    lea r12, [rsp+VF_ACC]
+    mov r13d, 8
+2:  vmovups ymm0, [r14+0]
     vxorps ymm0, ymm0, [rip+v_sign]
     call vexp8
     vaddps ymm0, ymm0, [rip+v_one]
+    vmovaps ymm4, [r12]
     vdivps ymm0, ymm4, ymm0
     vmovups [r15+0], ymm0
     vmovups ymm0, [r14+32]
     vxorps ymm0, ymm0, [rip+v_sign]
     call vexp8
     vaddps ymm0, ymm0, [rip+v_one]
-    vdivps ymm0, ymm5, ymm0
+    vmovaps ymm4, [r12+32]
+    vdivps ymm0, ymm4, ymm0
     vmovups [r15+32], ymm0
     vmovups ymm0, [r14+64]
     vxorps ymm0, ymm0, [rip+v_sign]
     call vexp8
     vaddps ymm0, ymm0, [rip+v_one]
-    vdivps ymm0, ymm6, ymm0
+    vmovaps ymm4, [r12+64]
+    vdivps ymm0, ymm4, ymm0
     vmovups [r15+64], ymm0
     vmovups ymm0, [r14+96]
     vxorps ymm0, ymm0, [rip+v_sign]
     call vexp8
     vaddps ymm0, ymm0, [rip+v_one]
-    vdivps ymm0, ymm7, ymm0
+    vmovaps ymm4, [r12+96]
+    vdivps ymm0, ymm4, ymm0
     vmovups [r15+96], ymm0
-    add r11, SEL_MAX*4
+    add r12, 128
     add r14, 2048
     add r15, 1024
     dec r13d
     jnz 2b
-    mov rax, [rsp+SEL_MAX*64]
+    mov rax, [rsp+VF_L]
     inc rax
-    mov [rsp+SEL_MAX*64], rax
-    cmp rax, [rsp+SEL_MAX*64+8]
+    mov [rsp+VF_L], rax
+    cmp rax, [rsp+VF_L+8]
     jb 1b
     vzeroupper
-    add rsp, SEL_MAX*64+24
+    mov rsp, [rsp+VF_L+24]
     pop r15
     pop r14
     pop r13
@@ -3797,6 +3874,7 @@ attn_v_job:
     pop rbp
     pop rbx
     ret
+.skip PAD_V, 0xcc                   # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # PLE table lookup (SPEC.md 7.1, 7.2) for the token of the current TLOOP step: the n-gram
 # hash of the token and its two predecessors selects 16 rows of per_layer_token_embd

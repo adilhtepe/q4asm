@@ -50,6 +50,15 @@ waits for memory most of the time; the kernel uses that for a batch and multipli
 piece of a row with up to four activations while it is there
 ([D24](decisions.md#d24)).
 
+**A 256-bit load takes a cycle.** The two load ports carry 16 bytes each, so the
+processor loads 32 bytes a cycle, as one `ymm` or two `xmm`. A float sum that takes one
+operand of every product from memory and loads the other as well (a row times a vector)
+does two loads a product and runs at half of what the multiplier allows; it comes close
+to the multiplier only where several products share a load: one activation with two
+rows, one piece of a key with four heads, the values of a cell with two heads
+([D59](decisions.md#d59), [D66](decisions.md#d66), [D67](decisions.md#d67)). The
+integer kernels load 16 bytes a product and are bound by the multiplier first.
+
 **No fused multiply-add.** Sums are a multiply followed by an add, in a fixed order. That
 order is part of the result: batches, speculative decoding and the single-token path give
 the same logits bit for bit only because every path adds in the same order

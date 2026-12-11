@@ -1870,3 +1870,51 @@ workloads (contexts of at most 2,800 tokens, where the indexer has few pools to 
 drafted code 0.0%, plain decoding -0.2%, 100 tokens after a prompt -0.3%, the prompt
 -0.2%. Through the server, the prompt of 17,327 tokens of [D48](#d48), one run each: 213.6 s
 (81.1 tokens a second) against 219.8 s (78.8).
+
+<a id="d67"></a>**D67 - The sum of the values, converted once and two heads a pass (2026-12-12, the same
+goal).** After [D66](#d66) the largest piece of attention on a long context that is not a
+product with weights was the weighted sum of the values (`attn_v_job`): for a token, 2,051
+cells of the cache, 8 heads that share one V, a slice of 32 dimensions a row of the job.
+It gathered the half floats of the slice and then went over the cells once for each head,
+converting them inside the sum: 4 conversions, 4 products and 4 additions a cell.
+
+A timer inside the jobs and a small program with the kernels alone on one core (weights
+in the first-level cache) gave the reading. This processor loads 32 bytes a cycle: a
+256-bit load takes both halves of its two load ports, so a sum with one operand in memory
+a product is bound by its loads as soon as anything else is loaded with it, not by the
+multiplier; and a conversion from half floats costs about a cycle too. The kernels alone:
+9.2 cycles for a cell and head of the sum as it was, 5.7 with the slice converted once
+to floats and the heads from there, 4.5 with two heads a pass (the two share the loads
+of the values: 5 loads for 8 products where 5 served 4), where the multiplier alone
+would allow 4.
+
+So the job now converts the slices of 64 cells at a time into floats on its stack and
+adds them up for two heads together, the sums of the 8 heads kept beside them between
+the chunks of cells. Every head still adds its cells in order, each product as it was:
+the state is the same (a prompt of 8,100 tokens, the suite).
+
+Three rounds, order turning, the long prompts of [D66](#d66): 55,814 ms against 56,997
+(-2.1%; 55,415 to 56,552 against 56,191 to 57,301), attention 25,875 against 28,482
+million cycles; with the conversion alone it was 55,990 (attention 26,385).
+
+Generation in those contexts, three rounds: with the framework's sampling 42,804 ms for the 1,510 tokens
+against 43,116 (-0.7%; 42,729 to 42,858 against 42,941 to 43,280), the same answers;
+plain decoding there 16,215 ms against 16,347 (-0.8%); with drafts at temperature 0, two
+rounds, 8,442 ms against 8,552 (-1.3%), 38.4 tokens a second where it was 37.9. The
+standard workloads, whose contexts of at most 2,800 tokens take the same sum over every
+cell: the prompt -1.1%, 100 tokens after a prompt -1.5%, plain decoding -0.2%, drafted
+code +0.05%. Through the server, the prompt of 17,327 tokens, two runs each: 210.1 and
+214.5 s against 214.2 and 223.3.
+
+Tried with the same reading and left out. The delta rule of a batch
+(`delta_job_b`, 2.7% of a long prompt and 5.7% of generation) reads a row twice for a
+token, once for its product with k and once to update it; taking the next token's
+product inside the update (64 loads a row and token instead of 80) changed nothing in
+three rounds, prompts 55,927 ms against 55,841 and generation 42,696 against 42,770:
+that job waits for its rows from memory and for its stores. Float rows of a batch four
+at a time instead of two (10 loads for 8 products instead of 12): the kernel 3.3% faster
+by its own timer, 0.1% of a prompt. The scores of the cells (`attn_score_job`) are at
+their bound, 320 loads for the 256 products of a cell and group; converting its keys
+inside the first pass would save 5% of it by the kernel alone, 0.15% of a prompt, and
+was not built. The integer kernels of the weights load 16 bytes at a time and are bound
+by the multiplier ([D24](#d24)).
