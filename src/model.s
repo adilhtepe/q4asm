@@ -248,6 +248,7 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
+.equ PAD_FOL, 44
 .equ PAD_QS, 56
 .equ PAD_EMB, 134
 .equ PAD_PLE, 21
@@ -436,6 +437,7 @@ ws_size:    .quad WS_SIZE
 o_logits:   .quad O_logits
 
 .text
+.globl mtp_follow
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
 .globl fwd_batch2, model_swap
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
@@ -886,6 +888,8 @@ tl_dst: .space 8
 tl_src: .space 8
 tl_len: .space 8
 tl_half: .space 8
+mtp_bits: .space 8                   # one bit per token: the draft head holds it
+mtp_dynp: .space 8                   # mtp_follow: the next of its rows
 .text
 tab_local:
     push rbx
@@ -1006,6 +1010,7 @@ mtp_head_init:
     shr rdi, 3
     call alloc
     mov r13, rax
+    mov [rip+mtp_bits], rax
     xor r14d, r14d                  # ids taken
     mov rdi, [rip+mtp_list]
     test rdi, rdi
@@ -1098,6 +1103,69 @@ mtp_head_init:
     ret
 9:  lea rsi, [rip+e_head]
     jmp die
+
+# The draft head follows the conversation (D57): its last MTP_DYN rows go, in turn, to
+# the tokens of a prompt that the head does not hold.  An answer repeats the names and
+# words of its conversation, and a token without a row cannot be drafted: of the tokens of
+# the framework's answers the head held 92.6%, with the prompt's tokens 99.7%.  A row is
+# copied from the output layer as the products read it; the token that had the row leaves.
+# Drafts change, the text does not.  Call between passes.
+# rdi = token ids (u32), rsi = their number.  Clobbers all caller-saved registers.
+.equ MTP_DYN, 2048                  # a power of two; a prompt of the framework brings 550
+mtp_follow:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14, rdi
+    mov r15, rsi
+    mov rbx, [rip+mtp_tens]
+    test rbx, rbx
+    jz 9f
+    cmp qword ptr [rip+mtp_rows], MTP_DYN
+    jbe 9f
+    mov edi, [rbx+T_TYPE]
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    mov r12, rax                    # bytes of a row
+    mov r13, [rip+mtp_bits]
+    xor r8d, r8d
+1:  cmp r8, r15
+    jae 9f
+    mov eax, [r14+r8*4]
+    inc r8
+    cmp rax, [rip+n_vocab]
+    jae 1b
+    bts qword ptr [r13], rax
+    jc 1b                           # the head holds it
+    mov rdx, [rip+mtp_dynp]         # the next of the rows that follow
+    lea rcx, [rdx+1]
+    and ecx, MTP_DYN-1
+    mov [rip+mtp_dynp], rcx
+    add rdx, [rip+mtp_rows]
+    sub rdx, MTP_DYN
+    mov r9, [rip+mtp_ids]
+    mov ecx, [r9+rdx*4]             # the token that leaves
+    btr qword ptr [r13], rcx
+    mov [r9+rdx*4], eax
+    mov rdi, rdx
+    imul rdi, r12
+    add rdi, [rbx+T_DATA]
+    mov rsi, rax
+    imul rsi, r12
+    mov r9, [rip+g_tab+8]
+    add rsi, [r9+T_DATA]
+    mov rcx, r12
+    rep movsb
+    jmp 1b
+9:  pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.skip PAD_FOL, 0xcc                 # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Type a tensor has after model_localize.  rbx = tensor entry -> eax.  Clobbers nothing else.
 loc_type:

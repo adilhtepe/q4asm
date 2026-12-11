@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D56), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D57), and those
 files own the numbers.
 
 ## Where it stands
@@ -163,6 +163,12 @@ In the order they were made, each kept only after the same checks passed:
     read all scores five times, on one thread for a single token. One count of all
     scores, then the last bucket alone: decoding in contexts of 65,000 to 72,000 tokens
     1.4% faster, 1.0% with drafts.
+26. **The draft head follows the conversation** ([D57](decisions.md#d57)). The head
+    scores 65,536 of the 248,320 tokens, and a token without a row cannot be drafted. Of
+    the tokens of the agent framework's answers it held 92.6%; the missing ones are
+    mostly names and words that the conversation already contains. Its last 2,048 rows
+    now go to the tokens of the prompt it does not hold: 99.7%, and answers in those
+    conversations come 2.6% faster.
 
 ## What did not help
 

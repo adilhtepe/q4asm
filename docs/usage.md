@@ -95,7 +95,9 @@ a Turkish answer gets a draft for little more than half of its tokens.
 `data/draft-ids.txt` lists the 8,426 tokens of a mixed text: the answers of the server to
 the 28 prompts of `data/draft-prompts.json` (Turkish, English, code) and ten articles of
 the Turkish Wikipedia. With it, Turkish prose gets 9% more tokens per second, and code and
-English stay where they were. `-F` does not change what a conversation keeps, so a file of
+English stay where they were. Whatever the list, the server gives the last 2,048 rows to
+the tokens of the prompts it receives that the head does not hold, so the names and
+words of a conversation can be drafted in its answers ([D57](decisions.md#d57)). `-F` does not change what a conversation keeps, so a file of
 kept conversations stays valid. Another list can be made from other texts with
 `python3 tools/draft_ids.py ./q4asm <model files> -- <text files> > ids.txt`.
 

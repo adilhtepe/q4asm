@@ -274,7 +274,9 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   ([D39](decisions.md#d39)), proposes the token after the next one from the residual of
   the last block. It computes only 65,536 rows of the output layer: by default the first
   65,536 ids, where English and code are; with `-F`, the ids of a list first, such as
-  the tokens of Turkish text ([D41](decisions.md#d41)). A miss costs speed, never
+  the tokens of Turkish text ([D41](decisions.md#d41)). The last 2,048 of the rows follow
+  the conversation: at the start of a request they go, in turn, to the tokens of the
+  prompt that the head does not hold ([D57](decisions.md#d57)). A miss costs speed, never
   correctness. Those rows are copied at load into a matrix of their own, half on each
   socket ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
   0.95 probable ([D51](decisions.md#d51)), a third in the same way and only while at least

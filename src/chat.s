@@ -2524,6 +2524,9 @@ chat_complete:
     jmp 100b
 11: mov [rip+n_shared], rbx
     call req_save
+    mov rdi, [rip+ids]              # the draft head takes up the prompt's tokens (D57)
+    mov rsi, [rip+n_ids]
+    call mtp_follow
     xor r12d, r12d                  # a prompt that parts from the sequence inside it, after
     cmp rbx, [rip+seq_n]            # PIN_MIN tokens and before its own end: a new
     jae 110f                        # conversation that shares the beginning of an earlier
@@ -3116,4 +3119,4 @@ lit62: .asciz " tokens/s\n"
 .text
 e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
 .equ e_reqsave_n, . - e_reqsave
-.skip 104, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+.skip 85, 0xcc                      # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

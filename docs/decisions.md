@@ -1570,3 +1570,37 @@ million cycles for the 324 tokens with them and 1,987 to 2,056 without, the tota
 differed by -0.9% with step timers in the build and +0.3% without, and prefetch alone or
 spreading alone gave -0.3% and +0.5%: inside what the runs differ by among themselves on
 a bus shared with another server.
+
+<a id="d57"></a>**D57 - The draft head follows the conversation (2026-12-11, the owner's goal: until no
+improvement is left).** The draft head computes 65,536 rows of the output layer
+([D40](#d40)): the tokens of a list, then the lowest ids ([D41](#d41)). A token without a
+row is never drafted, and every such token ends a chain of drafts. Counted on the requests
+of the agent framework saved with `-L` (38 pairs of a request and the next one of its
+conversation; counts only): of the 4,813 tokens the model wrote between them the head
+held 92.6%. The tokens it lacked are names, identifiers and words of the conversation
+itself: a prompt there holds 366 to 566 distinct tokens without a row, and with those
+the head would have held 99.7%.
+
+So the last 2,048 rows of the head (`MTP_DYN`) are given, in turn, to the tokens of each
+prompt the server receives that the head does not hold (`mtp_follow`, called where the
+prompt is matched against the sequence): the row is copied from the output layer as the
+products read it, the token that had the row leaves the head, and a bitmap says what the
+head holds. The rows given up are the highest of the fill ids. A second conversation
+brings its own few hundred tokens and finds the rows of the first still there. Nothing
+but the drafts changes: a draft is kept only when the model's own pass gives the same
+token, as before. The server's tests run with it (T-SRV); the comparison with plain
+decoding (T-SPEC) runs on the command line, which does not call it yet.
+
+Measured with [D56](#d56)'s method, the three requests in contexts of 64,816 to 71,764
+tokens, four rounds, order turning: with drafts 22,027 million cycles for the 324 tokens
+against 22,614 (-2.6%; every run of the new build, 21,920 to 22,097, below every run of
+the old, 22,544 to 22,686), 8.92 s against 9.15 s; plain decoding 43,894 against 43,830
+(two rounds: unchanged, it has no drafts). The server's five standard requests, whose
+short prompts bring almost no token the head lacks, three rounds: 28.1, 33.3, 57.8, 38.4
+and 29.3 tokens per second against 28.1, 33.3, 57.9, 38.5 and 29.4.
+
+For comparison, a longer list instead (not adopted; a list made from the owner's
+conversations is also not something to put into the repository): the list with every
+token of the saved answers added gave -2.7% in the same test, but made only from the other
+conversations than the one tested it gave -1.2% on the request with 190 new tokens and
+nothing on the two short ones. What an answer needs is in its own conversation.
