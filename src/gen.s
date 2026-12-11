@@ -553,8 +553,7 @@ park_save:
     add rsi, [rip+ck_mem]
     add rdi, r13
     add rdi, [rip+pk_ck]
-    shr rcx, 3
-    rep movsq
+    call par_copy
 6:  inc r12
     cmp r12, N_CK
     jb 5b
@@ -621,8 +620,7 @@ park_load:
     add rdi, [rip+ck_mem]
     add rsi, r13
     add rsi, [rip+pk_ck]
-    shr rcx, 3
-    rep movsq
+    call par_copy
 2:  inc r14
     cmp r14, N_CK
     jb 1b
@@ -2699,4 +2697,4 @@ sample_from:
     pop rbx
     ret
 .text
-.skip 146, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 150, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured

@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D57), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D58), and those
 files own the numbers.
 
 ## Where it stands
@@ -169,6 +169,10 @@ In the order they were made, each kept only after the same checks passed:
     mostly names and words that the conversation already contains. Its last 2,048 rows
     now go to the tokens of the prompt it does not hold: 99.7%, and answers in those
     conversations come 2.6% faster.
+27. **A conversation switch copied on all threads** ([D58](decisions.md#d58)). The agent
+    framework changes conversation in two of five requests, and each change copied the
+    caches and checkpoints of two conversations, 5 GB, on one thread. On all threads a
+    request that switches starts 1.3 to 2.3 s sooner.
 
 ## What did not help
 

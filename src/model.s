@@ -248,6 +248,7 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
+.equ PAD_PC, 83
 .equ PAD_FOL, 44
 .equ PAD_QS, 56
 .equ PAD_EMB, 134
@@ -437,7 +438,7 @@ ws_size:    .quad WS_SIZE
 o_logits:   .quad O_logits
 
 .text
-.globl mtp_follow
+.globl mtp_follow, par_copy
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
 .globl fwd_batch2, model_swap
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
@@ -890,6 +891,10 @@ tl_len: .space 8
 tl_half: .space 8
 mtp_bits: .space 8                   # one bit per token: the draft head holds it
 mtp_dynp: .space 8                   # mtp_follow: the next of its rows
+pc_dst: .space 8                     # par_copy
+pc_src: .space 8
+pc_len: .space 8
+pc_half: .space 8
 .text
 tab_local:
     push rbx
@@ -4748,9 +4753,63 @@ ctx_load:
 8:  mov rsi, r9
     mov rdi, rax
 7:  add r9, rcx
-    shr rcx, 3
-    rep movsq
+    push r8
+    push r9
+    push r10
+    push rdx
+    call par_copy
+    pop rdx
+    pop r10
+    pop r9
+    pop r8
     ret
+
+# rcx bytes from rsi to rdi (not overlapping), on all threads in pieces of 1 MB when
+# there are 4 MB or more: the caches and checkpoints of a conversation that is left or
+# comes back are 2 to 5 GB, a second and a half for one thread (D58).
+# Clobbers all caller-saved registers.
+par_copy:
+    cmp rcx, 4 << 20
+    jae 1f
+    rep movsb
+    ret
+1:  mov [rip+pc_dst], rdi
+    mov [rip+pc_src], rsi
+    mov [rip+pc_len], rcx
+    lea rax, [rcx+(1 << 20)-1]
+    shr rax, 20                     # pieces
+    mov rsi, rax
+    shr rsi, 1
+    mov [rip+pc_half], rsi
+    mov rdx, rax
+    sub rdx, rsi
+    lea rdi, [rip+pc_job]
+    mov ecx, 1
+    jmp pool_rows
+# rdi = node (pieces pc_half node ..), rsi = first, rdx = end.
+pc_job:
+    imul rdi, [rip+pc_half]
+    add rsi, rdi
+    add rdx, rdi
+    mov r8, rsi
+    mov r9, rdx
+1:  mov rax, r8
+    shl rax, 20
+    mov rcx, [rip+pc_len]
+    sub rcx, rax
+    mov r10d, 1 << 20
+    cmp rcx, r10
+    cmova rcx, r10
+    mov rsi, [rip+pc_src]
+    add rsi, rax
+    mov rdi, [rip+pc_dst]
+    add rdi, rax
+    rep movsb
+    inc r8
+    cmp r8, r9
+    jb 1b
+    ret
+.skip PAD_PC, 0xcc                  # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # For tests: a checksum of the pooled indexer keys of all complete pools of the sequence,
 # in the ten attention blocks and the MTP block -> rax.  Clobbers rcx, rdx, rsi, r8, r9.

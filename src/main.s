@@ -393,8 +393,12 @@ read_text:
 2:  mov rdi, r13
     mov ecx, 1 << 18
     call tok_encode
+    push rax
+    mov rdi, r13                    # as the server does with a prompt (D57)
+    mov rsi, rax
+    call mtp_follow
+    pop rdx
     mov rsi, r13
-    mov rdx, rax
     call gen_feed
     cmp rax, -1
     je .Lusage
@@ -1184,4 +1188,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 47, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 37, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured

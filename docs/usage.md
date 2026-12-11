@@ -127,7 +127,9 @@ kept conversations stays valid. Another list can be made from other texts with
   recent are kept), else to the start. The same prompt again costs nothing.
 - Up to four conversations besides the current one are kept with all they have in the
   model ([D25](decisions.md#d25)): a prompt that continues one of them brings it back and
-  processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB.
+  processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB;
+  leaving one of 65,000 tokens for another of that size takes less than half a second
+  ([D58](decisions.md#d58)).
   With `-k <file>` they outlive the server: it writes them to the file when it gets
   SIGTERM or SIGINT (a request that is running ends as if its client had left) and reads
   them at the next start. A file written for other model files or by a build with another

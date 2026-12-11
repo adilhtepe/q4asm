@@ -1589,7 +1589,7 @@ head holds. The rows given up are the highest of the fill ids. A second conversa
 brings its own few hundred tokens and finds the rows of the first still there. Nothing
 but the drafts changes: a draft is kept only when the model's own pass gives the same
 token, as before. The server's tests run with it (T-SRV); the comparison with plain
-decoding (T-SPEC) runs on the command line, which does not call it yet.
+decoding (T-SPEC) runs on the command line, which calls it since [D58](#d58)'s commit.
 
 Measured with [D56](#d56)'s method, the three requests in contexts of 64,816 to 71,764
 tokens, four rounds, order turning: with drafts 22,027 million cycles for the 324 tokens
@@ -1604,3 +1604,29 @@ conversations is also not something to put into the repository): the list with e
 token of the saved answers added gave -2.7% in the same test, but made only from the other
 conversations than the one tested it gave -1.2% on the request with 190 new tokens and
 nothing on the two short ones. What an answer needs is in its own conversation.
+
+<a id="d58"></a>**D58 - A conversation switch copied on all threads (2026-12-11, the owner's goal: until no
+improvement is left).** The agent framework works in several conversations at once: of
+its 41 requests of an evening, 17 continued another conversation than the request before
+(the journal's "went back to a kept sequence"). Each such request keeps the current
+sequence and brings the other back ([D25](#d25)): the caches indexed by position (1.56 GB
+at 65,000 tokens) and the checkpoints in use (up to 16 of 63 MB), copied out for one
+conversation and in for the other with `rep movsq` on the main thread, about 5 GB.
+
+`par_copy` does a copy of 4 MB or more as a row job in pieces of 1 MB on all threads;
+`ctx_save`, `ctx_load` and the checkpoint copies of `park_save` and `park_load` use it.
+The bytes are the same.
+
+Measured with [D56](#d56)'s method, where every one of the three requests comes back to
+a kept conversation of 64,816 to 71,764 tokens (the first into an empty server, the
+others while another conversation of that size is kept), three rounds, order turning:
+the time until the prompt is processed (48, 24 and 84 new tokens) is 1,069, 756 and
+1,617 ms against 3,373, 2,043 and 2,918 ms; generation is unchanged (21,953 million
+cycles against 22,061). The 756 ms hold the batch of 24 tokens as well, so the switch
+itself is below half a second, where it was a second and a half.
+The standard workloads from the command line, three rounds: drafted code +0.4%, plain
+decoding +0.1%, a prompt of 2,700 tokens -0.2%.
+
+With this commit `gen` on the command line gives its prompt to `mtp_follow`
+([D57](#d57)), so that T-SPEC compares drafts of a head that has taken up rows with plain
+decoding.

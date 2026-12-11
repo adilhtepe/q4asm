@@ -259,6 +259,10 @@ the history of the n-gram embedding.
   is a quarter of a head (32 rows), so the 16 heads of a socket are 64 units for its 12
   threads ([D43](decisions.md#d43)).
 - A checkpoint is a copy of one set with its position.
+- A conversation that is left is copied whole (ids, sets, checkpoints in use, its part
+  of the caches indexed by position) and copied back when a prompt continues it; the
+  large copies run on all threads in pieces of 1 MB (`par_copy`,
+  [D58](decisions.md#d58)).
 - All of this exists twice (`mcx`, `mcx1`): a pass can carry the tokens of two sequences,
   each token with the sets, the position and the caches of its own sequence (`lay_seg`,
   `fwd_batch2`, [D34](decisions.md#d34)).
