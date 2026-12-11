@@ -174,6 +174,12 @@ tokens it keeps (up to four), and uses no processor time between requests.
   Since build 4a09385 the small matrices of a prompt batch go out in one piece a
   thread ([D61](decisions.md#d61)): prompts another 2.3% faster; a prompt of 17,327 tokens
   takes 218 s (79 tokens per second).
+  Since build 7630ab8 the sampler asks the tool grammar about few tokens and the draft
+  block's caches are filled without its attention ([D62](decisions.md#d62),
+  [D63](decisions.md#d63)): the framework's requests, which carry tools and are sampled
+  at temperature 1.0, generate 7.1% faster in its long conversations (34.0 tokens per
+  second in contexts of 65,000 to 72,000 tokens where it was 31.6; 37.1 at temperature
+  0).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
