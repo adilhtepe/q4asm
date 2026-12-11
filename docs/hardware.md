@@ -176,6 +176,30 @@ different sockets.
   per token between two products is a few thousand cycles; for a token and its drafts it
   is shared with two cores of the same socket only.
 
+## What follows from the disk
+
+A token reads 16 rows of 66 bytes from the n-gram table (10.6 GB, 160 million rows) and
+one row of the token embeddings. A hash of the last three tokens picks the rows, so for
+new text nearly every row is new, and the page cache does not keep rows that were read
+once: after days of serving, 2.2 of the 10.7 GB of that split file were in it. Where
+the file lies decides what a missing row costs. On this server it is a ZFS dataset with
+compressed records of 128 KB: 16 rows read one after the other took 11 to 15 ms, the same
+rows again 0.07 ms. Text that nobody ran before therefore paid up to 8 ms a token in
+generation and a fifth of the time of a prompt, on the main thread, between the row
+jobs, where no timer of a section saw it; benchmarks that repeat their texts do not
+show it at all ([D54](decisions.md#d54)).
+
+- **Ask before reading.** `madvise(WILLNEED)` for the 16 rows of a token, then the
+  reads: the kernel fetches them side by side. In a batch the tokens' rows are fetched
+  on the worker threads.
+- **Or keep the tables.** With `-P` both tables are copied into private memory at start
+  (10.5 GB, 15 to 35 s), and no request waits for the disk. The pages of the file that
+  the copy pulled into the page cache are given back as it goes (`MADV_PAGEOUT`), or
+  they would fill one node and push later allocations to the other.
+- **Place first, then take.** Memory that is first written late lands wherever a node
+  has room left. A pass of 16 tokens at start writes the state sets, workspaces and
+  caches from the threads that use them, before the tables take their share.
+
 ## What follows from "no libc"
 
 The program is a static binary of about 140 KB that talks to the kernel through system
@@ -187,7 +211,7 @@ every instruction on the path of a token is in `src/`.
 ## Running it on another machine
 
 It runs unchanged on a Linux x86-64 machine with AVX, F16C, SSSE3 and SSE4.1, enough
-memory for the model (about 11 GB for the private copy, on top of the mapped file) and the
+memory for the model (about 11 GB for the private copy, 22 GB with `-P`, on top of the mapped file) and the
 same processor numbering: logical processors 0 to 11 on the first node, 12 to 23 on the
 second, hardware-thread siblings from 24 up. `-t` sets the number of threads.
 

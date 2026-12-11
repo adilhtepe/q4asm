@@ -26,13 +26,15 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 
 | Request (generation, tokens per second) | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 | 57.1 |
+| A 430-token file written again with one name changed | 23.3 | 57.3 |
 | New code | 16.3 | 33.4 |
-| Turkish prose | 15.4 | 29.1 |
-| A task the server did before, in a new conversation | | 38.1 |
+| Turkish prose | 15.4 | 29.3 |
+| A task the server did before, in a new conversation | | 38.2 |
 | Prompt processing | 32 to 46 | 53 to 77 |
 
-Same machine, 24 threads, temperature 0, through the HTTP endpoint. The llama.cpp server
+Same machine, 24 threads, temperature 0, through the HTTP endpoint. With `-P` (the lookup
+tables in memory) text the server never saw runs at these speeds too; without it the
+first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
 dates, conditions and every other measurement are in [docs/plan.md](docs/plan.md).
 
@@ -156,7 +158,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D53) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D54) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

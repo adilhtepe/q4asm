@@ -11,7 +11,8 @@ command line as `<split 1> <split 2>`.
     ./q4asm serve <port> <split 1> <split 2>
 
 Listens on 127.0.0.1 only. Start-up takes about 5 s (it copies 10.5 GB of weights into
-memory placed for the two processor sockets). Two requests are served at a time
+memory placed for the two processor sockets), with `-P` 15 to 35 s (10.5 GB of lookup
+tables more, read from the file). Two requests are served at a time
 ([D35](decisions.md#d35)); others wait in a queue.
 
 | Route | Answer |
@@ -53,7 +54,7 @@ of the binary and of the model files into it, copy it to `~/.config/systemd/user
 enable it (`systemctl --user enable --now q4asm`; state: `systemctl --user status q4asm`,
 log: `journalctl --user -u q4asm`; `systemctl --user disable --now q4asm` removes it). On
 the development server it runs this way since 2026-12-07. The server
-holds about 11 GB of memory while it runs and uses no processor time between requests.
+holds about 11 GB of memory while it runs (22 GB with `-P`) and uses no processor time between requests.
 Two q4asm servers at once do not fit the memory of the first processor socket and both
 get slower.
 
@@ -71,6 +72,7 @@ get slower.
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)) | the model's own |
 | `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 65,536 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 65,536 ids |
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
+| `-P` | the two lookup tables (token embeddings and the n-gram table, 10.5 GB) are copied into private memory at start. A token reads 17 of their rows from the mapped file; where that file is not wholly in the page cache (it rarely is: the rows are random and read once), and most of all on a filesystem with large or compressed records, a row costs up to a millisecond. With the copy no request waits for the disk ([D54](decisions.md#d54)) | off |
 
 `python3 tools/ids_text.py <model.gguf> <a.ids> [<from> [<to>]]` prints the text of saved
 token ids; with a second `.ids` file in place of the range it prints how many tokens the two

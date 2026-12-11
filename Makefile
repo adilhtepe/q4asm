@@ -76,7 +76,9 @@ check-batch: q4asm need-model
 	cmp build/batch1x.bin build/batch100.bin
 	./q4asm -b 128 -l fwd build/batch100w.bin $(IDS100) $(GGUF) > /dev/null
 	cmp build/batch1x.bin build/batch100w.bin
-	@echo "T-BATCH: logits of batches of 1, 5, 16, 48, 64 + 36 and 100 are identical"
+	./q4asm -b 16 -l -P fwd build/batch16p.bin $(IDS48) $(GGUF) > /dev/null
+	cmp build/batch1.bin build/batch16p.bin
+	@echo "T-BATCH: logits of batches of 1, 5, 16, 48, 64 + 36 and 100 are identical, and with the lookup tables copied (-P)"
 # T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
 check-spec: q4asm need-model
 	python3 tests/spec_check.py ./q4asm $(GGUF) $(if $(MTP),-M $(MTP)) -F data/draft-ids.txt

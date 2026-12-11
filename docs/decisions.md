@@ -1455,3 +1455,59 @@ those 128 tokens, that checkpoint is pinned. The second request then goes back t
 too, 27 s. T-SRV has the case (a prompt of 6,672 tokens whose end is changed twice; at that
 size the checkpoint stayed under the rule before as well, so the case guards the path, and
 the run above shows the gain). Results are the same bit for bit.
+
+<a id="d54"></a>**D54 - The lookup tables without the disk; the state placed at start (2026-12-11,
+the owner's goal: go on until nothing is left to try).** A profile of a prompt showed 3,000
+of 111,000 million cycles in the n-gram section outside every job, though the work of
+that section is small. A token reads 16 rows of 66 bytes from `per_layer_token_embd`
+(10.6 GB, the second split file) and a row of `token_embd`, chosen by a hash of the last
+three tokens, from the mapped file. For text nobody ran before the rows are not in the
+page cache, and it does not keep them: 2.2 of 10.7 GB of that file were in it after
+days. The file lies on ZFS with compressed records of 128 KB: 16 uncached rows one after
+the other took 11 to 15 ms (`pread`, and as much through the mapping), the same rows
+again 0.07 ms. 200 tokens of plain decoding had 2,200 to 3,000 major faults and 4,100 to
+4,500 million cycles outside the timed sections, 8 ms a token; the first benchmark run
+of a text was 14% slower than its repeats. Every earlier measurement here repeated its
+texts and did not see it; the framework's text is always new.
+
+Three changes, results the same bit for bit (state checksums; T-BATCH now compares the
+logits with `-P` too):
+
+- `ple_gather` asks for the pages of its 16 rows first (`madvise(WILLNEED)`), then reads
+  them; the embedding row and the gather of every token of a batch run through `tok_par`
+  on the worker threads (`embed_tok`). Uncached, 16 rows took 6 ms instead of 15 in a
+  test, and the cycles outside the sections fell by half.
+- `-P` copies both tables into private memory at start (`tab_local`, a row job over
+  pieces of 1 MB; 10.5 GB, start-up 15 to 35 s instead of 5). Each piece's pages of the
+  file are given back at once (`MADV_PAGEOUT`; pages another process maps stay): read
+  through the mapping, they had filled 8.5 GB of one node, and what was allocated later
+  landed on the other.
+- A pass of 16 tokens runs once at the end of `model_localize` and is forgotten
+  (`model_reset`): state sets, workspaces and caches are first written by the threads
+  that use them. Without it, with the tables taking their memory first, linear attention
+  ran 9 to 25% slower in drafted decoding (its state on the wrong node), and the first
+  build with `-P` lost 4% there; with it, linear attention is 2.5% faster than before,
+  with or without `-P`.
+
+Measured against the build before (f6416b5), order turning each round. Text that is new
+in every run (random words; a prompt of ~2,700 tokens, 200 tokens of plain decoding),
+three rounds, medians, million cycles: prompt 97,445, with the first change 82,476
+(-15%), with `-P` 80,020 (-18%); plain decoding 26,500, with `-P` 25,696 (-3.0%). The
+usual workloads with the table out of the page cache, four rounds: drafted code -4.4%
+and -4.3% (`-P`), plain decoding -1.7% and -2.0%, the prompt -4.8% and -4.7%. Through
+the server with `-M -F`, three rounds of five requests on a fresh server each: with
+`-P` English 28.1, 28.1, 28.0 tokens/s, new code 33.4, 33.3, 33.3, the rewrite 57.3,
+57.6, 57.2, the close request 38.2, 38.2, 38.3, Turkish 29.3 three times; the build
+before 20.7, 27.4, 57.0, 34.0 and 21.2 on first contact and 26.9, 32.1, 56.9, 37.7 and
+28.3 once its rows were cached; the new build without `-P` 27.5, 33.0, 56.9, 38.0 and
+29.2 (medians).
+
+`-P` costs 10.5 GB of memory that the page cache cannot take back, so it is an option;
+the unit of the development server uses it. Not built: reading the rows of the next
+token while the pass still runs (they are known only when it is sampled), and a table
+on a dataset with small uncompressed records (needs the administrator; `-P` makes it
+unnecessary).
+
+Also measured on the way and dropped (E43): the absolute values of a Q8_0 step computed
+once for the activations of `kern_q8r_m` gave nothing (prompt -0.07%, drafted code
++1.5%); that kernel is bound by its two multiplies per 16 values.

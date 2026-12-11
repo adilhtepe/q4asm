@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D53), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D54), and those
 files own the numbers.
 
 ## Where it stands
@@ -147,6 +147,14 @@ In the order they were made, each kept only after the same checks passed:
     A prompt asked again with another end goes back as far the second time: after a
     context of 59,175 tokens, 27 s instead of 93 s. Prompt speed itself does not fall with
     the context: 66 to 74 tokens/s for 1,750 new tokens after 2,000, 17,000 or 59,000.
+23. **The lookup tables without the disk** ([D54](decisions.md#d54)). A token reads 17
+    rows of two tables from the mapped file; for text nobody ran before they are not in
+    the page cache, and on this server each cost most of a millisecond, on the main
+    thread, outside every timed section. Now the rows are asked for ahead and fetched on
+    the threads, a pass at start places the state before anything takes its memory, and
+    with `-P` the tables are in memory: text never seen 12 to 38% faster in generation
+    (English 20.7 to 28.1 tokens/s, Turkish 21.2 to 29.3), a prompt of new text 15 to 18%
+    faster; text seen before 2 to 5% faster.
 
 ## What did not help
 

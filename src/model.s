@@ -248,6 +248,8 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
+.equ PAD_EMB, 134
+.equ PAD_PLE, 21
 .macro TLOOP
     xor r12d, r12d
     mov rbp, [rip+ws_base]
@@ -728,7 +730,8 @@ model_init:
 # pages land on the node that will read them.  Q8_0 rows are rearranged on the way
 # (GT_Q8R: scales first, then values; lossless) or, with the option lossy_bits = 6, 5 or 4,
 # stored with that many bits per value (GT_N6 / GT_N5 / GT_N4; not lossless).  The two
-# lookup tables (token_embd, per_layer_token_embd) stay in the mapped file.
+# lookup tables (token_embd, per_layer_token_embd) stay in the mapped file, unless -P asks
+# for their copy (tab_local).
 # Call once, after model_init.  Clobbers all caller-saved registers.
 model_localize:
     push rbx
@@ -862,10 +865,119 @@ model_localize:
     mov eax, SYS_munmap
     syscall
     mov qword ptr [rip+mtp_tmp], 0
-11: pop r13
+11: call tab_local
+    pop r13
     pop r12
     pop rbx
     ret
+
+# The end of model_localize: a warm-up pass, and with tab_mem set (-P) the two lookup
+# tables (token_embd, per_layer_token_embd) are copied into private memory too.  A token
+# reads 17 of their rows; where the file lies on a filesystem with large compressed
+# records, a row that is not in the page cache costs most of a millisecond, and the page
+# cache does not keep 10 GB of rows read once (D54).  The copy is a row job over pieces
+# of TL_CH bytes.  Clobbers all caller-saved registers.
+.equ TL_CH, 1 << 20
+.section tabvars,"aw",@nobits         # after .bss: nothing there moves
+.globl tab_mem
+tab_mem: .space 8                    # -P
+tl_dst: .space 8
+tl_src: .space 8
+tl_len: .space 8
+tl_half: .space 8
+.text
+tab_local:
+    push rbx
+    push r12
+    push qword ptr [rip+route]      # (the pass chooses its own experts)
+    mov qword ptr [rip+route], 0
+    lea rdi, [rip+tl_ids]           # first a pass of 16 tokens that leaves nothing behind:
+    mov esi, 16                     # the state sets, workspaces and caches are touched by
+    call fwd_batch                  # the threads that use them while their nodes still have
+    call model_reset                # free memory; later, and after the tables, they would
+    pop qword ptr [rip+route]       # land where some is left
+    cmp qword ptr [rip+tab_mem], 0
+    je 8f
+    mov rbx, [rip+g_tab]
+    call 1f
+    mov rbx, [rip+g_tab+40]
+    call 1f
+8:  xor eax, eax                    # the timers start after this
+    lea rdi, [rip+prof]
+    mov ecx, 16
+    rep stosq
+    lea rdi, [rip+prof2]
+    mov ecx, 32*3
+    rep stosq
+    lea rdi, [rip+prof_sj]
+    mov ecx, 7
+    rep stosq
+    pop r12
+    pop rbx
+    ret
+tl_ids: .long 760, 6511, 314, 9338, 369, 11751, 13, 561, 6511, 314, 9564, 369, 19241, 13, 561, 6511
+1:  mov edi, [rbx+T_TYPE]
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    imul rax, [rbx+T_DIMS+8]        # bytes of the table
+    mov r12, rax
+    mov rdi, rax
+    call alloc
+    mov [rip+tl_dst], rax
+    mov rcx, [rbx+T_DATA]
+    mov [rip+tl_src], rcx
+    mov [rip+tl_len], r12
+    lea rax, [r12+TL_CH-1]
+    shr rax, 20                     # pieces: half to the threads of each node
+    mov rsi, rax
+    shr rsi, 1
+    mov [rip+tl_half], rsi
+    mov rdx, rax
+    sub rdx, rsi
+    lea rdi, [rip+tl_job]
+    mov ecx, 1
+    call pool_rows
+    mov rax, [rip+tl_dst]
+    mov [rbx+T_DATA], rax
+    ret
+# rdi = node, rsi = first piece, rdx = end piece (of the node's half).
+tl_job:
+    mov rax, [rip+tl_half]
+    imul rdi, rax
+    add rsi, rdi
+    add rdx, rdi
+1:  mov rax, rsi
+    shl rax, 20
+    mov rcx, [rip+tl_len]
+    sub rcx, rax
+    cmp rcx, TL_CH
+    jbe 2f
+    mov ecx, TL_CH
+2:  push rsi
+    push rdx
+    mov rsi, [rip+tl_src]
+    add rsi, rax
+    mov rdi, [rip+tl_dst]
+    add rdi, rax
+    mov r8, rsi
+    lea r9, [rsi+rcx]
+    rep movsb
+    lea rdi, [r8+4095]              # the pages of the file that this piece brought into the
+    and rdi, -4096                  # page cache are given back at once (MADV_PAGEOUT; pages
+    and r9, -4096                   # another process has mapped stay): 10 GB of them would
+    mov rsi, r9                     # fill a node, and what is allocated later would land
+    sub rsi, rdi                    # on the other one
+    jbe 3f
+    mov edx, 21
+    mov eax, 28                     # madvise
+    syscall
+3:  pop rdx
+    pop rsi
+    inc rsi
+    cmp rsi, rdx
+    jb 1b
+    ret
+.skip 66, 0xcc                      # keeps the code after it a multiple of 128 bytes from where it was measured
 
 # The draft head as a tensor of its own: the rows mtp_ids[0 .. mtp_rows) of the output
 # layer, gathered, and appended to the tensor table, so that model_localize places half of
@@ -3510,6 +3622,35 @@ ple_gather:
     mov r15, rdi                    # trigram hash
     mov r14, [rip+g_tab+40]
     xor ebx, ebx
+    cmp qword ptr [rip+tab_mem], 0  # (a private copy of the table, -P, needs none of this)
+    jne 5f                          # the table is 10 GB of the mapped file and mostly not
+50: mov rax, r13                    # in the page cache: ask for the pages of all 16 rows
+    cmp ebx, 8                      # first (madvise WILLNEED), so that they are read side
+    cmovae rax, r15                 # by side and not one after the other (D54)
+    xor edx, edx
+    lea rcx, [rip+ple_voc]
+    div qword ptr [rcx+rbx*8]
+    lea rcx, [rip+ple_off]
+    add rdx, [rcx+rbx*8]
+    push rdx
+    mov edi, [r14+T_TYPE]
+    mov rsi, [r14+T_DIMS]
+    call type_row_bytes
+    pop rdx
+    imul rdx, rax
+    mov rdi, [r14+T_DATA]
+    add rdi, rdx
+    lea rsi, [rdi+rax+4095]
+    and rdi, -4096
+    and rsi, -4096
+    sub rsi, rdi
+    mov edx, 3                      # MADV_WILLNEED
+    mov eax, 28                     # madvise
+    syscall
+    inc ebx
+    cmp ebx, 16
+    jb 50b
+    xor ebx, ebx
 5:  mov rax, r13
     cmp ebx, 8
     cmovae rax, r15
@@ -3541,6 +3682,33 @@ ple_gather:
     pop r13
     pop rbx
     ret
+
+# Through tok_par (rbp = workspace, r12 = index): the embedding row of the token into the
+# four streams and its 16 rows of the n-gram table.  May clobber every register.
+embed_tok:
+    mov rax, [rip+bt_tok]
+    mov r13d, [rax+r12*4]
+    cmp r13, [rip+n_vocab]
+    jae .Ltok
+    mov rbx, [rip+g_tab]            # embedding row -> stream 0, then copied to the others
+    mov edi, [rbx+T_TYPE]
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    imul rax, r13
+    mov rsi, [rbx+T_DATA]
+    add rsi, rax
+    mov edi, [rbx+T_TYPE]
+    lea rdx, [rbp+O_R]
+    mov ecx, D
+    call dequant
+    DUMPW d_embd, R, D
+    lea rsi, [rbp+O_R]
+    lea rdi, [rbp+O_R+D*4]
+    mov ecx, 3*D
+    rep movsd
+    call ple_gather
+    ret
+.skip PAD_PLE, 0xcc                 # keeps the code after it a multiple of 128 bytes from where it was measured
 
 # PLE injection into the residual, block 1 only (SPEC.md 7.3).  The history of a state set
 # is 9 columns of HCD values, the oldest first: the normed gated values of the 9 positions
@@ -4101,29 +4269,11 @@ fwd_batch:
     SEC 6
     mov qword ptr [rip+cur_il], -1
     mov qword ptr [rip+cur_sub], 0
-    TLOOP
-    mov rax, [rip+bt_tok]
-    mov r13d, [rax+r12*4]
-    cmp r13, [rip+n_vocab]
-    jae .Ltok
-    mov rbx, [rip+g_tab]            # embedding row -> stream 0, then copied to the others
-    mov edi, [rbx+T_TYPE]
-    mov rsi, [rbx+T_DIMS]
-    call type_row_bytes
-    imul rax, r13
-    mov rsi, [rbx+T_DATA]
-    add rsi, rax
-    mov edi, [rbx+T_TYPE]
-    lea rdx, [rbp+O_R]
-    mov ecx, D
-    call dequant
-    DUMPW d_embd, R, D
-    lea rsi, [rbp+O_R]
-    lea rdi, [rbp+O_R+D*4]
-    mov ecx, 3*D
-    rep movsd
-    call ple_gather
-    TNEXT
+    lea rdi, [rip+embed_tok]        # per token, on the threads: the rows come from the file
+    call tok_par
+    jmp 1f
+    .skip PAD_EMB, 0xcc             # keeps the code after it where it was measured
+1:
     xor r13d, r13d
 1:  call set_block
     cmp r13, 1

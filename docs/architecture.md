@@ -61,9 +61,13 @@ flowchart TB
 5. `model_localize` copies the weights that products read (10.5 GB) into private memory.
    Each thread copies the rows it will later read, so the pages land on its socket; Q8_0
    rows are rearranged on the way (see [hardware.md](hardware.md)). The two lookup tables
-   (token embeddings and the n-gram table) stay in the mapped file.
+   (token embeddings and the n-gram table) stay in the mapped file, or with `-P` are
+   copied too ([D54](decisions.md#d54)).
+6. A pass of 16 tokens that leaves nothing behind runs once (`tab_local`): the state
+   sets, workspaces and caches are first written by the threads that will use them, so
+   their pages lie on the right socket before anything else takes its memory.
 
-This takes about five seconds when the file is in the page cache.
+This takes about five seconds when the file is in the page cache, 15 to 35 s with `-P`.
 
 ## The life of a request
 
@@ -296,6 +300,7 @@ parameter, closing tags) as drafts ([D27](decisions.md#d27)).
 |---|---|---|
 | The model file | 2 splits, mapped read-only | page cache |
 | Private copy of the weights | 10.5 GB | half on each socket, by rows |
+| Private copy of the lookup tables (`-P`) | 10.5 GB | where memory is free; pages of the file that the copy brought into the page cache are given back |
 | Workspace of a token | about 1.7 MB, one per position of a batch | main thread's socket |
 | State sets | 17 sets of about 66 MB | written by the threads that update them |
 | Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 98,304 tokens |

@@ -95,9 +95,9 @@ def overview():
 def speed():
     s = Svg(960, 400, "Generation speed: q4asm and llama.cpp")
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
-    rows = [("A file written again with one change", 23.3, 57.1),
+    rows = [("A file written again with one change", 23.3, 57.3),
             ("New code", 16.3, 33.4),
-            ("Turkish prose", 15.4, 29.1)]
+            ("Turkish prose", 15.4, 29.3)]
     x0, x1 = 300, 900
 
     def sx(v):
@@ -253,7 +253,8 @@ def steps():
             ("the draft head on a list of tokens, Turkish among them", 28.3, 32.6),
             ("a third draft while first drafts are mostly right", 28.6, 33.0),
             ("the delta rule of a batch in quarters of heads", 28.9, 33.4),
-            ("a further draft only after one at least 0.95 probable", 29.1, 33.4)]
+            ("a further draft only after one at least 0.95 probable", 29.1, 33.4),
+            ("the lookup tables in memory, the state placed at start", 29.3, 33.4)]
     bottom = 62 + len(rows) * 35
     s = Svg(960, bottom + 58, "How the speed was reached")
     s.text(30, 36, "How the speed was reached: generation of new text, tokens per second", 17, INK, "start", "600")

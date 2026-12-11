@@ -209,7 +209,15 @@ _start:
     mov [rip+req_dir], rax
     add rbp, 16
     sub rbx, 2
-64: mov rdi, r14
+64: mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x502d      # "-P": the lookup tables in private memory too
+    jne 65f
+    cmp byte ptr [rsi+2], 0
+    jne 65f
+    mov qword ptr [rip+tab_mem], 1
+    add rbp, 8
+    dec rbx
+65: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -1176,4 +1184,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 82, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 47, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
