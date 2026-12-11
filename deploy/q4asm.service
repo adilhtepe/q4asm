@@ -6,7 +6,7 @@
 Description=q4asm: Qwen4-35B-A3B inference server in assembly (127.0.0.1:8189, OpenAI chat API)
 
 [Service]
-ExecStart=/home/claude/.local/lib/q4asm/q4asm -k /home/claude/.local/state/q4asm/kept.bin -K 600 -M /data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf -F /home/claude/.local/lib/q4asm/draft-ids.txt -L /home/claude/.local/state/q4asm/requests serve 8189 /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00002-of-00002.gguf
+ExecStart=/home/claude/.local/lib/q4asm/q4asm -k /home/claude/.local/state/q4asm/kept.bin -K 600 -M /data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf -F /home/claude/.local/lib/q4asm/draft-ids.txt -L /home/claude/.local/state/q4asm/requests -P serve 8189 /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf /opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00002-of-00002.gguf
 # On SIGTERM, and after ten idle minutes (-K), the server writes the conversations it
 # keeps to the file of -k (a few GB).
 # Optional, after -K: -M /path/to/mtp-Qwen4-35B-A3B-Q5_K.gguf takes the draft block from
@@ -14,6 +14,9 @@ ExecStart=/home/claude/.local/lib/q4asm/q4asm -k /home/claude/.local/state/q4asm
 # list, Turkish among them (docs/usage.md, options).
 # -L saves every chat request and the token ids of its prompt to that directory (which
 # must exist, mode 0700); nothing deletes the files.
+# -P keeps the two lookup tables (10.5 GB) in memory: on this server's filesystem a row
+# read from the file costs most of a millisecond (docs/machine.md).
+TimeoutStartSec=180
 TimeoutStopSec=120
 Restart=on-failure
 RestartSec=5
