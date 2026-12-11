@@ -4,8 +4,8 @@
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 13,000 lines of GNU
-assembler, links to nothing, and builds into a static binary of 140 KB. On that server it
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 19,000 lines of GNU
+assembler, links to nothing, and builds into a static binary of 185 KB. On that server it
 generates text 1.5 to 2 times as fast as llama.cpp does with the same model file, and
 produces text of the same quality.
 
@@ -158,7 +158,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D55) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D56) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

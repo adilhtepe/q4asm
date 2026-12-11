@@ -248,6 +248,7 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
+.equ PAD_QS, 56
 .equ PAD_EMB, 134
 .equ PAD_PLE, 21
 .macro TLOOP
@@ -653,7 +654,7 @@ model_init:
     call alloc
     mov [rip+ws_base], rax
     mov [rip+ws0], rax
-    mov edi, TMAX*(MAX_CTX/4)*4
+    mov edi, 2*TMAX*(MAX_CTX/4)*4   # and as much again for qsa_sel
     call alloc
     mov [rip+q_scores], rax
     mov edi, (TMAX+1)*HCD*4         # the hidden states for the MTP block, both sequences
@@ -3115,31 +3116,72 @@ qsa_prep:
     ret
 
 # Per token, through tok_par, after the score job: the cells of the 512 best-scoring
-# pools and of the unfinished tail into sel, nsel.
+# pools and of the unfinished tail into sel, nsel.  The 512th largest score is found on
+# the bit patterns (scores are >= 0): one count of all scores by their bits 30..20, then
+# the scores of the count's last bucket alone, gathered, by the rest of their bits; the
+# pools at or above it are listed in a pass that skips four scores at a time (D56).  With
+# 16,000 pools (a context of 64,000 tokens) this ran five times over all scores, on one
+# thread for a single token.
+.equ QS_BUF, 8192                   # frame: 2048 counters, then the pointer of the gathered scores
 qsa_sel:
     lea rax, [rip+sc_n]
     mov r14, [rax+r12*8]
     test r14, r14
     jz 19f
     TKPOS r13
-    sub rsp, 1032
-    # the 512 largest scores: radix select on the bit patterns (scores are >= 0), one byte
-    # a pass from the top; r15d = the bits fixed so far, r9d = their mask, r10d = shift
+    sub rsp, 8200
     mov rsi, r12
     imul rsi, rsi, (MAX_CTX/4)*4
     mov rax, [rip+q_scores]
     add rsi, rax
+    lea rax, [rsi+TMAX*(MAX_CTX/4)*4]
+    mov [rsp+QS_BUF], rax           # this token's place for the gathered scores
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 2048
+    rep stosd
+    xor r8d, r8d
+1:  mov eax, [rsi+r8*4]
+    shr eax, 20
+    and eax, 2047
+    inc dword ptr [rsp+rax*4]
+    inc r8
+    cmp r8, r14
+    jb 1b
     mov ebx, 512                    # still to take
-    xor r15d, r15d
-    xor r9d, r9d
-    mov r10d, 24
+    mov eax, 2047
+2:  mov edx, [rsp+rax*4]
+    cmp edx, ebx
+    jae 3f
+    sub ebx, edx
+    dec eax
+    jns 2b
+    xor eax, eax
+3:  mov r15d, eax                   # r15d = the bits fixed so far, r9d = their mask
+    shl r15d, 20
+    mov r9d, 0x7ff00000
+    mov rdi, [rsp+QS_BUF]           # the scores of that bucket
+    xor r8d, r8d
+    xor r11d, r11d                  # their number
+4:  mov edx, [rsi+r8*4]
+    mov ecx, edx
+    shr ecx, 20
+    and ecx, 2047
+    cmp ecx, eax
+    jne 5f
+    mov [rdi+r11*4], edx
+    inc r11
+5:  inc r8
+    cmp r8, r14
+    jb 4b
+    mov r10d, 12                    # the rest of the bits, a byte a pass: 19..12, 11..4, 7..0
 7:  mov rdi, rsp
     xor eax, eax
     mov ecx, 256
     rep stosd
-    mov rdi, rsp
+    mov rdi, [rsp+QS_BUF]
     xor r8d, r8d
-8:  mov eax, [rsi+r8*4]
+8:  mov eax, [rdi+r8*4]
     mov edx, eax
     and edx, r9d
     cmp edx, r15d
@@ -3147,12 +3189,12 @@ qsa_sel:
     mov ecx, r10d
     shr eax, cl
     movzx eax, al
-    inc dword ptr [rdi+rax*4]
+    inc dword ptr [rsp+rax*4]
 9:  inc r8
-    cmp r8, r14
+    cmp r8, r11
     jb 8b
     mov eax, 255
-10: mov edx, [rdi+rax*4]
+10: mov edx, [rsp+rax*4]
     cmp edx, ebx
     jae 11f
     sub ebx, edx
@@ -3165,11 +3207,31 @@ qsa_sel:
     mov eax, 255
     shl eax, cl
     or r9d, eax
+    test r10d, r10d
+    jz 12f
     sub r10d, 8
-    jns 7b                          # r15d = threshold pattern; ebx pools equal to it are taken
-    lea rdi, [rbp+O_sel]
+    jns 7b
+    xor r10d, r10d
+    jmp 7b
+12: lea rdi, [rbp+O_sel]            # r15d = threshold pattern; ebx pools equal to it are taken
     xor ecx, ecx
     xor r8d, r8d                    # cells listed
+    lea eax, [r15-1]                # pattern > threshold - 1 (as signed: both are >= -1)
+    vmovd xmm1, eax
+    vpshufd xmm1, xmm1, 0
+13: lea r10, [rcx+4]                # four scores at a time: none at or above the threshold?
+    cmp r10, r14
+    ja 131f
+    vmovdqu xmm0, [rsi+rcx*4]
+    vpcmpgtd xmm0, xmm0, xmm1
+    vmovmskps eax, xmm0
+    test eax, eax
+    jnz 14f
+    mov rcx, r10
+    jmp 13b
+131:mov r10, r14                    # the last ones
+    cmp rcx, r10
+    jae 161f
 14: mov eax, [rsi+rcx*4]
     cmp eax, r15d
     jb 16f
@@ -3187,9 +3249,11 @@ qsa_sel:
     mov [rdi+r8*4+12], eax
     add r8, 4
 16: inc rcx
-    cmp rcx, r14
+    cmp rcx, r10
     jb 14b
-    lea rax, [r14*4]                # the tail: cells of the unfinished pool
+    cmp rcx, r14
+    jb 13b
+161:lea rax, [r14*4]                # the tail: cells of the unfinished pool
 17: cmp rax, r13
     ja 18f
     mov [rdi+r8*4], eax
@@ -3197,8 +3261,9 @@ qsa_sel:
     inc rax
     jmp 17b
 18: mov [rbp+O_nsel], r8
-    add rsp, 1032
+    add rsp, 8200
 19: ret
+.skip PAD_QS, 0xcc                  # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Row job: score of pools for the indexer queries of the batch (SPEC.md 9.2, step 4):
 #   sum over the 4 heads of max(q_head . key, 0), times 1 / sqrt(128),

@@ -202,7 +202,7 @@ show it at all ([D54](decisions.md#d54)).
 
 ## What follows from "no libc"
 
-The program is a static binary of about 140 KB that talks to the kernel through system
+The program is a static binary of about 185 KB that talks to the kernel through system
 calls only (`mmap`, `clone`, `futex`, `sched_setaffinity`, sockets, files). There is no
 allocator, no runtime and no start-up code that the project does not own. This was the
 owner's wish ([D1](decisions.md#d1), [D7](decisions.md#d7)); its practical side is that

@@ -1,6 +1,6 @@
 # Testing
 
-How it is known that 13,000 lines of assembly compute the same model as llama.cpp. This
+How it is known that 19,000 lines of assembly compute the same model as llama.cpp. This
 page explains the approach. The table of test identities with their state is in
 [agent-engineering.md](agent-engineering.md#verification), the acceptance criteria of the
 forward pass and their measured results are in [plan.md](plan.md), and those files own

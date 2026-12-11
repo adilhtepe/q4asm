@@ -1533,3 +1533,40 @@ Not adopted on top: an f32 row multiplied where it lies instead of copied to the
 first (prompt -2.0%, drafted code -0.8%, plain decoding -0.1%, against -2.0%, -0.5% and
 -0.1% without it: the copy of a row that is in the first-level cache costs nothing that
 can be told apart here).
+
+<a id="d56"></a>**D56 - The 512 best pools in two passes over the scores (2026-12-11, the owner's goal:
+until no improvement is left).** Measured for the first time where the agent framework
+works: three of its requests, saved with `-L`, with contexts of 64,816, 65,048 and 71,764
+tokens. Their state was computed once and kept in a file (`-k`); a test server reads the
+file and generates the next 200 tokens of each (the framework stops after 51, 190 and 83),
+so a build is measured in a minute, on timings alone (`tools/replay.py`). Plain decoding there costs 137
+million cycles a token against 124 in a short context; full attention is 28 of them.
+
+Of those 28, the choice of the 512 best-scoring pools (`qsa_sel`) took 3.6: a radix
+select with one byte a pass, each of its four passes and the listing pass reading all
+16,000 to 18,000 scores of each of the ten blocks, on one thread when the pass has a single
+token. Now one pass counts all scores by 11 bits of their pattern (bits 30 to 20; scores
+are not negative), the scores of the bucket that holds the 512th are gathered (a few
+hundred), the remaining 20 bits are found among those alone, and the listing pass skips
+four scores at a time while none reaches the threshold. The same pools are listed in the
+same order: the state after a prompt of 17,000 tokens and 60 new tokens is the same bit
+for bit with and without drafts, and the three requests give the same tokens.
+
+Three rounds, order turning, against [D55](#d55)'s build: plain decoding 43,822 million
+cycles for the 324 tokens against 44,450 (-1.4%; every run of the new build, 43,533 to
+43,857, below every run of the old, 44,310 to 44,584), with drafts 22,548 against 22,765
+(-1.0%; 22,531 to 22,593 against 22,616 to 23,025). The choice is now 1.6 million cycles
+a token. A prompt of 17,000 tokens with 60 new tokens from the command line: 598,150
+million cycles against 615,019 (one run each). The standard workloads, three rounds:
+drafted code -0.6%, a prompt of 2,700 tokens -0.3%, 100 tokens after it -0.4%, plain
+decoding in a short context +0.1%.
+
+Not adopted, measured in the same way: the pooled keys spread over the two sockets page
+by page (`mbind`, interleaved) with each socket's threads scoring the pools of its own
+pages, a prefetch of the next page of keys, and both together. The score job reads 88 MB
+a token there (the keys of all pools of ten blocks) and takes 6 million cycles; single
+runs with both changes had shown 3.8, but over three rounds the job took 1,390 to 1,982
+million cycles for the 324 tokens with them and 1,987 to 2,056 without, the totals
+differed by -0.9% with step timers in the build and +0.3% without, and prefetch alone or
+spreading alone gave -0.3% and +0.5%: inside what the runs differ by among themselves on
+a bus shared with another server.

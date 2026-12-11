@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D55), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D56), and those
 files own the numbers.
 
 ## Where it stands
@@ -158,6 +158,11 @@ In the order they were made, each kept only after the same checks passed:
 24. **Float rows once for all their activations** ([D55](decisions.md#d55)). The rows of
     the f32 and bf16 tensors (the mixers) were unpacked onto the stack for every
     activation, 128 times in a prompt batch. Once per row: prompts 2.0% faster.
+25. **The 512 best pools in two passes** ([D56](decisions.md#d56)). In a long context
+    every token chooses the 512 best of up to 18,000 pools of four positions; the choice
+    read all scores five times, on one thread for a single token. One count of all
+    scores, then the last bucket alone: decoding in contexts of 65,000 to 72,000 tokens
+    1.4% faster, 1.0% with drafts.
 
 ## What did not help
 
@@ -228,4 +233,5 @@ checksum of the model state, which tells whether a change altered any result.
 | `./q4asm [-b N] bench-mv <tensor> <rounds> <files>` | one product, out of the caches, by weight format; with N activations |
 | `python3 tests/bench_requests.py <port> <rounds>` | three requests through the server |
 | `python3 tests/bench_long.py <port> <characters>` | a long prompt (the project's own documents, cut at that many characters) through the server, twice |
+| `python3 tools/replay.py prep\|run <port>` | the requests saved with `-L`, again: `prep` once on a server with `-k <file>` to compute their state, then `run` on any build with that file: 200 new tokens in each long context, in a minute ([D56](decisions.md#d56)) |
 | `build/membw 24` (`gcc -O2 -pthread -o build/membw tools/membw.c`) | what the memory delivers to 24 threads that only read |
