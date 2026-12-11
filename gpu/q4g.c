@@ -53,6 +53,8 @@ enum { TMAX = 512, CTX = 16384, NCMAX = 2064, G = 16, GEMAX = 16, NVOC = 248320 
 static int GE = 4, FG = 4;                    // tokens per work item of an expert product, of a float product
 static cl_context ctx; static cl_command_queue q; static cl_device_id dev;
 static int T, TG, NG, prof, all; static FILE *dumpf;
+static int opt_ple = 1, opt_rt = 0; static cl_kernel k_f32w, k_f32h, k_f32x;
+static int opt_fuse = 1, opt_d4 = 0, opt_g4 = 0, opt_att = 0, opt_mx = 1;      // development switches (Q4G_FUSE, Q4G_D4, Q4G_G4 = 0 turns one off)
 
 static void die(const char *fmt, ...) { va_list ap; va_start(ap, fmt); fputs("q4g: ", stderr); vfprintf(stderr, fmt, ap); fputc('\n', stderr); exit(1); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
@@ -133,23 +135,31 @@ static float *t_f32(tens *x, size_t *count) {
     return f;
 }
 static cl_mem fbuf(const float *f, size_t n) { cl_int e; cl_mem m = clCreateBuffer(ctx, CL_RO | CL_COPY_HOST, n * 4, (void *) f, &e); if (e) die("buffer (%d)", e); return m; }
+static uint16_t f2h(float f) { uint32_t u; memcpy(&u, &f, 4); uint32_t s = u >> 16 & 0x8000, m = u & 0x7fffff; int e = (int) (u >> 23 & 255) - 127 + 15;
+    if (e >= 31) return s | 0x7c00; if (e <= 0) { if (e < -10) return s; m |= 0x800000; return s | (m >> (14 - e)); } return s | e << 10 | m >> 13; }
+static float h2f(uint16_t h) { int e = h >> 10 & 31; uint32_t m = h & 1023; float v = e ? ldexpf((float) (m | 1024), e - 25) : ldexpf((float) m, -24); return h & 0x8000 ? -v : v; }
+// a float tensor as halves; reports how many values the conversion changes
+static cl_mem w_half(tens *x) { size_t n; float *f = t_f32(x, &n); uint16_t *h = malloc(n * 2); size_t bad = 0;
+    for (size_t i = 0; i < n; i++) { h[i] = f2h(f[i]); if (h2f(h[i]) != f[i]) bad++; }
+    printf("q4g: %s as halves: %zu of %zu values change\n", x->name, bad, n);
+    cl_int e; cl_mem m = clCreateBuffer(ctx, CL_RO | CL_COPY_HOST, n * 2, h, &e); if (e) die("buffer (%d)", e); free(f); free(h); return m; }
 static cl_mem w_f32(tens *x) { size_t n; float *f = t_f32(x, &n); cl_mem m = fbuf(f, n); free(f); return m; }
 // conv weights [4, 8192] (flat k + 4c) -> [k][8192]
 static cl_mem w_conv(tens *x) { size_t n; float *f = t_f32(x, &n), *g = malloc(n * 4);
     for (int c = 0; c < 8192; c++) for (int k = 0; k < 4; k++) g[k * 8192 + c] = f[k + 4 * c];
     cl_mem m = fbuf(g, n); free(f); free(g); return m; }
 
-static cl_kernel k_kq4, k_kq5, k_kq6;
+static cl_kernel k_kq4, k_kq5, k_kq6, k_kq24, k_kq25;
 typedef struct {
     int lin;
     cl_mem an, adi, aup, fn, fdi, fup, router, eg, eu, ed, sg, su, sd;
-    cl_kernel kg, kd;                                         // the expert kernels for this block's formats
+    cl_kernel kg, kd, kg2;                                       // the expert kernels for this block's formats
     cl_mem qkvg, ba, conv, dtb, ssa, snorm, sout, S, CW;      // linear attention
     cl_mem aq, ak, av, ao, qnorm, knorm, Kc, Vc;              // full attention
     cl_mem ikp, iqp, ikn, iqn, Kr, Pk; float *iknorm;                            // indexer: key projection, raw keys [CTX][128], norm gamma
 } blk;
 static blk B[40]; static int NB = 40;
-static cl_mem ple_key, ple_value, ple_nk, ple_nq, ple_nc, ple_conv, PH, o_norm, o_down, o_up, o_w;
+static cl_mem ple_keyh, ple_valueh, ple_key, ple_value, ple_nk, ple_nq, ple_nc, ple_conv, PH, o_norm, o_down, o_up, o_w;
 static tens *t_embd, *t_ple;
 
 static void load_block(int il) {
@@ -162,7 +172,7 @@ static void load_block(int il) {
     tens *g = W("ffn_gate_exps"), *u = W("ffn_up_exps"), *d = W("ffn_down_exps");
     if (g->type != u->type || (g->type != Q4_K && g->type != Q5_K) || (d->type != Q5_K && d->type != Q6_K)) die("block %d: expert formats this engine has no kernel for", il);
     b->eg = w_raw(g); b->eu = w_raw(u); b->ed = d->type == Q6_K ? w_k6(d) : w_raw(d);
-    b->kg = g->type == Q4_K ? k_kq4 : k_kq5; b->kd = d->type == Q6_K ? k_kq6 : k_kq5;
+    b->kg = g->type == Q4_K ? k_kq4 : k_kq5; b->kg2 = g->type == Q4_K ? k_kq24 : k_kq25; b->kd = d->type == Q6_K ? k_kq6 : k_kq5;
     b->sg = w_q8(W("ffn_gate_shexp")); b->su = w_q8(W("ffn_up_shexp")); b->sd = w_q8(W("ffn_down_shexp"));
     if (b->lin) {
         b->qkvg = w_q8(W("attn_qkv_gate")); b->ba = w_q8(W("ssm_beta_alpha")); b->conv = w_conv(W("ssm_conv1d"));
@@ -177,7 +187,7 @@ static void load_block(int il) {
         b->iqp = w_f32(W("indexer.q_proj")); b->ikn = w_f32(W("indexer.k_norm")); b->iqn = w_f32(W("indexer.q_norm")); b->Pk = rwbuf((size_t) CTX / 4 * 128 * 4);
     }
     if (il == 1) {
-        ple_key = w_f32(W("ple_key")); ple_value = w_f32(W("ple_value")); ple_nk = w_f32(W("ple_norm_key"));
+        ple_key = w_f32(W("ple_key")); if (opt_ple == 2 || getenv("Q4G_AB")) { ple_keyh = w_half(W("ple_key")); ple_valueh = w_half(W("ple_value")); } ple_value = w_f32(W("ple_value")); ple_nk = w_f32(W("ple_norm_key"));
         ple_nq = w_f32(W("ple_norm_query")); ple_nc = w_f32(W("ple_norm_conv")); ple_conv = w_conv(W("ple_conv1d")); PH = rwbuf(9 * 8192 * 4);
     }
 #undef W
@@ -185,7 +195,7 @@ static void load_block(int il) {
 
 // ---- kernels -------------------------------------------------------------------------------
 static cl_kernel k_q80, k_q8k, k_q8p, k_f32p, k_kq4, k_kq5, k_kq6, k_q6k, k_rmsn, k_hc_mix, k_hc_comb, k_conv4, k_win_upd, k_delta,
-                 k_rope, k_st16, k_att_sc, k_att_sm, k_att_out, k_ipool, k_iscore, k_isel, k_route, k_group, k_ffn_sum, k_ple_gate, k_ple_gv;
+                 k_rope, k_st16, k_att_sc, k_att_sm, k_att_out, k_ipool, k_iscore, k_isel, k_kq24, k_kq25, k_q8p4, k_delta4, k_att_sc2, k_rss, k_q80n, k_hc_mix2, k_route, k_group, k_ffn_sum, k_ple_gate, k_ple_gv;
 static cl_program build(const char *src, const char *opt) {
     cl_int e; cl_program p = clCreateProgramWithSource(ctx, 1, &src, 0, &e);
     if (clBuildProgram(p, 1, &dev, opt, 0, 0)) { static char log[1 << 18]; clGetProgramBuildInfo(p, dev, 0x1183, sizeof log, log, 0); fputs(log, stderr); die("the kernels did not compile"); }
@@ -227,23 +237,32 @@ static void dump(const char *name, int il, int half, cl_mem buf, int base, int s
 
 // ---- the pass ------------------------------------------------------------------------------
 static cl_mem bR, bXn, bLi, bAq, bAd, bGate, bX, bPz, bCv, bQk, bBa, bDo, bOn, bA, bKf, bVf, bQn, bKn, bOf,
-              bLg, bSc, bSc2, bIdx, bNsel, bIq, bSel, bWt, bSlot, bGrp, bAq2, bAd2, bBs2, bGt, bUp, bAq3, bAd3, bBs3, bEx, bSg, bSu, bSh, bF, bPle, bG4, bLogits;
+              bLg, bSc, bSc2, bIdx, bNsel, bIq, bSel, bWt, bSlot, bGrp, bAq2, bAd2, bBs2, bGt, bUp, bAq3, bAd3, bBs3, bEx, bSg, bSu, bSh, bF, bPle, bG4, bG4x, bLogits;
 #define EPSF 1e-6
 
 // 3.1: bR -> out (2048 per token) and bLi (the raw sums of the 260 rows).
 static void mix(cl_mem norm, cl_mem di, cl_mem up, cl_mem out, int head) {
-    int rows = head ? 256 : 260;
-    args(k_rmsn, "miiimiiimiiiff", bR, 0, 8192, 2048, bXn, 0, 8192, 2048, norm, 2048, 1, 2048, EPSF, 1.0); run(k_rmsn, 4, T);
-    args(k_q80, "miimiiiimm", bXn, 0, 8192, bXn, 0, 0, 0, 8192, bAq, bAd); run(k_q80, 256, T);
+    int rows = head ? 256 : 260, fused = opt_mx && (!dumpf || getenv("Q4G_DUMPMX"));   // a dump shows the normed streams, which the fused path does not form
+    if (fused) {
+        args(k_rss, "mm", bR, bG4x); run(k_rss, 4, T);
+        args(k_q80n, "mmmmm", bR, norm, bG4x, bAq, bAd); run(k_q80n, 256, T);
+    } else {
+        args(k_rmsn, "miiimiiimiiiff", bR, 0, 8192, 2048, bXn, 0, 8192, 2048, norm, 2048, 1, 2048, EPSF, 1.0); run(k_rmsn, 4, T);
+        args(k_q80, "miimiiiimm", bXn, 0, 8192, bXn, 0, 0, 0, 8192, bAq, bAd); run(k_q80, 256, T);
+    }
     stage("mixer: down");
-    args(k_q8p, "mmmmiiiii", di, bAq, bAd, bLi, 0, 260, 8192, T, rows); run(k_q8p, rows, TG);
+    { cl_kernel k = opt_g4 ? k_q8p4 : k_q8p; args(k, "mmmmiiiii", di, bAq, bAd, bLi, 0, 260, 8192, T, rows); run(k, rows, opt_g4 ? (T + 3) / 4 : TG); }
     stage("mixer: up");
     args(k_q80, "miimiiiimm", bLi, 0, 260, bLi, 0, 0, 1, 256, bAq, bAd); run(k_q80, 8, T);
     args(k_q8p, "mmmmiiiii", up, bAq, bAd, bGate, 0, 8192, 256, T, 8192); run(k_q8p, 8192, TG);
     stage("mixer: gate");
-    args(k_hc_mix, "mmm", bXn, bGate, out); run(k_hc_mix, 128, T);
+    if (fused) { args(k_hc_mix2, "mmmmm", bR, norm, bG4x, bGate, out); run(k_hc_mix2, 128, T); }
+    else { args(k_hc_mix, "mmm", bXn, bGate, out); run(k_hc_mix, 128, T); }
 }
-static void prod(cl_mem w, cl_mem y, int yts, int n, int rows) { args(k_q8p, "mmmmiiiii", w, bAq, bAd, y, 0, yts, n, T, rows); run(k_q8p, rows, TG); }
+static void prod(cl_mem w, cl_mem y, int yts, int n, int rows) {
+    cl_kernel k = opt_g4 && rows <= 512 ? k_q8p4 : k_q8p;
+    args(k, "mmmmiiiii", w, bAq, bAd, y, 0, yts, n, T, rows); run(k, rows, k == k_q8p4 ? (T + 3) / 4 : TG);
+}
 static void quant(cl_mem src, int sts, cl_mem src2, int s2base, int s2ts, int op, int n) {
     args(k_q80, "miimiiiimm", src, 0, sts, src2, s2base, s2ts, op, n, bAq, bAd); run(k_q80, n / 32, T);
 }
@@ -350,8 +369,10 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
         blk *b = &B[il];
         if (il == 1) {                                                            // 7.3
             stage("ple");
+            if (opt_ple) { cl_kernel k = opt_ple == 2 ? k_f32h : opt_ple == 3 ? k_f32x : k_f32w; int pg = opt_ple == 3 ? 16 : 8; args(k, "mmiimiiiii", opt_ple == 2 ? ple_keyh : ple_key, bPle, 0, 2048, bGate, 0, 8192, 2048, T, 8192); run(k, 8192, (T + pg - 1) / pg);
+                args(k, "mmiimiiiii", opt_ple == 2 ? ple_valueh : ple_value, bPle, 0, 2048, bF, 0, 2048, 2048, T, 2048); run(k, 2048, (T + pg - 1) / pg); } else {
             args(k_f32p, "mmiimiiiii", ple_key, bPle, 0, 2048, bGate, 0, 8192, 2048, T, 8192); run(k_f32p, 8192, (T + FG - 1) / FG);
-            args(k_f32p, "mmiimiiiii", ple_value, bPle, 0, 2048, bF, 0, 2048, 2048, T, 2048); run(k_f32p, 2048, (T + FG - 1) / FG);
+            args(k_f32p, "mmiimiiiii", ple_value, bPle, 0, 2048, bF, 0, 2048, 2048, T, 2048); run(k_f32p, 2048, (T + FG - 1) / FG); }
             args(k_rmsn, "miiimiiimiiiff", bGate, 0, 8192, 2048, bGate, 0, 8192, 2048, ple_nk, 2048, 1, 2048, EPSF, 1.0); run(k_rmsn, 4, T);
             args(k_rmsn, "miiimiiimiiiff", bR, 0, 8192, 2048, bXn, 0, 8192, 2048, ple_nq, 2048, 1, 2048, EPSF, 1.0); run(k_rmsn, 4, T);
             args(k_ple_gate, "mmm", bGate, bXn, bG4); run(k_ple_gate, 4, T);
@@ -375,7 +396,8 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
             args(k_rmsn, "miiimiiimiiiff", bCv, 0, 8192, 128, bQk, 0, 4096, 128, bCv, 0, 0, 128, EPSF / 128, 0.08838834764831845); run(k_rmsn, 32, T);
             dump("conv_silu", il, 0, bCv, 0, 8192, 8192); dump("qk_l2", il, 0, bQk, 0, 4096, 4096);
             stage("linear: delta rule");
-            args(k_delta, "mmmmmmmi", b->S, bBa, b->dtb, b->ssa, bQk, bCv, bDo, T); run(k_delta, 128, 32);
+            if (opt_d4) { args(k_delta4, "mmmmmmmi", b->S, bBa, b->dtb, b->ssa, bQk, bCv, bDo, T); run(k_delta4, 32, 32); }
+            else { args(k_delta, "mmmmmmmi", b->S, bBa, b->dtb, b->ssa, bQk, bCv, bDo, T); run(k_delta, 128, 32); }
             dump("delta_out", il, 0, bDo, 0, 4096, 4096);
             stage("linear: out");
             args(k_rmsn, "miiimiiimiiiff", bDo, 0, 4096, 128, bOn, 0, 4096, 128, b->snorm, 0, 1, 128, EPSF, 1.0); run(k_rmsn, 32, T);
@@ -405,8 +427,10 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
                   args(k_iscore, "mmmii", bIq, b->Pk, bSc2, CTX / 4, pos0); run(k_iscore, np, T);
               }
               args(k_isel, "mimmii", bSc2, CTX / 4, bIdx, bNsel, nc, pos0); run(k_isel, T, 0);                        // steps 5 and 6
-              args(k_att_sc, "mmmimm", bQn, b->Kc, bSc, nc, bIdx, bNsel);
-              if (clEnqueueNDRangeKernel(q, k_att_sc, 3, 0, g3, 0, 0, 0, 0)) die("enqueue att_sc");
+              if (opt_att) { size_t g2[3] = { nc / 4, 8, T }; args(k_att_sc2, "mmmimm", bQn, b->Kc, bSc, nc, bIdx, bNsel);
+                  if (clEnqueueNDRangeKernel(q, k_att_sc2, 3, 0, g2, 0, 0, 0, 0)) die("enqueue att_sc2"); }
+              else { args(k_att_sc, "mmmimm", bQn, b->Kc, bSc, nc, bIdx, bNsel);
+                  if (clEnqueueNDRangeKernel(q, k_att_sc, 3, 0, g3, 0, 0, 0, 0)) die("enqueue att_sc"); }
               args(k_att_sm, "mim", bSc, nc, bNsel); run(k_att_sm, 16, T);
               g3[0] = 16; args(k_att_out, "mimmmmm", bSc, nc, b->Vc, bPz, bOf, bIdx, bNsel);
               if (clEnqueueNDRangeKernel(q, k_att_out, 3, 0, g3, 0, 0, 0, 0)) die("enqueue att_out"); }
@@ -423,15 +447,18 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
         mix(b->fn, b->fdi, b->fup, bX, 0);
         dump("hc_norm", il, 1, bXn, 0, 8192, 8192); dump("hc_mixed", il, 1, bX, 0, 2048, 2048);
         stage("ffn: router");                                                     // section 6
-        args(k_f32p, "mmiimiiiii", b->router, bX, 0, 2048, bLg, 0, 257, 2048, T, 257); run(k_f32p, 257, (T + FG - 1) / FG);
+        if (opt_rt) { args(k_f32w, "mmiimiiiii", b->router, bX, 0, 2048, bLg, 0, 257, 2048, T, 257); run(k_f32w, 257, (T + 7) / 8); } else { args(k_f32p, "mmiimiiiii", b->router, bX, 0, 2048, bLg, 0, 257, 2048, T, 257); run(k_f32p, 257, (T + FG - 1) / FG); }
         stage("ffn: top-8, grouping");
         args(k_route, "mmm", bLg, bSel, bWt); run(k_route, T, 0);
         args(k_group, "mimim", bSel, T, bGrp, NG, bSlot); run(k_group, 1, 0);
         dump("moe_logits", il, 1, bLg, 0, 257, 256);
         stage("ffn: experts");
         args(k_q8k, "miimiiiimmm", bX, 0, 2048, bX, 0, 0, 0, 2048, bAq2, bAd2, bBs2); run(k_q8k, 8, T);
-        args(b->kg, "mmmmmmiii", b->eg, bAq2, bAd2, bBs2, bGrp, bGt, 2048, 512, 0); run(b->kg, 512, NG);
-        args(b->kg, "mmmmmmiii", b->eu, bAq2, bAd2, bBs2, bGrp, bUp, 2048, 512, 0); run(b->kg, 512, NG);
+        if (opt_fuse) { args(b->kg2, "mmmmmmmmii", b->eg, b->eu, bAq2, bAd2, bBs2, bGrp, bGt, bUp, 2048, 512); run(b->kg2, 512, NG); }
+        else {
+            args(b->kg, "mmmmmmiii", b->eg, bAq2, bAd2, bBs2, bGrp, bGt, 2048, 512, 0); run(b->kg, 512, NG);
+            args(b->kg, "mmmmmmiii", b->eu, bAq2, bAd2, bBs2, bGrp, bUp, 2048, 512, 0); run(b->kg, 512, NG);
+        }
         stage("ffn: experts down");
         if (getenv("Q4G_CHECK") && il < 2) check_kq(il);
         args(k_q8k, "miimiiiimmm", bGt, 0, 512, bUp, 0, 512, 2, 512, bAq3, bAd3, bBs3); run(k_q8k, 2, T * 8);
@@ -541,7 +568,7 @@ int main(int c, char **v) {
         else die("unknown option %s", v[a]);
     }
     if (c - a != 3 || batch < 1 || batch > TMAX || NB < 1 || NB > 40) die("usage: q4g [-n blocks] [-b batch] [-d dump] [-p] [-r repeats] <ids> <model part 1> <model part 2>");
-    static int32_t ids[CTX]; int nid = 0;
+    static int32_t ids[CTX]; int nid = 0, batch0 = batch; double absum[2] = {0, 0}; int abn[2] = {0, 0};
     for (char *s = v[a]; *s; ) { if (nid == CTX) die("this program takes up to %d tokens", CTX); ids[nid++] = strtol(s, &s, 10); if (*s == ',') s++; else if (*s) die("the ids are numbers separated by commas"); }
     gguf(v[a + 1]); gguf(v[a + 2]); gid(v[a + 1]); gid(v[a + 2]); if (mfile) gid(mfile);
     t_embd = find("token_embd.weight"); t_ple = find("per_layer_token_embd.weight");
@@ -556,14 +583,19 @@ int main(int c, char **v) {
     static char src[1 << 17]; src[fread(src, 1, sizeof src - 1, f)] = 0; fclose(f);
     char opt[128]; double t0 = now();
     if (getenv("Q4G_GE")) GE = atoi(getenv("Q4G_GE"));
+    if (getenv("Q4G_FUSE")) opt_fuse = atoi(getenv("Q4G_FUSE"));
+    if (getenv("Q4G_D4")) opt_d4 = atoi(getenv("Q4G_D4"));
+    if (getenv("Q4G_G4")) opt_g4 = atoi(getenv("Q4G_G4"));
     if (getenv("Q4G_FG")) FG = atoi(getenv("Q4G_FG"));
+    if (getenv("Q4G_PLE")) opt_ple = atoi(getenv("Q4G_PLE"));
     if (GE < 1 || GE > GEMAX || FG < 1 || FG > 8) die("Q4G_GE is 1 to 16, Q4G_FG 1 to 8");
     sprintf(opt, "-cl-std=CL3.0 -DG=%d -DGE=%d -DFG=%d", G, GE, FG); cl_program p = build(src, opt);
     strcat(opt, " -DFIVE"); cl_program p5 = build(src, opt);
 #define K(n) k_##n = kern(p, #n)
     K(q80); K(q8k); K(q8p); K(f32p); K(q6k); K(rmsn); K(hc_mix); K(hc_comb); K(conv4); K(win_upd); K(delta); K(rope); K(st16); K(att_sc); K(att_sm); K(att_out); K(ipool); K(iscore); K(isel);
-    K(route); K(group); K(ffn_sum); K(ple_gate); K(ple_gv);
-    k_kq4 = kern(p, "kq"); k_kq5 = kern(p5, "kq"); k_kq6 = kern(p, "kq6");
+    K(route); K(group); K(ffn_sum); K(ple_gate); K(ple_gv); K(f32w); K(f32h); K(f32x);
+    k_kq4 = kern(p, "kq"); k_kq5 = kern(p5, "kq"); k_kq6 = kern(p, "kq6"); k_kq24 = kern(p, "kq2"); k_kq25 = kern(p5, "kq2"); k_delta4 = kern(p, "delta4"); k_att_sc2 = kern(p, "att_sc2"); k_rss = kern(p, "rss"); k_q80n = kern(p, "q80n"); k_hc_mix2 = kern(p, "hc_mix2");
+    sprintf(opt, "-cl-std=CL3.0 -DG=4 -DGE=%d -DFG=%d", GE, FG); k_q8p4 = kern(build(src, opt), "q8p");     // few rows: smaller groups, more work items
     fprintf(stderr, "q4g: kernels built in %.1f s\n", now() - t0); t0 = now();
     for (int il = 0; il < NB; il++) load_block(il);
     o_norm = w_f32(find("output_hc_norm.weight")); o_down = w_q8(find("output_hc_down.weight")); o_up = w_q8(find("output_hc_up.weight"));
@@ -578,13 +610,17 @@ int main(int c, char **v) {
     bSel = rwbuf(P * 4); bWt = rwbuf(P * 4); bSlot = rwbuf(P * 4); bGrp = rwbuf((P + 256) * (GEMAX + 3) * 4);
     bAq2 = rwbuf(TMAX * 2048); bAd2 = rwbuf(TMAX * 8 * 4); bBs2 = rwbuf(TMAX * 128 * 2); bGt = rwbuf(P * 512 * 4); bUp = rwbuf(P * 512 * 4);
     bAq3 = rwbuf(P * 512); bAd3 = rwbuf(P * 2 * 4); bBs3 = rwbuf(P * 32 * 2); bEx = rwbuf(P * 2048 * 4); bSg = rwbuf(TMAX * 512 * 4); bSu = rwbuf(TMAX * 512 * 4);
-    bSh = rwbuf(TMAX * 2048 * 4); bF = rwbuf(TMAX * 2048 * 4); bPle = rwbuf(TMAX * 2048 * 4); bG4 = rwbuf(TMAX * 4 * 4); bLogits = rwbuf((size_t) NVOC * 4);
+    bSh = rwbuf(TMAX * 2048 * 4); bF = rwbuf(TMAX * 2048 * 4); bPle = rwbuf(TMAX * 2048 * 4); bG4 = rwbuf(TMAX * 4 * 4); bG4x = rwbuf(TMAX * 4 * 4); bLogits = rwbuf((size_t) NVOC * 4);
     dtmp = malloc((size_t) TMAX * 12288 * 4); float *logits = malloc((size_t) NVOC * 4);
     if (dumpname && !(dumpf = fopen(dumpname, "wb"))) die("cannot write %s", dumpname);
     clFinish(q);
 
     for (int rep = 0; rep < reps; rep++) {
         if (rep) reset_state();
+        const char *ab = getenv("Q4G_AB");                          // development: one switch on in even runs, off in odd runs
+        if (ab) { int on = !(rep & 1);
+            if (!strcmp(ab, "fuse")) opt_fuse = on; else if (!strcmp(ab, "d4")) opt_d4 = on; else if (!strcmp(ab, "g4")) opt_g4 = on; else if (!strcmp(ab, "att")) opt_att = on; else if (!strcmp(ab, "mx")) opt_mx = on; else if (!strcmp(ab, "rt")) opt_rt = on; else if (!strcmp(ab, "ple1")) opt_ple = on; else if (!strcmp(ab, "ple2")) opt_ple = on * 2;
+            else if (!strcmp(ab, "b2")) batch = on ? batch0 * 2 : batch0; else die("Q4G_AB is fuse, d4, g4 or b2"); }
         if (prof) { for (int i = 0; i < nst; i++) st[i].s = 0; cur = -1; }    // the profile shows the last run
         int64_t prev1 = -1, prev2 = -1; double tr = now(), tfirst = 0;
         for (pos0 = 0; pos0 < nid; pos0 += T) {
@@ -598,12 +634,16 @@ int main(int c, char **v) {
             printf("run %d: tokens %d..%d: %.1f ms, %.1f tokens/s, argmax after the last %d (%.3f), GPU at %d MHz\n", rep, pos0, pos0 + T - 1, dt * 1e3, T / dt, best, logits[best], mhz);
         }
         double dt = now() - tr;
+        if (rep >= 2) { absum[rep & 1] += dt; abn[rep & 1]++; }
         printf("run %d: %d tokens in %.3f s = %.1f tokens/s", rep, nid, dt, nid / dt);
         if (nid > batch) printf(" (%.1f without the first batch)", (nid - batch) / (dt - tfirst));
         putchar('\n');
         if (dumpf) { fclose(dumpf); dumpf = 0; }
         if (keepname && rep == reps - 1) { double tk = now(); write_keep(keepname, ids, nid, prev1, prev2); fprintf(stderr, "q4g: state of %d tokens written to %s in %.2f s\n", nid, keepname, now() - tk); }
     }
+    if (getenv("Q4G_AB") && abn[0] && abn[1])
+        printf("A/B %s: on %.3f s (%d runs), off %.3f s (%d runs), on is %.1f%% %s\n", getenv("Q4G_AB"), absum[0] / abn[0], abn[0], absum[1] / abn[1], abn[1],
+               100 * fabs(1 - (absum[0] / abn[0]) / (absum[1] / abn[1])), absum[0] / abn[0] < absum[1] / abn[1] ? "faster" : "slower");
     if (prof) { stage("end"); double sum = 0; for (int i = 0; i < nst; i++) sum += st[i].s;
         for (int i = 0; i < nst; i++) if (st[i].s > 0) printf("%-32s %8.1f ms %5.1f%%\n", st[i].name, st[i].s * 1e3, 100 * st[i].s / sum); }
     return 0;
