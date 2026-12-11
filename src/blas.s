@@ -482,8 +482,30 @@ mv_run:
     cmp rcx, rax
     cmova rcx, rax
 1:
-    lea rdi, [rip+mv_rows]
+    mov qword ptr [rip+gpu_job], 0  # laptop: a large Q8R product with many activations that
+    test rcx, rcx                   # is handed out in chunks may go to the iGPU helper in
+    jz 10f                          # part (zgpu.s)
+    cmp qword ptr [rip+mv_type], GT_Q8R
+    jne 10f
+    cmp qword ptr [rip+mv_npair], 16
+    jb 10f
+    cmp qword ptr [rip+mv_nseg], 8
+    ja 10f
+    mov rax, [rip+mv_total]         # and only a product of at least 1.5 G multiply-adds
+    add rax, [rip+mv_total+8]       # (rows * elements * activations, the pairs spread over
+    imul rax, [rip+mv_nin]          # the segments)
+    imul rax, [rip+mv_npair]
+    push rdx
+    xor edx, edx
+    div qword ptr [rip+mv_nseg]
+    pop rdx
+    mov r8, 1500000000
+    cmp rax, r8
+    jb 10f
+    mov qword ptr [rip+gpu_job], 1
+10: lea rdi, [rip+mv_rows]
     call pool_rows
+    mov qword ptr [rip+gpu_job], 0
     rdtsc
     shl rdx, 32
     or rax, rdx

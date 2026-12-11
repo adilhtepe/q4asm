@@ -2,8 +2,8 @@
 .include "defs.inc"
 
 .equ TOPK_MAX, 256
-.equ N_CK, 16                       # state checkpoints kept
-.equ N_PARK, 4                      # sequences kept besides the current one
+.equ N_CK, 8                       # state checkpoints kept
+.equ N_PARK, 2                      # sequences kept besides the current one
 .equ PARK_MIN, 256                  # a sequence is kept when a prompt would overwrite this many
                                     # of its tokens or more (keeping costs a second or two, as
                                     # much as processing 100 tokens)
@@ -12,9 +12,10 @@
 .equ PK_CKAGE, PK_CKPOS + N_CK*8
 .equ PK_STATE, PK_CKAGE + N_CK*8    # its committed state; then (pk_ck) the N_CK checkpoints
                                     # and (pk_ctx) the caches indexed by position
+.equ CP_MAX, 15                     # most copy drafts of a round (15 on the server)
 .equ CK_STEP, 256                   # one every so many tokens while a prompt is fed
 .equ CK_KEEP, 1                     # the most recent checkpoints, which always stay (ck_victim)
-.equ CK_KEEPEND, 6                  # and the ends of the most recent prompts (ck_end)
+.equ CK_KEEPEND, 4                  # and the ends of the most recent prompts (ck_end)
 .equ CK_PIN, 62                     # bit of a checkpoint's age: pinned, it does not give way (ck_pin)
 .equ CK_END, 61                     # bit of a checkpoint's age: taken at the end of a prompt
 .equ PIN_NEAR, 1024                 # a pin this close before a new one serves both
@@ -68,7 +69,7 @@ tg_tmp: .space TS_SIZE              # a copy to try a token on
 .balign 8
 pend_x: .space 8                    # a sampled token that is not processed yet, or -1
 .balign 8
-oq: .space 16*4                     # accepted, processed tokens to hand out
+oq: .space 64*4                     # accepted, processed tokens to hand out
 .balign 8
 oq_n: .space 8
 .balign 8
@@ -1324,7 +1325,7 @@ gen_next:
     cmp rbx, r15
     je 9f
     mov rax, [rip+seq_n]
-    add rax, 17
+    add rax, CP_MAX+2
     cmp rax, MAX_CTX
     ja 3f
     cmp qword ptr [rip+spec_on], 0
@@ -1376,9 +1377,9 @@ gen_next:
     mov [rip+cp_base], rdi
     mov rcx, [rip+cp_len]
     lea rcx, [rcx*2+1]
-    cmp rcx, 15
-    jbe 20f
-    mov ecx, 15
+    cmp rcx, CP_MAX                 # laptop: batches are cheap in arithmetic here, so a copy
+    jbe 20f                         # that keeps being right grows to CP_MAX drafts a round
+    mov ecx, CP_MAX
 20: call cp_fill
     test rax, rax
     jz 21f

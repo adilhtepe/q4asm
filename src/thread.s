@@ -1,7 +1,8 @@
-# Worker threads: raw clone, pinned to the cores of this server, spin-then-sleep dispatch.
-# Topology is fixed for the target machine (2 x Xeon E5-2697 v2): node 0 = cpus 0-11 and
-# their siblings 24-35, node 1 = cpus 12-23 and their siblings 36-47.  The first half of
-# the threads runs on node 0, the second half on node 1.
+# Worker threads: raw clone, pinned to the cores of this laptop, spin-then-sleep dispatch.
+# Topology is fixed for the target machine (Core Ultra 5 225H): cpus 0-3 are P-cores, 4-11
+# E-cores, 12-13 low-power E-cores, all on one memory node.  Thread i runs on cpu i.  The
+# pool still keeps two groups of threads ("nodes", the first and the second half) because
+# every matrix is split in two parts of rows; here both parts are in the same memory.
 .include "defs.inc"
 
 .equ SYS_clone, 56
@@ -16,10 +17,14 @@
 .equ WARM_MAX, 1 << 20               # bytes an idle thread fetches of the next product
 .equ AUX_HELPERS, 2                  # helpers of pool_pair
 .equ WARM_N, 16                      # regions in a target
+.ifndef PIN_E_FIRST
+.equ PIN_E_FIRST, 0
+.endif
 
 .bss
 .balign 128
 .globl pool_n, pool_half
+.globl job_seq, job_kind, dyn_chunk, dyn_rows, dyn_total, claim0, claim1, rows_done, n_sleep, dyn_fn   # zgpu.s
 pool_n:     .skip 8                 # number of threads, the caller included
 pool_half:  .skip 8                 # threads on node 0: thread indices below this
 job_fn:     .skip 8
@@ -74,6 +79,16 @@ side_fn:    .skip 8                 # work the main thread does once it has hand
 .balign 128
 
 .section .rodata
+# The cpu of every thread index, laptop (Core Ultra 5 225H: cpus 0-3 P-cores, 4-11 E-cores,
+# 12-13 low-power E-cores).  Under a long load of all cores this machine holds its P-cores
+# at 1.4 to 1.8 GHz while the E-cores stay at 4.3 GHz (measured 2026-12-11, profile
+# "balanced"), so the main thread (index 0) and the first threads run on E-cores.
+.if PIN_E_FIRST
+pin_cpu:    .byte 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 12, 13
+.else
+pin_cpu:    .byte 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13
+.endif
+            .fill 34, 1, 0
 e_clone:    .asciz "q4asm: cannot start a worker thread\n"
 e_nthr:     .asciz "q4asm: thread count must be 1 to 48\n"
 
@@ -97,18 +112,8 @@ e_nthr:     .asciz "q4asm: thread count must be 1 to 48\n"
 
 # Pin the calling thread to the cpu of thread index rdi.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
 pin_self:
-    mov rax, [rip+pool_n]
-    inc rax
-    shr rax, 1                      # threads on node 0
-    xor ecx, ecx
-    cmp rdi, rax
-    jb 1f
-    sub rdi, rax
-    mov ecx, 12
-1:  cmp rdi, 12                     # second round: the hyper-thread siblings
-    jb 2f
-    add rdi, 12
-2:  add rcx, rdi                    # cpu number
+    lea rax, [rip+pin_cpu]
+    movzx ecx, byte ptr [rax+rdi]
     mov eax, 1
     shl rax, cl
     push rax
