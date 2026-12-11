@@ -202,6 +202,13 @@ In the order they were made, each kept only after the same checks passed:
     the bytes the reader takes next now drops nearly all of them by their first byte.
     With [D62](decisions.md#d62): the framework's requests 7.1% faster, 34.0 tokens a
     second where they were 31.6, the same answers.
+33. **The tool of a call, looked up once** ([D64](decisions.md#d64)). The server offers
+    the fixed parts of a tool call as drafts, and looked for the call's tool in the
+    request document before every token: through the whole conversation to the tool
+    list. Once a call now: the framework's requests 1.2% faster.
+34. **First bytes, sixteen at a time** ([D65](decisions.md#d65)). Where the grammar
+    allows only a handful of tokens, every token's first byte was still tested alone.
+    Sixteen at a time with two table lookups: another 0.9%, 34.7 tokens a second.
 
 ## What did not help
 

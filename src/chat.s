@@ -134,6 +134,11 @@ run_msg: .space 64*8                # a run of tool messages
 run_pos: .space 64*8                # and which call of last_calls each one answers
 .balign 8
 ty_mask: .space 4                   # JSON types the schema allows for the current parameter
+.balign 8
+ex_t0: .space 8                     # tool_expect, for the call being written: the first tool
+ex_tk: .space 8                     # of the request, and the tool (ex_tt) named before the
+ex_tt: .space 8                     # '>' at ex_tk; 0 = not looked up yet
+.space 36                           # 64 bytes in all: what follows keeps its place in a cache line
 
 .data
 .balign 4
@@ -1655,6 +1660,8 @@ take_token:
     jne 1f
     call flush_content
     mov qword ptr [rip+in_tool], 1
+    mov qword ptr [rip+ex_t0], 0
+    mov qword ptr [rip+ex_tk], 0
     mov rax, [rip+cap]
     mov [rip+cap_p], rax
     ret
@@ -1903,6 +1910,8 @@ force_tool:
     inc rax
     mov [rip+n_ids], rax
     mov qword ptr [rip+in_tool], 1
+    mov qword ptr [rip+ex_t0], 0
+    mov qword ptr [rip+ex_tk], 0
     mov rax, [rip+cap]
     mov [rip+cap_p], rax
     mov edi, 1                      # the grammar of the calls starts after <tool_call>
@@ -2045,8 +2054,12 @@ tool_expect:
     call ex_cat
     mov r13, r10
     jmp 50f
-30: mov r9, rax                     # r9 = the '>' after the name: the tool of that name
-    call ex_tools
+30: mov r9, rax                     # r9 = the '>' after the name: the tool of that name,
+    cmp rax, [rip+ex_tk]            # looked up once for a call (the search went through
+    jne 300f                        # the request document for every token of the call)
+    mov r13, [rip+ex_tt]
+    jmp 340f
+300:call ex_tools
     test rax, rax
     jz 90f
 31: push rax
@@ -2072,7 +2085,9 @@ tool_expect:
     jnz 31b
     jmp 90f
 34: pop r13                         # r13 = the tool; where does the text stand?
-    lea rax, [r9+1]
+    mov [rip+ex_tk], r9
+    mov [rip+ex_tt], r13
+340:lea rax, [r9+1]
     cmp rax, r12
     jne 35f
     lea rsi, [rip+ex_nl]            # "<function=NAME>"
@@ -2265,6 +2280,9 @@ ex_ends:
 # The first tool of the request -> rax (an element of "tools"), or 0.  Clobbers rcx, rdx,
 # rsi, rdi, r8 is kept.
 ex_tools:
+    mov rax, [rip+ex_t0]
+    test rax, rax
+    jnz 2f
     push r8
     push r9
     mov rsi, [rip+body]
@@ -2276,7 +2294,8 @@ ex_tools:
     call js_first
 1:  pop r9
     pop r8
-    ret
+    mov [rip+ex_t0], rax
+2:  ret
 
 # The name of the tool at rsi -> rax = its first character, rsi = its length; rax = 0 when
 # there is none that can be compared as it is written.  Clobbers rcx, rdx, rdi; r8, r9 kept.
@@ -3119,4 +3138,4 @@ lit62: .asciz " tokens/s\n"
 .text
 e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
 .equ e_reqsave_n, . - e_reqsave
-.skip 85, 0xcc                      # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+.skip 246, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

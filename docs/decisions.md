@@ -1791,3 +1791,43 @@ short cuts. T-SRV sends seven requests (tool calls with `auto` and `required` at
 temperatures 1.0 and 1.3, tools at temperature 0, plain text at 1.0, 0.7 with top_k 60,
 and 0) to the server as it is and to one started with `-G`, and the answers must be the
 same.
+
+<a id="d64"></a>**D64 - The tool of a call is looked up once (2026-12-11, the same goal).** With
+timers around the steps of the server's loop over the tokens, the generation of the
+framework's requests after [D63](#d63) divided like this: the passes 93.4%, the draft
+steps 3.1%, `tool_expect` 1.2%, the sampler 1.2%, `mtp_fill` 0.8%. `tool_expect`
+([D27](#d27)) writes, before every token of a tool call, the text the tool list fixes
+next; for that it needs the tool whose name the call carries. It found it anew for every
+token: `js_get` for `"tools"` from the start of the request document, past the messages
+of the conversation (several hundred kilobytes in a long one), and then through the
+tools to the one with the name.
+
+The first tool of the request and the tool named before a given `>` of the call are now
+kept while the call is written (`ex_t0`, `ex_tk`, `ex_tt`, per request, cleared where a
+call begins). The expected text, and so the drafts, are the same: 1,122 of 1,559
+accepted, as before.
+
+The requests of [D56](#d56) with the framework's sampling, three rounds: 43,979 ms for
+the 1,510 tokens against 44,525 (-1.2%; runs 43,941 to 44,046 against 44,306 to 44,734),
+the same answers.
+
+<a id="d65"></a>**D65 - The first bytes of sixteen tokens at a time (2026-12-11, the same goal).** What
+was left of the sampler after [D63](#d63): where fewer tokens may come than the sampler
+wants candidates (after `<function=`, where a tag must close), the list of candidates
+never fills, so the logits cannot rule a token out and every token of the vocabulary
+came to the test of its first byte, one by one: about a million cycles for such a token.
+The test now takes sixteen tokens at a time: their first bytes from `tok_fb`, the bit of
+each in the set of [D63](#d63) by two `vpshufb` (the byte of the set by the upper five
+bits, the bit in it by the lower three), and one `vptest`; a group in which no byte is in
+the set is passed over, any other goes the old way from its first token. At temperature
+0 the first byte is asked before the reader as well.
+
+Three rounds with the framework's sampling: 43,505 ms against 43,899 (-0.9%; runs
+43,440 to 43,583 against 43,847 to 43,975); at temperature 0 with the tools, two rounds,
+8,543 ms for the 324 tokens against 8,609 (-0.8%). The same answers and drafts. With
+[D64](#d64), against the build of [D63](#d63): 34.7 tokens a second with the framework's
+sampling where it was 34.0, and 37.9 at temperature 0 where it was 37.1.
+
+The standard workloads sample under no grammar and call no tool; with both changes,
+against [D63](#d63): plain decoding -0.1% and 100 tokens after a prompt +0.1% (six
+rounds), drafted code -0.3% and a prompt of 2,700 tokens +0.3% (three rounds).

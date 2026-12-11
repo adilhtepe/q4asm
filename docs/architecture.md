@@ -144,8 +144,9 @@ Points worth knowing:
   token it would take ([D33](decisions.md#d33)); tool calls have a reader of the same
   kind, built from the tool list of the request (`tg_build`, `tg_feed`,
   [D37](decisions.md#d37)). Inside a tool call the sampler first drops every token
-  whose first byte the reader would refuse (`tg_first`), and asks the reader only about
-  the rest ([D63](decisions.md#d63)).
+  whose first byte the reader would refuse (`tg_first`), sixteen tokens at a time, and
+  asks the reader only about the rest ([D63](decisions.md#d63),
+  [D65](decisions.md#d65)).
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
 
@@ -308,7 +309,8 @@ T-SPEC checks exactly that. When too few drafts are accepted, drafting pauses fo
 
 Drafts for tool calls: while the model writes a tool call, the server offers the part
 of its frame that the tool list of the request fixes (function name, next required
-parameter, closing tags) as drafts ([D27](decisions.md#d27)).
+parameter, closing tags) as drafts ([D27](decisions.md#d27)); the tool of the call is
+looked up in the request once a call ([D64](decisions.md#d64)).
 
 ## Memory
 

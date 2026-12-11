@@ -2659,7 +2659,15 @@ sample_from:
     jbe 2f
     cmp qword ptr [rip+jc_chk], 0
     je 20f
-    call jc_ok
+    cmp qword ptr [rip+tg_fs_on], 0 # inside a tool call: the first byte first (see below)
+    je 24f
+    cmp rax, [rip+jc_spec]
+    jae 24f
+    mov r8, [rip+tok_fb]
+    movzx r8d, byte ptr [r8+rax]
+    bt dword ptr [rip+tg_fs], r8d
+    jnc 2f
+24: call jc_ok
     jz 2f
 20: vmovaps xmm0, xmm1
     mov edx, eax
@@ -2679,7 +2687,7 @@ sample_from:
     xor r11d, r11d                  # candidates so far
     xor eax, eax
 5:  cmp r11d, r8d                    # with k candidates: eight at a time while none is
-    jb 52f                          # above the smallest of them (a constraint is asked
+    jb 56f                          # above the smallest of them (a constraint is asked
     cmp qword ptr [rip+smp_plain], 0 # only about a token that is)
     jne 52f
     lea rdx, [rax+8]
@@ -2697,6 +2705,32 @@ sample_from:
     jbe 53b
     cmp rax, rcx
     jae 54f
+    jmp 52f
+56: cmp qword ptr [rip+tg_fs_on], 0 # fewer than k so far, inside a tool call: sixteen
+    je 52f                          # tokens at a time while the first byte of none is in
+    lea rdx, [rax+16]               # the set (where fewer than k tokens may come at all,
+    cmp rdx, [rip+jc_spec]          # the whole vocabulary is gone through like this)
+    ja 52f
+    cmp rdx, rcx
+    ja 52f
+    mov rbx, [rip+tok_fb]
+    vmovdqu xmm0, [rbx+rax]
+    vpsrlw xmm1, xmm0, 3            # byte b: bit b & 7 of byte b >> 3 of the set
+    vpand xmm1, xmm1, [rip+fb_0f]
+    vmovdqu xmm2, [rip+tg_fs]
+    vpshufb xmm2, xmm2, xmm1
+    vmovdqu xmm3, [rip+tg_fs+16]
+    vpshufb xmm3, xmm3, xmm1
+    vpblendvb xmm2, xmm2, xmm3, xmm0
+    vpand xmm1, xmm0, [rip+fb_07]
+    vmovdqu xmm3, [rip+fb_bit]
+    vpshufb xmm3, xmm3, xmm1
+    vptest xmm2, xmm3
+    jnz 52f
+    mov rax, rdx
+    cmp rax, rcx
+    jb 56b
+    jmp 54f
 52: vmovss xmm0, [rsi+rax*4]
     cmp r11d, r8d
     jb 50f
@@ -2812,4 +2846,7 @@ sample_from:
     pop rbx
     ret
 .text
-.skip 258, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+fb_0f:  .fill 16, 1, 0x0f           # for the scan by first bytes in sample_from; here, not in
+fb_07:  .fill 16, 1, 0x07           # .rodata, so that nothing there moves
+fb_bit: .byte 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+.skip 25, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
