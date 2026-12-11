@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D59), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D60), and those
 files own the numbers.
 
 ## Where it stands
@@ -178,6 +178,11 @@ In the order they were made, each kept only after the same checks passed:
     had one or two of their rows at a time and went through all 128 activations (1 MB)
     for each. Now it takes its rows whole, unpacks them into the second-level cache and
     multiplies each activation with all of them, two rows at a time: prompts 1.3%
+    faster.
+29. **Smaller chunks at the end of a job** ([D60](decisions.md#d60)). In a prompt batch
+    the products are arithmetic, not memory, and a thread that has finished its last
+    chunk waits for the others with nothing to gain: 6% of a prompt. The last chunks of
+    such a job now shrink to a quarter, so the threads end closer together: prompts 1.1%
     faster.
 
 ## What did not help

@@ -208,7 +208,11 @@ activations per segment:
 Rows are handed out in two ways. A large product is cut into chunks that the threads of a
 socket take from a counter, and a thread that runs out helps the other socket. A product
 below 4 MB gives every thread a fixed share, claimed without a shared counter. See
-[hardware.md](hardware.md) for why.
+[hardware.md](hardware.md) for why. In a prompt batch (16 activations a segment or more)
+the chunks are guided: a chunk is a 32nd of what is left on the socket, not more than
+the usual chunk and not less than a quarter of it, so that the threads end close together
+([D60](decisions.md#d60)); and a float matrix goes out as one chunk a thread
+([D59](decisions.md#d59)).
 
 Between two products a batch has short work for each of its tokens: norms, gates,
 activations to quantize (`tok_par`). With four or more tokens it is a row job on all

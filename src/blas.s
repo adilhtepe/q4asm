@@ -37,7 +37,7 @@ blk_elems:  .long 1, 1, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 256, 256, 256, 0, 0, 0, 0
 blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 0, 0, 0, 0, 0, 18
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 34, 26, 22, 18
 
-.equ PAD_FLG, 196
+.equ PAD_FLG, 166
 .text
 .globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run, warm_begin, warm_add, warm_publish
 
@@ -501,6 +501,14 @@ mv_run:
     cmp rcx, rax
     cmova rcx, rax
 1:
+    test rcx, rcx                   # chunks of a prompt batch (16 activations a segment or
+    jz 11f                          # more): guided, see dyn_worker
+    mov r9, [rip+mv_nseg]
+    shl r9, 4
+    cmp [rip+mv_npair], r9
+    jb 11f
+    bts rcx, 32
+11:
     lea rdi, [rip+mv_rows]
     call pool_rows
     rdtsc

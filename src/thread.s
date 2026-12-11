@@ -8,6 +8,7 @@
 .equ SYS_futex, 202
 .equ SYS_setaffinity, 203
 .equ STACK_SIZE, 1 << 20
+.equ PAD_GD, 197
 .equ SPIN, 200000                   # pause iterations before a worker sleeps
 .equ MAX_THREADS, 48
 .equ SHARE_SHIFT, 3                  # fixed shares come in 1 << SHARE_SHIFT parts
@@ -787,8 +788,21 @@ dyn_worker:
     mov rdx, [rdx+rbp*8]
     cmp rbx, rdx
     jae 3f
-    mov r15, [rip+dyn_chunk]
-    add r15, rbx
+    mov r15d, [rip+dyn_chunk]
+    cmp byte ptr [rip+dyn_chunk+4], 0
+    je 21f
+    mov r8, rdx                     # guided: a part of what is left on the node, not less
+    sub r8, rbx                     # than a quarter of the chunk, so that the threads end
+    shr r8, 5                       # closer together (the work of these jobs is
+    mov r9, r15                     # arithmetic: a thread that waits is lost)
+    shr r9, 2
+    cmp r8, r9
+    cmovb r8, r9
+    cmp r8, 1
+    adc r8, 0
+    cmp r8, r15
+    cmovb r15, r8
+21: add r15, rbx
     cmp r15, rdx
     cmova r15, rdx                  # end of the chunk
     shl rcx, 32
@@ -812,6 +826,7 @@ dyn_worker:
     pop rbp
     pop rbx
     ret
+.skip PAD_GD, 0xcc                  # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Share of thread rsi in n items among rcx threads: rax = first, rdx = one past the last.
 # rdi = n, rsi = index, rcx = threads (> 0).  Clobbers r8.

@@ -1663,3 +1663,28 @@ treating denormal numbers as zero as a test (no change, the same state: there ar
 `bench-mv -b 128` shows these products slower with the new kernel (1.50 against 1.30
 million cycles for the router): its activations lie side by side, those of a prompt lie
 in the workspaces of their tokens. The prompt decides.
+
+<a id="d60"></a>**D60 - Smaller chunks at the end of a job (2026-12-11, the owner's goal: until no
+improvement is left).** The main thread waits 6% of a prompt for the last thread of a row
+job (6,139 of 107,269 million cycles on the 2,700-token prompt), and every other thread
+waits its share. For a single token that wait costs nothing: the products run at the speed
+of the memory bus, and when a thread is done the others get its part of the bus (eight
+chunks a thread instead of four changed nothing, see above). A prompt batch is different:
+its products are bound by arithmetic ([D48](#d48)), and a chunk is long there (48 rows of
+a Q8_0 matrix with 128 activations are 0.75 ms), so a thread that has finished its last
+chunk is lost for up to that long.
+
+For a row job with 16 or more activations a segment the chunks are now guided
+(`dyn_worker`; the job says so in the upper half of the chunk size): a thread takes a
+32nd of the rows that are left on its node, at most the chunk of before and at least a
+quarter of it. The first chunks are as they were; the last ones are a quarter as long,
+and the threads end closer together. Smaller last chunks cost more than they give: every
+chunk takes the activations of the batch through the caches again.
+
+One run each on that prompt, the state always the same: the rule as adopted 105,846 and
+106,091 million cycles against 107,269 and 107,289, the wait 4,140; a 16th and at least an
+eighth 105,717; a 32nd and at least an eighth 106,926; a 64th and at least an eighth
+108,125; a 32nd and at least a 16th 107,249; a 16th and at least a quarter 106,448. Three
+rounds, order turning, against [D59](#d59)'s build: the prompt 106,239 against 107,451
+(-1.1%; 105,778 to 106,325 against 107,204 to 107,451), with 100 tokens after it -1.2%,
+drafted code and plain decoding 0.0%.
