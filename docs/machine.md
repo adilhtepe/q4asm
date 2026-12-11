@@ -158,6 +158,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   about 22 GB before its conversations, and starts in 15 to 35 s.
   Since build 04e5289 the rows of the float tensors are unpacked once for all activations
   of a batch ([D55](decisions.md#d55)): prompts 2% faster.
+  Since build d59492d the 512 best pools of a long context are found in two passes over
+  the scores ([D56](decisions.md#d56)): the framework's contexts of 65,000 to 72,000 tokens
+  decode 1.0% (with drafts) to 1.4% faster.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
