@@ -37,6 +37,7 @@ blk_elems:  .long 1, 1, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 256, 256, 256, 0, 0, 0, 0
 blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 0, 0, 0, 0, 0, 18
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 34, 26, 22, 18
 
+.equ PAD_FLG, 196
 .text
 .globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run, warm_begin, warm_add, warm_publish
 
@@ -464,7 +465,17 @@ mv_run:
     xor ecx, ecx                    # (a fixed share needs a thread on either node)
     cmp qword ptr [rip+pool_n], 2
     jb 7f
-    cmp r8, [rip+mv_static]
+    lea r9, [rip+kern_float_m]      # float rows with several activations: one chunk a
+    cmp [rip+mv_kern_m], r9         # thread, whole, for the kernel's groups of rows (the
+    jne 70f                         # parts of a fixed share are one or two rows)
+    mov r9, [rip+mv_nseg]           # (a batch of a prompt: 16 activations a segment or more;
+    shl r9, 4                       # the few of a round of drafts stay with the fixed shares)
+    cmp [rip+mv_npair], r9
+    jb 70f
+    mov rcx, [rip+pool_n]
+    jmp 2f
+    .skip PAD_FLG, 0xcc             # keeps the code after it a multiple of 256 bytes from where it was measured
+70: cmp r8, [rip+mv_static]
     jb 1f
 7:  mov rcx, [rip+pool_n]
     cmp r8, [rip+mv_small]

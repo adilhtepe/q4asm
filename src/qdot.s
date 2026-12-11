@@ -15,7 +15,7 @@
 
 .bss
 .balign 64
-.equ PAD_FLM, 118
+.equ PAD_FLM, 245
 .globl kern_float_m
 .globl mv_post, mv_segs, mv_nseg, mv_pairs, mv_npair, mv_total, mv_rb, mv_nin, mv_kern, mv_kern_m, mv_type
 .globl act_q, act_d, act_bs
@@ -299,37 +299,138 @@ kern_float:
     add rsp, 8192*4+8
     ret
 
-# Any tensor type, several activations (r10 = pairs, r11 = their number): the row is
-# dequantized once and multiplied with each of them, in the order and with the operations
-# of kern_float.
+# Any tensor type, several activations (r10 = pairs, r11 = their number): rows are
+# dequantized once, a group of them at a time (KF_BYTES of f32, half of the second-level
+# cache), and every activation is multiplied with the rows of the group while it lies in
+# the first-level cache, two rows at a time (dot2_f32).  One row at a time, the
+# activations of a batch (1 MB for 128 of 2,048 values) came from the third-level cache
+# for every row (D59).  Each product is computed in the order and with the operations of
+# kern_float.
+.equ KF_BYTES, 1 << 17
+.equ KF_L, KF_BYTES                 # frame: pairs, their number, rows a group, rows of this group, bytes a row
 kern_float_m:
-    sub rsp, 8192*4+24
-    mov [rsp+8192*4], r10
-    mov [rsp+8192*4+8], r11
+    sub rsp, KF_BYTES+40
+    mov [rsp+KF_L], r10
+    mov [rsp+KF_L+8], r11
+    mov rcx, [rip+mv_nin]
+    shl rcx, 2
+    mov [rsp+KF_L+32], rcx
+    mov eax, KF_BYTES
+    xor edx, edx
+    div rcx
+    mov [rsp+KF_L+16], rax
     mov r14, [rip+mv_rb]
     imul r14, r12
     add r14, [rbp+SEG_W]
-1:  mov edi, [rip+mv_type]
+1:  mov rbx, r13
+    sub rbx, r12
+    cmp rbx, [rsp+KF_L+16]
+    cmova rbx, [rsp+KF_L+16]
+    mov [rsp+KF_L+24], rbx
+    xor r15d, r15d
+2:  mov edi, [rip+mv_type]
     mov rsi, r14
-    mov rdx, rsp
+    mov rdx, r15
+    imul rdx, [rsp+KF_L+32]
+    add rdx, rsp
     mov rcx, [rip+mv_nin]
     call dequant
-    mov r15, [rsp+8192*4]
-    mov rbx, [rsp+8192*4+8]
-2:  mov rsi, rsp
+    add r14, [rip+mv_rb]
+    inc r15
+    cmp r15, rbx
+    jb 2b
+    mov r15, [rsp+KF_L]
+    mov rbx, [rsp+KF_L+8]
+3:  xor r8d, r8d                    # row of the group
+    mov r9, rsp
+4:  mov rax, [rsp+KF_L+24]
+    sub rax, r8
+    cmp rax, 2
+    jb 5f
+    mov rsi, r9
+    mov rdi, r9
+    add rdi, [rsp+KF_L+32]
+    mov rdx, [r15+8]
+    mov rcx, [rip+mv_nin]
+    call dot2_f32
+    mov rax, [r15]
+    lea rcx, [r12+r8]
+    vmovss [rax+rcx*4], xmm0
+    vmovss [rax+rcx*4+4], xmm1
+    mov rax, [rsp+KF_L+32]
+    lea r9, [r9+rax*2]
+    add r8, 2
+    jmp 4b
+5:  test rax, rax
+    jz 6f
+    mov rsi, r9
     mov rdx, [r15+8]
     mov rcx, [rip+mv_nin]
     call dot_f32
     mov rax, [r15]
-    vmovss [rax+r12*4], xmm0
-    add r15, 32
+    lea rcx, [r12+r8]
+    vmovss [rax+rcx*4], xmm0
+6:  add r15, 32
     dec rbx
-    jnz 2b
-    add r14, [rip+mv_rb]
-    inc r12
+    jnz 3b
+    add r12, [rsp+KF_L+24]
     cmp r12, r13
     jb 1b
-    add rsp, 8192*4+24
+    add rsp, KF_BYTES+40
+    ret
+
+# dot_f32 for two rows and one activation: rsi, rdi = the rows, rdx = the activation,
+# rcx = elements -> xmm0, xmm1, each with the operations of dot_f32 in its order.  The two
+# sums wait for their own additions only, so the multiplier is busy every cycle.
+# Clobbers rax, rcx, rdx, rsi, rdi, xmm2-xmm7.
+dot2_f32:
+    vxorps xmm0, xmm0, xmm0
+    vxorps xmm1, xmm1, xmm1
+    vxorps xmm4, xmm4, xmm4
+    vxorps xmm5, xmm5, xmm5
+    mov rax, rcx
+    shr rax, 4
+    jz 2f
+1:  vmovups ymm6, [rdx]
+    vmovups ymm7, [rdx+32]
+    vmulps ymm2, ymm6, [rsi]
+    vaddps ymm0, ymm0, ymm2
+    vmulps ymm3, ymm7, [rsi+32]
+    vaddps ymm1, ymm1, ymm3
+    vmulps ymm2, ymm6, [rdi]
+    vaddps ymm4, ymm4, ymm2
+    vmulps ymm3, ymm7, [rdi+32]
+    vaddps ymm5, ymm5, ymm3
+    add rsi, 64
+    add rdi, 64
+    add rdx, 64
+    dec rax
+    jnz 1b
+2:  vaddps ymm0, ymm0, ymm1
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vaddps ymm4, ymm4, ymm5
+    vextractf128 xmm5, ymm4, 1
+    vaddps xmm4, xmm4, xmm5
+    vhaddps xmm4, xmm4, xmm4
+    vhaddps xmm4, xmm4, xmm4
+    and rcx, 15
+    jz 4f
+3:  vmovss xmm2, [rsi]
+    vmulss xmm2, xmm2, [rdx]
+    vaddss xmm0, xmm0, xmm2
+    vmovss xmm3, [rdi]
+    vmulss xmm3, xmm3, [rdx]
+    vaddss xmm4, xmm4, xmm3
+    add rsi, 4
+    add rdi, 4
+    add rdx, 4
+    dec rcx
+    jnz 3b
+4:  vmovaps xmm1, xmm4
+    vzeroupper
     ret
 .skip PAD_FLM, 0xcc                 # keeps the code after it a multiple of 256 bytes from where it was measured
 

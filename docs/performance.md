@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D58), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D59), and those
 files own the numbers.
 
 ## Where it stands
@@ -173,6 +173,12 @@ In the order they were made, each kept only after the same checks passed:
     framework changes conversation in two of five requests, and each change copied the
     caches and checkpoints of two conversations, 5 GB, on one thread. On all threads a
     request that switches starts 1.3 to 2.3 s sooner.
+28. **Float rows in groups** ([D59](decisions.md#d59)). The router and the indexer's
+    projections are float matrices of a few hundred rows. In a prompt batch a thread
+    had one or two of their rows at a time and went through all 128 activations (1 MB)
+    for each. Now it takes its rows whole, unpacks them into the second-level cache and
+    multiplies each activation with all of them, two rows at a time: prompts 1.3%
+    faster.
 
 ## What did not help
 

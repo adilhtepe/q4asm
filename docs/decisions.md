@@ -1630,3 +1630,36 @@ decoding +0.1%, a prompt of 2,700 tokens -0.2%.
 With this commit `gen` on the command line gives its prompt to `mtp_follow`
 ([D57](#d57)), so that T-SPEC compares drafts of a head that has taken up rows with plain
 decoding.
+
+<a id="d59"></a>**D59 - Float rows in groups (2026-12-11, the owner's goal: until no improvement is
+left).** Three quarters of the time the agent framework waits is the processing of new
+prompt tokens (the journal of an evening: 1,979 s for 88,981 tokens, 527 s of generation),
+so the prompt was looked at once more, by weight type. The float matrices (the router of
+the experts, f32, 256 rows of 2,048; the indexer's projections, bf16, 128 and 512 rows)
+took 5,440 of 109,951 million cycles of a 2,700-token prompt, 1,400 cycles for a dot
+product of 2,048 values that needs 400. A product below 4 MB is given out in fixed shares
+of eight parts each, one or two rows a part for these matrices; `kern_float_m`
+([D55](#d55)) unpacked its row and went through the activations of the batch for it, and
+128 activations of 2,048 values are 1 MB, far more than the second-level cache holds.
+
+Now a product with a float kernel and at least 16 activations a segment (a prompt batch)
+is given out as one chunk a thread, whole (about 11 rows of the router). The kernel
+unpacks up to 128 KB of rows, half of the second-level cache, and multiplies every
+activation with all rows of the group while the activation lies in the first-level cache,
+two rows at a time (`dot2_f32`): the two sums wait for their own additions only, so the
+multiplier works every cycle. Every product is computed with the operations of
+`dot_f32` in its order; the state after the prompt is the same bit for bit.
+
+By type, that prompt: f32 2,733 to 1,862 million cycles, bf16 2,714 to 2,308. Three
+rounds, order turning, against [D58](#d58)'s build: the prompt 107,153 million cycles
+against 108,555 (-1.3%; 106,900 to 107,936 against 108,485 to 108,592), drafted code
+-0.3%, the prompt with 100 tokens after it -0.6%, plain decoding in a short context
+0.0%. A first form that gave every product with several activations out in chunks, the
+two to four of a round of drafts too, made the prompt 0.9% faster and drafted code 0.8%
+slower; hence the limit of 16.
+
+Tried on top and left out: asking for the next activation ahead (no change), and
+treating denormal numbers as zero as a test (no change, the same state: there are none).
+`bench-mv -b 128` shows these products slower with the new kernel (1.50 against 1.30
+million cycles for the router): its activations lie side by side, those of a prompt lie
+in the workspaces of their tokens. The prompt decides.
