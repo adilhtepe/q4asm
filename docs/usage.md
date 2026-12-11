@@ -78,9 +78,13 @@ get slower.
 `python3 tools/ids_text.py <model.gguf> <a.ids> [<from> [<to>]]` prints the text of saved
 token ids; with a second `.ids` file in place of the range it prints how many tokens the two
 prompts share and the text on both sides of where they part.
-`python3 tools/replay.py prep|run <port> [<directory>]` sends the saved requests that end a
-conversation to a test server again: `prep` to compute their state once into a `-k` file,
-`run` to time 200 new tokens in each of those contexts on any build.
+`python3 tools/replay.py prep|run|sample|prompt <port> [<directory>]` sends the saved
+requests that end a conversation to a test server again: `prep` to compute their state
+once into a `-k` file; then, on any build started with that file, `run` to time 200 new
+tokens in each of those contexts at temperature 0, `sample` the same with the sampling
+the requests ask for and the seeds 1 to 4 (it prints a hash of every answer, which must
+not differ between builds), and `prompt` to time a new message of 5,000 characters at
+the end of each conversation.
 
 The draft block that Qwen updated on 2026-12-07 proposes better drafts than the one in the
 model files of that week: 6 to 7% more tokens per second on new text, the same on text

@@ -248,11 +248,12 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
-.equ PAD_FILL, 109
+.equ PAD_FILL, 51
 .equ PAD_FILL2, 234
 .equ PAD_PC, 83
 .equ PAD_FOL, 44
-.equ PAD_QS, 56
+.equ PAD_QS, 8
+.equ PAD_SC, 91
 .equ PAD_EMB, 134
 .equ PAD_PLE, 21
 .macro TLOOP
@@ -659,8 +660,8 @@ model_init:
     call alloc
     mov [rip+ws_base], rax
     mov [rip+ws0], rax
-    mov edi, 2*TMAX*(MAX_CTX/4)*4   # and as much again for qsa_sel
-    call alloc
+    mov edi, 2*TMAX*(MAX_CTX/4)*4+TMAX*2048 # and as much again for qsa_sel, then the
+    call alloc                      # indexer queries of a batch side by side (score_job)
     mov [rip+q_scores], rax
     mov edi, (TMAX+1)*HCD*4         # the hidden states for the MTP block, both sequences
     call alloc
@@ -2947,6 +2948,13 @@ full_attn:
     mov [rip+qsa_iqn], rax
     lea rdi, [rip+qsa_prep]
     call tok_par
+    mov rdi, [rip+q_scores]         # the queries side by side: score_job reads those of
+    add rdi, 2*TMAX*(MAX_CTX/4)*4   # SC_G tokens for every pool, and in the workspaces
+    TLOOP                           # they lie on the same lines of the caches (a
+    lea rsi, [rbp+O_iq]             # workspace is a multiple of 8 KB)
+    mov ecx, 256
+    rep movsq
+    TNEXT
     xor eax, eax
     xor ecx, ecx
     lea rdx, [rip+sc_n]
@@ -3366,17 +3374,30 @@ qsa_sel:
 
 # Row job: score of pools for the indexer queries of the batch (SPEC.md 9.2, step 4):
 #   sum over the 4 heads of max(q_head . key, 0), times 1 / sqrt(128),
-# for every token whose sc_n is beyond the pool; the key of a pool is read once for all.
-# The scores of token t are at q_scores + t * (MAX_CTX / 4) * 4.
+# for every token whose sc_n is beyond the pool.  The pools of a call (64, 32 KB of keys)
+# are gone through once for every SC_G tokens of the batch, whose queries (2 KB each, the
+# copies full_attn made) stay in the first-level cache meanwhile; with all tokens for each
+# pool, the 256 KB of queries of a prompt batch came from the third-level cache for
+# every pool.  The scores of token t are at q_scores + t * (MAX_CTX / 4) * 4.
 # rdi = node (pools sc_half node ..), rsi = first, rdx = end.
+.equ SC_G, 8
 score_job:
     push rbx
+    push r12
+    push r13
+    push r14
+    push r15
     mov rax, [rip+sc_half]
     imul rdi, rax
-    add rsi, rdi
-    add rdx, rdi
-    vxorps xmm7, xmm7, xmm7
-1:  xor ebx, ebx                    # token
+    lea r12, [rsi+rdi]              # first pool
+    lea r13, [rdx+rdi]              # end
+    xor r14d, r14d                  # first token of the group
+0:  lea r15, [r14+SC_G]             # its end
+    cmp r15, [rip+bt]
+    jbe 6f
+    mov r15, [rip+bt]
+6:  mov rsi, r12
+1:  mov rbx, r14                    # token
 4:  lea rax, [rip+sc_n]
     cmp rsi, [rax+rbx*8]
     jae 5f
@@ -3388,51 +3409,84 @@ score_job:
     shl rax, 9
     add r9, rax
     mov r8, rbx
-    imul r8, r8, WS_SIZE
-    add r8, [rip+ws_base]
-    add r8, O_iq
+    shl r8, 11
+    mov rax, [rip+q_scores]
+    lea r8, [r8+rax+2*TMAX*(MAX_CTX/4)*4]
     mov r10, rbx
     imul r10, r10, (MAX_CTX/4)*4
-    mov rax, [rip+q_scores]
     add r10, rax
-    vxorps xmm6, xmm6, xmm6
-    xor eax, eax                    # head
-2:  mov rcx, rax
-    shl rcx, 9
-    vxorps ymm0, ymm0, ymm0
-    vxorps ymm1, ymm1, ymm1
+    vxorps ymm0, ymm0, ymm0         # the four heads together, two sums each as before
+    vxorps ymm1, ymm1, ymm1         # (one head after the other, the adds of a head waited
+    vxorps ymm2, ymm2, ymm2         # for each other: 3 cycles a step, where the multiplier
+    vxorps ymm3, ymm3, ymm3         # takes one a product)
+    vxorps ymm4, ymm4, ymm4
+    vxorps ymm5, ymm5, ymm5
+    vxorps ymm6, ymm6, ymm6
+    vxorps ymm7, ymm7, ymm7
     xor r11d, r11d
-3:  vmovups ymm2, [r9+r11]
-    vmulps ymm2, ymm2, [r8+rcx]
-    vaddps ymm0, ymm0, ymm2
-    vmovups ymm3, [r9+r11+32]
-    vmulps ymm3, ymm3, [r8+rcx+32]
-    vaddps ymm1, ymm1, ymm3
-    add rcx, 64
+3:  vmovups ymm8, [r9+r11]
+    vmovups ymm9, [r9+r11+32]
+    vmulps ymm10, ymm8, [r8+r11]
+    vaddps ymm0, ymm0, ymm10
+    vmulps ymm11, ymm9, [r8+r11+32]
+    vaddps ymm1, ymm1, ymm11
+    vmulps ymm10, ymm8, [r8+r11+512]
+    vaddps ymm2, ymm2, ymm10
+    vmulps ymm11, ymm9, [r8+r11+512+32]
+    vaddps ymm3, ymm3, ymm11
+    vmulps ymm10, ymm8, [r8+r11+1024]
+    vaddps ymm4, ymm4, ymm10
+    vmulps ymm11, ymm9, [r8+r11+1024+32]
+    vaddps ymm5, ymm5, ymm11
+    vmulps ymm10, ymm8, [r8+r11+1536]
+    vaddps ymm6, ymm6, ymm10
+    vmulps ymm11, ymm9, [r8+r11+1536+32]
+    vaddps ymm7, ymm7, ymm11
     add r11d, 64
     cmp r11d, 512
     jb 3b
-    vaddps ymm0, ymm0, ymm1
+    vaddps ymm0, ymm0, ymm1         # per head: the two sums, the halves, then the pairs
+    vaddps ymm2, ymm2, ymm3         # (x0 + x1) + (x2 + x3), which two vhaddps of one head
+    vaddps ymm4, ymm4, ymm5         # gave: here the heads share them
+    vaddps ymm6, ymm6, ymm7
     vextractf128 xmm1, ymm0, 1
     vaddps xmm0, xmm0, xmm1
-    vhaddps xmm0, xmm0, xmm0
-    vhaddps xmm0, xmm0, xmm0
-    vmaxss xmm0, xmm0, xmm7
-    vaddss xmm6, xmm6, xmm0
-    inc eax
-    cmp eax, 4
-    jb 2b
-    vmulss xmm6, xmm6, [rip+f_rs128]
-    vmovss [r10+rsi*4], xmm6
+    vextractf128 xmm3, ymm2, 1
+    vaddps xmm2, xmm2, xmm3
+    vextractf128 xmm5, ymm4, 1
+    vaddps xmm4, xmm4, xmm5
+    vextractf128 xmm7, ymm6, 1
+    vaddps xmm6, xmm6, xmm7
+    vhaddps xmm0, xmm0, xmm2
+    vhaddps xmm4, xmm4, xmm6
+    vhaddps xmm0, xmm0, xmm4        # the sums of the four heads
+    vxorps xmm1, xmm1, xmm1
+    vmaxps xmm0, xmm0, xmm1
+    vshufps xmm1, xmm0, xmm0, 1     # and their sum in the order of the heads
+    vaddss xmm1, xmm0, xmm1
+    vshufps xmm2, xmm0, xmm0, 2
+    vaddss xmm1, xmm1, xmm2
+    vshufps xmm2, xmm0, xmm0, 3
+    vaddss xmm1, xmm1, xmm2
+    vmulss xmm1, xmm1, [rip+f_rs128]
+    vmovss [r10+rsi*4], xmm1
 5:  inc rbx
-    cmp rbx, [rip+bt]
+    cmp rbx, r15
     jb 4b
     inc rsi
-    cmp rsi, rdx
+    cmp rsi, r13
     jb 1b
+    mov r14, r15
+    cmp r14, [rip+bt]
+    jb 0b
     vzeroupper
+    pop r15
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret
+.skip PAD_SC, 0xcc                  # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Attention of the tokens of a batch over the cache cells each attends to (sel, nsel), in
 # three row jobs (SPEC.md 4, steps 8 and 9).  The 16 heads are two groups of 8 that share

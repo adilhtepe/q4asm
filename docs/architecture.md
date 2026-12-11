@@ -230,6 +230,13 @@ times up of the 8 experts while the shared expert's up and gate are computed, an
 weighted sum of the experts' outputs while the shared expert's down is computed
 ([D44](decisions.md#d44)).
 
+Full attention on a long context has three such jobs of its own for a batch: the scores
+of the pools for the indexer's queries (`score_job`), the scores of the cells each token
+attends to, and the sum of their values. The first reads every pooled key of the context
+once and holds it against the queries of 8 tokens at a time, which `full_attn` has laid
+side by side for it, the four heads of a score computed together
+([D26](decisions.md#d26), [D66](decisions.md#d66)).
+
 ### The worker thread
 
 ```mermaid

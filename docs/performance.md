@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 79 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61)) | | 218 s (79 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 81 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66)) | | 214 s (81 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -209,6 +209,15 @@ In the order they were made, each kept only after the same checks passed:
 34. **First bytes, sixteen at a time** ([D65](decisions.md#d65)). Where the grammar
     allows only a handful of tokens, every token's first byte was still tested alone.
     Sixteen at a time with two table lookups: another 0.9%, 34.7 tokens a second.
+35. **The pool scores of a long prompt** ([D66](decisions.md#d66)). In a context beyond
+    2,051 tokens the indexer scores every pool of four earlier tokens for every token of
+    a batch. It went through all 128 queries for each pool, and the queries lie in the
+    tokens' workspaces on the same cache lines, so they came from the third-level cache
+    every time; and the four heads of a score were computed one after the other, the
+    multiplier idle two cycles of three. Queries side by side, 8 tokens at a time, the
+    four heads together: the job takes a third of what it took, and a prompt of 4,330
+    tokens at the end of a conversation of 65,000 to 72,000 is 4.5% faster (76 tokens a
+    second).
 
 ## What did not help
 
@@ -279,5 +288,5 @@ checksum of the model state, which tells whether a change altered any result.
 | `./q4asm [-b N] bench-mv <tensor> <rounds> <files>` | one product, out of the caches, by weight format; with N activations |
 | `python3 tests/bench_requests.py <port> <rounds>` | three requests through the server |
 | `python3 tests/bench_long.py <port> <characters>` | a long prompt (the project's own documents, cut at that many characters) through the server, twice |
-| `python3 tools/replay.py prep\|run <port>` | the requests saved with `-L`, again: `prep` once on a server with `-k <file>` to compute their state, then `run` on any build with that file: 200 new tokens in each long context, in a minute ([D56](decisions.md#d56)) |
+| `python3 tools/replay.py prep\|run\|sample\|prompt <port>` | the requests saved with `-L`, again: `prep` once on a server with `-k <file>` to compute their state, then on any build with that file `run` (200 new tokens in each long context at temperature 0, in a minute, [D56](decisions.md#d56)), `sample` (the same with the sampling the requests ask for, four seeds, and a hash of every answer, [D63](decisions.md#d63)) or `prompt` (a new message of 5,000 characters at the end of each, [D66](decisions.md#d66)) |
 | `build/membw 24` (`gcc -O2 -pthread -o build/membw tools/membw.c`) | what the memory delivers to 24 threads that only read |

@@ -1831,3 +1831,42 @@ sampling where it was 34.0, and 37.9 at temperature 0 where it was 37.1.
 The standard workloads sample under no grammar and call no tool; with both changes,
 against [D63](#d63): plain decoding -0.1% and 100 tokens after a prompt +0.1% (six
 rounds), drafted code -0.3% and a prompt of 2,700 tokens +0.3% (three rounds).
+
+<a id="d66"></a>**D66 - The pool scores of a long prompt (2026-12-11, the same goal).** Yesterday's
+requests of the framework spent 5,296 s in prompts and 2,862 s in generation, at a mean
+context of 51,000 tokens, so a long prompt in a long context became a measure of its own:
+5,000 characters of this repository's text as a new message at the end of each of the
+three conversations of [D56](#d56), 4,330 tokens at 65,000 to 72,000 (`tools/replay.py
+prompt`; `sample` is the measure of [D63](#d63), now in the tool as well). There the
+weights take three quarters of the time as everywhere, and attention 23%; in attention
+the largest single piece was not the attention itself but the indexer: `score_job`, the
+score of every pool for every token of the batch ([D26](#d26)), 11,455 of 153,700 million
+cycles (7.4%), more than the scores of the cells a token attends to (5,000) and the sum
+of their values (6,950).
+
+Two reasons. For every pool the job went through all 128 tokens of the batch, and their
+indexer queries (2 KB each) lie in the tokens' workspaces, which are a multiple of 8 KB
+apart: on the same lines of the first- and second-level caches, so the 256 KB of queries
+came from the third level again for every pool. And the four heads of a score were
+computed one after the other, each with two sums: the additions of a head waited for each
+other (three cycles a step) while the multiplier, the port that binds, stood idle two
+cycles of three.
+
+Now `full_attn` copies the queries of the batch side by side (after the score buffers),
+the job goes through its pools once for every 8 tokens (16 KB of queries, which stay in
+the first-level cache with the 32 KB of keys of a call passing through), and the four
+heads are computed together, with the same two sums each and the same order of every
+addition. The state is the same (checksum of a prompt of 8,100 tokens, the suite).
+The job: 11,455 to 6,074 million cycles with the groups alone, 3,964 with the heads
+together (groups of 4: 3,938; of 16, before the heads: 6,977).
+
+Three rounds, order turning: the long prompts 56,880 ms against 59,563 (-4.5%; 56,815 to
+56,927 against 58,814 to 59,729), 76.1 tokens a second where it was 72.7; attention
+28,576 against 35,896 million cycles. Generation in those contexts scores the pools for
+one to four tokens a pass and gains little: with the framework's sampling, four rounds,
+43,292 ms for the 1,510 tokens against 43,533 (-0.6%; 42,979 to 43,507 against 43,352 to
+43,574), the same answers; plain decoding there 16,218 ms against 16,286. The standard
+workloads (contexts of at most 2,800 tokens, where the indexer has few pools to score):
+drafted code 0.0%, plain decoding -0.2%, 100 tokens after a prompt -0.3%, the prompt
+-0.2%. Through the server, the prompt of 17,327 tokens of [D48](#d48), one run each: 213.6 s
+(81.1 tokens a second) against 219.8 s (78.8).
