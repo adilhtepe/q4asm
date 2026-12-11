@@ -108,6 +108,42 @@ __kernel void f32p(__global const float *w, __global const float *x, int xbase, 
   for (int g = 0; g < FG; g++) if (t0 + g < T) y[(long) (t0 + g) * yts + ybase + r] = sum16(acc[g]);
 }
 
+// As f32p for 8 tokens per work item and accumulators of 8 floats: a row of weights is read
+// once for twice as many tokens.  f32h reads the weights as halves (the host checks that
+// the BF16 values survive the conversion).
+#define F8BODY(LOADW) \
+  int r = get_global_id(0), t0 = get_global_id(1) * 8; \
+  float8 acc[8]; int tt[8]; \
+  for (int g = 0; g < 8; g++) { tt[g] = min(t0 + g, T - 1); acc[g] = (float8) 0.0f; } \
+  for (int i = 0; i < (n >> 3); i++) { \
+    float8 wv = LOADW; \
+    for (int g = 0; g < 8; g++) acc[g] += wv * vload8(i, x + (long) tt[g] * xts + xbase); \
+  } \
+  for (int g = 0; g < 8; g++) if (t0 + g < T) { float4 b = acc[g].lo + acc[g].hi; float2 c = b.lo + b.hi; y[(long) (t0 + g) * yts + ybase + r] = c.x + c.y; }
+__kernel void f32w(__global const float *w, __global const float *x, int xbase, int xts,
+                   __global float *y, int ybase, int yts, int n, int T, int rows) {
+  const __global float *row = w + (long) get_global_id(0) * n;
+  F8BODY(vload8(i, row))
+}
+__kernel void f32h(__global const half *w, __global const float *x, int xbase, int xts,
+                   __global float *y, int ybase, int yts, int n, int T, int rows) {
+  const __global half *row = w + (long) get_global_id(0) * n;
+  F8BODY(vload_half8(i, row))
+}
+
+__kernel void f32x(__global const float *w, __global const float *x, int xbase, int xts,
+                   __global float *y, int ybase, int yts, int n, int T, int rows) {
+  const __global float *row = w + (long) get_global_id(0) * n;
+  int r = get_global_id(0), t0 = get_global_id(1) * 16;
+  float4 acc[16]; int tt[16];
+  for (int g = 0; g < 16; g++) { tt[g] = min(t0 + g, T - 1); acc[g] = (float4) 0.0f; }
+  for (int i = 0; i < (n >> 2); i++) {
+    float4 wv = vload4(i, row);
+    for (int g = 0; g < 16; g++) acc[g] += wv * vload4(i, x + (long) tt[g] * xts + xbase);
+  }
+  for (int g = 0; g < 16; g++) if (t0 + g < T) { float2 c = acc[g].lo + acc[g].hi; y[(long) (t0 + g) * yts + ybase + r] = c.x + c.y; }
+}
+
 // Rows of one expert of a Q4_K (BS 144) or Q5_K (BS 176, -DFIVE) stack times the Q8_K
 // activations of a group of up to GE tokens that chose it.  grp, per group: expert, count,
 // first output slot, GE token indices.  The loops over the tokens of a group run to its count:
@@ -162,6 +198,64 @@ __kernel void kq(__global const int *w, __global const int *aq, __global const f
     }
   }
   for (int g = 0; g < cnt; g++) y[(long) (slot + g) * rows + r] = acc[g];
+}
+
+// Gate and up rows of one expert in one work item (the two stacks have the same format):
+// the activations are loaded once for both.  As kq otherwise; byslot is not needed here.
+__kernel void kq2(__global const int *w, __global const int *w2, __global const int *aq, __global const float *ad,
+                  __global const short *bs, __global const int *grp, __global float *y, __global float *y2, int n, int rows) {
+  int r = get_global_id(0);
+  const __global int *gp = grp + get_global_id(1) * (GE + 3);
+  int e = gp[0], cnt = gp[1], slot = gp[2], nk = n >> 8, nw = n >> 2;
+  if (cnt == 0) return;
+  ulong ro = ((ulong) e * (ulong) rows + (ulong) r) * (ulong) (nk * (BS / 4));
+  const __global int *p = w + ro, *p2 = w2 + ro;
+  int tk[GE];
+  float acc[GE], acc2[GE];
+  for (int g = 0; g < GE; g++) { tk[g] = gp[3 + g]; acc[g] = 0.0f; acc2[g] = 0.0f; }
+  for (int blk = 0; blk < nk; blk++, p += BS / 4, p2 += BS / 4) {
+    float d = vload_half(0, (const __global half *) p), dmin = vload_half(1, (const __global half *) p);
+    float d2 = vload_half(0, (const __global half *) p2), dmin2 = vload_half(1, (const __global half *) p2);
+    uchar4 qa = as_uchar4(p[1]), qb = as_uchar4(p[2]), qc = as_uchar4(p[3]);
+    int4 scl = convert_int4(qa & (uchar) 63), mnl = convert_int4(qb & (uchar) 63);
+    int4 sch = convert_int4(qc & (uchar) 15) | (convert_int4(qa >> (uchar) 6) << 4), mnh = convert_int4(qc >> (uchar) 4) | (convert_int4(qb >> (uchar) 6) << 4);
+    int sc[8] = { scl.s0, scl.s1, scl.s2, scl.s3, sch.s0, sch.s1, sch.s2, sch.s3 };
+    qa = as_uchar4(p2[1]); qb = as_uchar4(p2[2]); qc = as_uchar4(p2[3]);
+    int4 scl2 = convert_int4(qa & (uchar) 63), mnl2 = convert_int4(qb & (uchar) 63);
+    int4 sch2 = convert_int4(qc & (uchar) 15) | (convert_int4(qa >> (uchar) 6) << 4), mnh2 = convert_int4(qc >> (uchar) 4) | (convert_int4(qb >> (uchar) 6) << 4);
+    int sc2[8] = { scl2.s0, scl2.s1, scl2.s2, scl2.s3, sch2.s0, sch2.s1, sch2.s2, sch2.s3 };
+#ifdef FIVE
+    uint8 hv = as_uint8(vload8(0, p + 4)), hv2 = as_uint8(vload8(0, p2 + 4));
+    const __global int *qs = p + 12, *qs2 = p2 + 12;
+#else
+    const __global int *qs = p + 4, *qs2 = p2 + 4;
+#endif
+    int si[GE], si2[GE];
+    for (int g = 0; g < cnt; g++) { si[g] = 0; si2[g] = 0; }
+    for (int j = 0; j < 4; j++) {
+      uint8 qv = as_uint8(vload8(j, qs)), qv2 = as_uint8(vload8(j, qs2));
+      uint8 lo = qv & 0x0F0F0F0FU, hi = (qv >> 4) & 0x0F0F0F0FU, lo2 = qv2 & 0x0F0F0F0FU, hi2 = (qv2 >> 4) & 0x0F0F0F0FU;
+#ifdef FIVE
+      lo |= ((hv >> (uint) (2 * j)) & 0x01010101U) << 4; hi |= ((hv >> (uint) (2 * j + 1)) & 0x01010101U) << 4;
+      lo2 |= ((hv2 >> (uint) (2 * j)) & 0x01010101U) << 4; hi2 |= ((hv2 >> (uint) (2 * j + 1)) & 0x01010101U) << 4;
+#endif
+      for (int g = 0; g < cnt; g++) {
+        const __global int *a = aq + (long) tk[g] * nw + blk * 64 + 16 * j;
+        int8 a0 = vload8(0, a), a1 = vload8(1, a);
+        si[g] += sc[2 * j] * DU8(lo, a0) + sc[2 * j + 1] * DU8(hi, a1);
+        si2[g] += sc2[2 * j] * DU8(lo2, a0) + sc2[2 * j + 1] * DU8(hi2, a1);
+      }
+    }
+    for (int g = 0; g < cnt; g++) {
+      short16 b = vload16(0, bs + (long) tk[g] * (n >> 4) + blk * 16);
+      int8 b2 = convert_int8(b.even) + convert_int8(b.odd);
+      int4 m = mnl * b2.lo + mnh * b2.hi, m2 = mnl2 * b2.lo + mnh2 * b2.hi;
+      float sa = ad[(long) tk[g] * nk + blk];
+      acc[g] += sa * (d * (float) si[g] - dmin * (float) (m.s0 + m.s1 + m.s2 + m.s3));
+      acc2[g] += sa * (d2 * (float) si2[g] - dmin2 * (float) (m2.s0 + m2.s1 + m2.s2 + m2.s3));
+    }
+  }
+  for (int g = 0; g < cnt; g++) { y[(long) (slot + g) * rows + r] = acc[g]; y2[(long) (slot + g) * rows + r] = acc2[g]; }
 }
 
 // Output layer: a row of Q6_K (blocks of 210 bytes: 128 low nibbles, 64 bytes of high bit
@@ -223,6 +317,37 @@ __kernel void hc_mix(__global const float *xn, __global const float *gate, __glo
   vstore16(0.25f * acc, i, mixed + (long) t * 2048);
 }
 
+// The mixer without the normed streams as a buffer of their own: rss finds the factor of
+// every stream, q80n quantizes R * factor * gamma, hc_mix2 forms the gated mean from R.
+__kernel void rss(__global const float *R, __global float *rs) {          // work item (stream, token)
+  int g = get_global_id(0), t = get_global_id(1);
+  const __global float *s = R + (long) t * 8192 + g * 2048;
+  float16 acc = (float16) 0.0f;
+  for (int i = 0; i < 128; i++) { float16 v = vload16(i, s); acc += v * v; }
+  rs[t * 4 + g] = 1.0f / sqrt(sum16(acc) / 2048.0f + EPS);
+}
+__kernel void q80n(__global const float *R, __global const float *gam, __global const float *rs,
+                   __global char *aq, __global float *ad) {                 // work item (block of 32, token)
+  int b = get_global_id(0), t = get_global_id(1);
+  const __global float *s = R + (long) t * 8192 + 32 * b, *gm = gam + 32 * b;
+  float r = rs[t * 4 + (b >> 6)];
+  float16 v0 = vload16(0, s) * r * vload16(0, gm), v1 = vload16(1, s) * r * vload16(1, gm);
+  float mx = max16(fmax(fabs(v0), fabs(v1)));
+  float id = mx == 0.0f ? 0.0f : 127.0f / mx;
+  __global char *q = aq + (long) t * 8192 + 32 * b;
+  vstore16(convert_char16_sat(convert_int16_rte(v0 * id)), 0, q);
+  vstore16(convert_char16_sat(convert_int16_rte(v1 * id)), 1, q);
+  ad[(long) t * 256 + b] = mx / 127.0f;
+}
+__kernel void hc_mix2(__global const float *R, __global const float *gam, __global const float *rs,
+                      __global const float *gate, __global float *mixed) {  // work item (d / 16, token)
+  int i = get_global_id(0), t = get_global_id(1);
+  float16 acc = (float16) 0.0f;
+  for (int s = 0; s < 4; s++)
+    acc += vload16(i, R + (long) t * 8192 + s * 2048) * rs[t * 4 + s] * vload16(i, gam + s * 2048) * sgm16(vload16(i, gate + (long) t * 8192 + s * 2048));
+  vstore16(0.25f * acc, i, mixed + (long) t * 2048);
+}
+
 // 3.2: R[d, s] += b[d] * 2 * sigmoid(inject[s]); inject = li[256 + s] (already times 0.25:
 // the product stored the raw sums, so the factor is applied here).  Work item (d / 16, token).
 __kernel void hc_comb(__global float *R, __global const float *b, __global const float *li) {
@@ -275,7 +400,7 @@ __kernel void win_upd(__global float *win, int ncols, __global const float *src,
 // The column is read from and written to memory in every step: kept in the work item's
 // registers (128 floats per item) the kernel took 135 ms per 128-token pass instead of 85.
 __kernel void delta(__global float *st, __global const float *ba, __global const float *dtb, __global const float *ssa,
-                     __global const float *qk, __global const float *cv, __global float *out, int T) {
+                    __global const float *qk, __global const float *cv, __global float *out, int T) {
   int j = get_global_id(0), hv = get_global_id(1), hk = hv & 15;
   __global float *sp = st + ((long) hv * 128 + j) * 128;
   float db = dtb[hv], a = ssa[hv];
@@ -289,6 +414,36 @@ __kernel void delta(__global float *st, __global const float *ba, __global const
     acc = (float16) 0.0f;
     for (int m = 0; m < 8; m++) { float16 r = vload16(m, sp) * dec + vload16(m, k) * dl; vstore16(r, m, sp); acc += r * vload16(m, q); }
     out[(long) t * 4096 + hv * 128 + j] = sum16(acc) * 0.08838834764831845f;
+  }
+}
+
+// The same for four neighbouring columns per work item (j4, hv): the key and query vectors
+// are loaded once for the four.
+__kernel void delta4(__global float *st, __global const float *ba, __global const float *dtb, __global const float *ssa,
+                     __global const float *qk, __global const float *cv, __global float *out, int T) {
+  int j = get_global_id(0) * 4, hv = get_global_id(1), hk = hv & 15;
+  __global float *sp = st + ((long) hv * 128 + j) * 128;
+  float db = dtb[hv], a = ssa[hv];
+  for (int t = 0; t < T; t++) {
+    float beta = sgm(ba[t * 64 + hv]), x = ba[t * 64 + 32 + hv] + db;
+    float dec = exp((x > 20.0f ? x : log1p(exp(x))) * a);
+    const __global float *q = qk + (long) t * 4096 + hk * 128, *k = q + 2048;
+    float16 a0 = (float16) 0.0f, a1 = a0, a2 = a0, a3 = a0;
+    for (int m = 0; m < 8; m++) {
+      float16 kv = vload16(m, k);
+      a0 += vload16(m, sp) * kv; a1 += vload16(m, sp + 128) * kv; a2 += vload16(m, sp + 256) * kv; a3 += vload16(m, sp + 384) * kv;
+    }
+    float4 v = vload4(0, cv + (long) t * 8192 + 4096 + hv * 128 + j);
+    float4 dl = (v - dec * (float4) (sum16(a0), sum16(a1), sum16(a2), sum16(a3))) * beta;
+    a0 = (float16) 0.0f; a1 = a0; a2 = a0; a3 = a0;
+    for (int m = 0; m < 8; m++) {
+      float16 kv = vload16(m, k), qv = vload16(m, q), r;
+      r = vload16(m, sp) * dec + kv * dl.s0; vstore16(r, m, sp); a0 += r * qv;
+      r = vload16(m, sp + 128) * dec + kv * dl.s1; vstore16(r, m, sp + 128); a1 += r * qv;
+      r = vload16(m, sp + 256) * dec + kv * dl.s2; vstore16(r, m, sp + 256); a2 += r * qv;
+      r = vload16(m, sp + 384) * dec + kv * dl.s3; vstore16(r, m, sp + 384); a3 += r * qv;
+    }
+    vstore4((float4) (sum16(a0), sum16(a1), sum16(a2), sum16(a3)) * 0.08838834764831845f, 0, out + (long) t * 4096 + hv * 128 + j);
   }
 }
 
@@ -406,6 +561,30 @@ __kernel void att_sc(__global const float *qn, __global const half *kc, __global
     a0 += kv * vload16(i, q); a1 += kv * vload16(i, q + 256); a2 += kv * vload16(i, q + 512); a3 += kv * vload16(i, q + 768);
   }
   o[0] = 0.0625f * sum16(a0); o[nc] = 0.0625f * sum16(a1); o[2 * nc] = 0.0625f * sum16(a2); o[3 * nc] = 0.0625f * sum16(a3);
+}
+
+// The same scores for four list entries and two query heads per work item (k / 4, hp, t):
+// a query chunk is loaded once for four cells (12 loads a score instead of 20).
+__kernel void att_sc2(__global const float *qn, __global const half *kc, __global float *sc, int nc,
+                      __global const int *idx, __global const int *nsel) {
+  int k0 = get_global_id(0) * 4, hp = get_global_id(1), t = get_global_id(2), g = hp >> 2, ns = nsel[t];
+  __global float *o = sc + ((long) t * 16 + hp * 2) * nc + k0;
+  if (k0 >= ns) { vstore4((float4) -INFINITY, 0, o); vstore4((float4) -INFINITY, 0, o + nc); return; }
+  int4 iv = vload4(0, idx + (long) t * nc + k0);                 // padded with 0 past the list
+  const __global half *c0 = kc + (long) iv.s0 * 512 + g * 256, *c1 = kc + (long) iv.s1 * 512 + g * 256,
+                      *c2 = kc + (long) iv.s2 * 512 + g * 256, *c3 = kc + (long) iv.s3 * 512 + g * 256;
+  const __global float *q = qn + (long) t * 4096 + hp * 512;
+  float16 a0 = (float16) 0.0f, a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+  for (int i = 0; i < 16; i++) {
+    float16 qa = vload16(i, q), qb = vload16(i, q + 256), kv;
+    kv = vload_half16(i, c0); a0 += kv * qa; b0 += kv * qb;
+    kv = vload_half16(i, c1); a1 += kv * qa; b1 += kv * qb;
+    kv = vload_half16(i, c2); a2 += kv * qa; b2 += kv * qb;
+    kv = vload_half16(i, c3); a3 += kv * qa; b3 += kv * qb;
+  }
+  float4 ra = 0.0625f * (float4) (sum16(a0), sum16(a1), sum16(a2), sum16(a3)), rb = 0.0625f * (float4) (sum16(b0), sum16(b1), sum16(b2), sum16(b3));
+  int4 past = (int4) (k0, k0 + 1, k0 + 2, k0 + 3) >= ns;
+  vstore4(select(ra, (float4) -INFINITY, past), 0, o); vstore4(select(rb, (float4) -INFINITY, past), 0, o + nc);
 }
 
 // Softmax of a row of scores in place.  Work item (head, token).
