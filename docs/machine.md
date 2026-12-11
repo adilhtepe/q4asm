@@ -167,6 +167,8 @@ tokens it keeps (up to four), and uses no processor time between requests.
   Since build 8a9a522 a change of conversation is copied on all threads
   ([D58](decisions.md#d58)): a request that comes back to a kept conversation of 65,000
   tokens starts 1.3 to 2.3 s sooner (17 of the framework's 41 requests of an evening).
+  Since build 533fc31 the float matrices of a prompt batch are multiplied in groups of
+  rows ([D59](decisions.md#d59)): prompts 1.3% faster.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
