@@ -184,6 +184,11 @@ tokens it keeps (up to four), and uses no processor time between requests.
   tokens are tested sixteen at a time ([D64](decisions.md#d64),
   [D65](decisions.md#d65)): another 2.1% (34.7 tokens per second; 37.9 at temperature
   0).
+  Since build 4b0cd83 the indexer scores the pools of a long context for 8 tokens of a
+  prompt batch at a time, the four heads of a score together
+  ([D66](decisions.md#d66)): a new message of 4,330 tokens at the end of the
+  framework's long conversations is processed 4.5% faster (76 tokens per second), a
+  prompt of 17,327 tokens in 214 s (81 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
