@@ -161,6 +161,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   Since build d59492d the 512 best pools of a long context are found in two passes over
   the scores ([D56](decisions.md#d56)): the framework's contexts of 65,000 to 72,000 tokens
   decode 1.0% (with drafts) to 1.4% faster.
+  Since build 673da8c the draft head takes up the tokens of every prompt
+  ([D57](decisions.md#d57)): answers in the framework's long conversations come 2.6% faster
+  (36.3 tokens per second in contexts of 65,000 to 72,000 tokens).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
