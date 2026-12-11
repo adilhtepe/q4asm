@@ -180,6 +180,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   at temperature 1.0, generate 7.1% faster in its long conversations (34.0 tokens per
   second in contexts of 65,000 to 72,000 tokens where it was 31.6; 37.1 at temperature
   0).
+  Since build e6e3966 the tool of a call is looked up once and the first bytes of the
+  tokens are tested sixteen at a time ([D64](decisions.md#d64),
+  [D65](decisions.md#d65)): another 2.1% (34.7 tokens per second; 37.9 at temperature
+  0).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
