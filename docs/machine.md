@@ -171,6 +171,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   rows ([D59](decisions.md#d59)): prompts 1.3% faster.
   Since build 5075e3e the last chunks of a prompt batch's row jobs are smaller
   ([D60](decisions.md#d60)): prompts another 1.1% faster.
+  Since build 4a09385 the small matrices of a prompt batch go out in one piece a
+  thread ([D61](decisions.md#d61)): prompts another 2.3% faster; a prompt of 17,327 tokens
+  takes 218 s (79 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
