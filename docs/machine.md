@@ -150,6 +150,12 @@ tokens it keeps (up to four), and uses no processor time between requests.
   the second time ([D53](decisions.md#d53)). Prompt speed hardly falls with the context
   (66 tokens/s after 59,000 tokens); the slower prompts in the journal at long contexts
   ran beside another request or beside the llama.cpp server at work.
+  Since build 13b34f7 the unit runs with `-P` ([D54](decisions.md#d54)): the model files
+  lie on the ZFS dataset `ssd/opt` (records of 128 KB, zstd), where a row of the n-gram
+  table that is not in the page cache costs 0.5 to 0.9 ms, and only 2.2 of the 10.7 GB of
+  that split were in it; text the server had not seen before ran 12 to 38% slower in
+  generation and a fifth slower in prompts. With the tables in memory the server holds
+  about 22 GB before its conversations, and starts in 15 to 35 s.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
