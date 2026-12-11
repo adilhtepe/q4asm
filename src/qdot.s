@@ -344,6 +344,37 @@ kern_q8:
     jb 1b
     ret
 
+# AVX2 + AVX-VNNI (laptop): one Q8_0 block of 32 weights against 32 activation bytes.
+# The weights are stored as u = w + 128 (model_localize), and vpdpbusd multiplies unsigned
+# by signed bytes and sums four products to a dword without saturating.  The sum of the
+# block is sum(u a) - 128 sum(a); sum(a) is the block sum the activation carries (act_q8),
+# taken off for eight blocks at once by Q8V_BIAS.  All of it is exact integer arithmetic,
+# so the block sums are those of the kernel that multiplied |w| by a with the sign of w.
+# dst = eight dwords whose sum is sum(u a).
+.macro Q8V_BLK dst, off
+    vmovdqu ymm1, [r11+\off]
+    vpxor \dst, \dst, \dst
+    {vex} vpdpbusd \dst, ymm1, [r8+\off]
+.endm
+# ymm8 = eight block sums of u a -> of w a.  bs = address of the eight int16 sums of a.
+.macro Q8V_BIAS bs
+    vpmovsxwd ymm3, xmmword ptr \bs
+    vpslld ymm3, ymm3, 7
+    vpsubd ymm8, ymm8, ymm3
+.endm
+# ymm8 .. ymm15 (eight blocks, eight dwords each) -> ymm8 = the eight block sums in order.
+.macro Q8V_SUMS
+    vphaddd ymm8, ymm8, ymm9
+    vphaddd ymm10, ymm10, ymm11
+    vphaddd ymm8, ymm8, ymm10       # blocks 0..3: low halves | high halves
+    vphaddd ymm12, ymm12, ymm13
+    vphaddd ymm14, ymm14, ymm15
+    vphaddd ymm12, ymm12, ymm14     # blocks 4..7
+    vperm2i128 ymm9, ymm8, ymm12, 0x20
+    vperm2i128 ymm10, ymm8, ymm12, 0x31
+    vpaddd ymm8, ymm9, ymm10
+.endm
+
 # Rearranged Q8_0 rows (GT_Q8R): all f16 block scales of the row, then all int8 values.
 # Eight blocks per step: integer sums per block, then one scale multiply for the eight.
 kern_q8r:
@@ -356,6 +387,7 @@ kern_q8r:
     vmovdqa xmm7, [rip+q_ones]
 1:  mov r8, [rbp+SEG_Q]
     mov r9, [rbp+SEG_D]
+    mov rsi, [rbp+SEG_BS]
     mov r10, r14
     lea r11, [r14+rbx*2]
     mov rcx, rbx
@@ -367,104 +399,20 @@ kern_q8r:
     prefetcht0 [r11+PF_D+64]
     prefetcht0 [r11+PF_D+128]
     prefetcht0 [r11+PF_D+192]
-    vmovdqu xmm1, [r8+0]
-    vpsignb xmm1, xmm1, [r11+0]
-    vpabsb xmm2, [r11+0]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+16]
-    vpsignb xmm1, xmm1, [r11+16]
-    vpabsb xmm3, [r11+16]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm8, xmm2, xmm3
-    vmovdqu xmm1, [r8+32]
-    vpsignb xmm1, xmm1, [r11+32]
-    vpabsb xmm2, [r11+32]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+48]
-    vpsignb xmm1, xmm1, [r11+48]
-    vpabsb xmm3, [r11+48]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm9, xmm2, xmm3
-    vmovdqu xmm1, [r8+64]
-    vpsignb xmm1, xmm1, [r11+64]
-    vpabsb xmm2, [r11+64]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+80]
-    vpsignb xmm1, xmm1, [r11+80]
-    vpabsb xmm3, [r11+80]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm10, xmm2, xmm3
-    vmovdqu xmm1, [r8+96]
-    vpsignb xmm1, xmm1, [r11+96]
-    vpabsb xmm2, [r11+96]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+112]
-    vpsignb xmm1, xmm1, [r11+112]
-    vpabsb xmm3, [r11+112]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm11, xmm2, xmm3
-    vmovdqu xmm1, [r8+128]
-    vpsignb xmm1, xmm1, [r11+128]
-    vpabsb xmm2, [r11+128]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+144]
-    vpsignb xmm1, xmm1, [r11+144]
-    vpabsb xmm3, [r11+144]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm12, xmm2, xmm3
-    vmovdqu xmm1, [r8+160]
-    vpsignb xmm1, xmm1, [r11+160]
-    vpabsb xmm2, [r11+160]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+176]
-    vpsignb xmm1, xmm1, [r11+176]
-    vpabsb xmm3, [r11+176]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm13, xmm2, xmm3
-    vmovdqu xmm1, [r8+192]
-    vpsignb xmm1, xmm1, [r11+192]
-    vpabsb xmm2, [r11+192]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+208]
-    vpsignb xmm1, xmm1, [r11+208]
-    vpabsb xmm3, [r11+208]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm14, xmm2, xmm3
-    vmovdqu xmm1, [r8+224]
-    vpsignb xmm1, xmm1, [r11+224]
-    vpabsb xmm2, [r11+224]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+240]
-    vpsignb xmm1, xmm1, [r11+240]
-    vpabsb xmm3, [r11+240]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd xmm15, xmm2, xmm3
-    vphaddd xmm8, xmm8, xmm9
-    vphaddd xmm10, xmm10, xmm11
-    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
-    vphaddd xmm12, xmm12, xmm13
-    vphaddd xmm14, xmm14, xmm15
-    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
-    vinsertf128 ymm8, ymm8, xmm12, 1
+    Q8V_BLK ymm8, 0
+    Q8V_BLK ymm9, 32
+    Q8V_BLK ymm10, 64
+    Q8V_BLK ymm11, 96
+    Q8V_BLK ymm12, 128
+    Q8V_BLK ymm13, 160
+    Q8V_BLK ymm14, 192
+    Q8V_BLK ymm15, 224
+    Q8V_SUMS
+    Q8V_BIAS [rsi]
     vcvtdq2ps ymm8, ymm8
     vmulps ymm8, ymm8, ymm6
     vaddps ymm0, ymm0, ymm8
+    add rsi, 16
     add r10, 16
     add r9, 32
     add r8, 256
@@ -547,21 +495,19 @@ kern_q8r_m:
     shl rax, 5
     add rax, [r9+16]
     vmulps ymm6, ymm5, [rax]        # weight scale * activation scale, eight blocks
-    Q8M_BLK xmm8, 0
-    Q8M_BLK xmm9, 32
-    Q8M_BLK xmm10, 64
-    Q8M_BLK xmm11, 96
-    Q8M_BLK xmm12, 128
-    Q8M_BLK xmm13, 160
-    Q8M_BLK xmm14, 192
-    Q8M_BLK xmm15, 224
-    vphaddd xmm8, xmm8, xmm9
-    vphaddd xmm10, xmm10, xmm11
-    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
-    vphaddd xmm12, xmm12, xmm13
-    vphaddd xmm14, xmm14, xmm15
-    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
-    vinsertf128 ymm8, ymm8, xmm12, 1
+    Q8V_BLK ymm8, 0
+    Q8V_BLK ymm9, 32
+    Q8V_BLK ymm10, 64
+    Q8V_BLK ymm11, 96
+    Q8V_BLK ymm12, 128
+    Q8V_BLK ymm13, 160
+    Q8V_BLK ymm14, 192
+    Q8V_BLK ymm15, 224
+    Q8V_SUMS
+    mov rax, rdi                    # the sums of this activation for the eight blocks
+    shl rax, 4
+    add rax, [r9+24]
+    Q8V_BIAS [rax]
     vcvtdq2ps ymm8, ymm8
     vmulps ymm8, ymm8, ymm6
     vmovups ymm0, [r15]
@@ -1717,9 +1663,10 @@ kern_q6k:
 .macro KM45_HEAD
     K45_UNPACK
     vmovdqu [rsp+KM_V1], xmm2
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7  # AVX2: the scale of a group of 32 as 16 words
     vpshufb xmm3, xmm1, [rip+k_bw+16*\j]
-    vmovdqu [rsp+KM_SCL+16*\j], xmm3
+    vmovdqu [rsp+KM_SCL+32*\j], xmm3
+    vmovdqu [rsp+KM_SCL+32*\j+16], xmm3
     .endr
     movzx eax, word ptr [r14]
     vmovd xmm4, eax
@@ -1746,15 +1693,14 @@ kern_q6k:
     vmulps xmm3, xmm3, xmm5
     vsubps xmm0, xmm0, xmm3
     vpxor xmm6, xmm6, xmm6
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
-    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
-    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
-    vpaddw xmm10, xmm10, xmm11
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7  # AVX2: 32 weights a step.  The two halves are added
+    vmovdqu ymm10, [rsp+KM_TMP+32*\j]   # as dwords at the end instead of as words here:
+    vpmaddubsw ymm10, ymm10, [rsi+32*\j]   # the same integers, so the same result
+    vpmaddwd ymm10, ymm10, [rsp+KM_SCL+32*\j]
+    vpaddd ymm6, ymm6, ymm10
     .endr
+    vextracti128 xmm10, ymm6, 1
+    vpaddd xmm6, xmm6, xmm10
     vmovss xmm4, [rsp+KM_D]
     vmulss xmm4, xmm4, [rdi+rbx*4]
     vshufps xmm4, xmm4, xmm4, 0
@@ -1924,12 +1870,14 @@ kern_q6k_m:
     vpslld xmm6, xmm6, 5
     vpxor xmm7, xmm7, xmm7
     vpsubd xmm6, xmm7, xmm6
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    vmovdqu xmm10, [rsp+KM_TMP+16*\j]
-    vpmaddubsw xmm10, xmm10, [rsi+16*\j]
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7  # AVX2: two pieces of 16 (each with its scale) a step
+    vmovdqu ymm10, [rsp+KM_TMP+32*\j]
+    vpmaddubsw ymm10, ymm10, [rsi+32*\j]
+    vpmaddwd ymm10, ymm10, [rsp+KM_SCL+32*\j]
+    vpaddd ymm6, ymm6, ymm10
     .endr
+    vextracti128 xmm10, ymm6, 1
+    vpaddd xmm6, xmm6, xmm10
     vmovss xmm5, [rsp+KM_D]
     vmulss xmm5, xmm5, [rdi+rbx*4]
     vshufps xmm5, xmm5, xmm5, 0

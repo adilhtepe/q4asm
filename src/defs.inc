@@ -18,10 +18,10 @@
 .equ T_SHIFT, 6
 .equ MAX_TENSORS, 4096
 .equ MAX_CTX, 98304      # tokens of context
-.equ TMAX, 128           # tokens per batch
+.equ TMAX, 256           # tokens per batch
 .equ N_SLOT, 8*TMAX+64   # activation slots of a product: the experts take token * 8 + rank
-.equ MAX_SEG, 1280       # segments of a product: {first row ptr, rows, pairs, first pair ptr}
-.equ MAX_PAIR, 2560      # activation / result pairs of a product: {y, q, d, bs}
+.equ MAX_SEG, 2560       # segments of a product: {first row ptr, rows, pairs, first pair ptr}
+.equ MAX_PAIR, 5120      # activation / result pairs of a product: {y, q, d, bs}
 .equ SEL_MAX, 2056       # cache cells one token attends to: 512 pools of 4, and the tail
 .equ ATT_CH, 128         # cells per row of the attention score job
 .equ ATT_NCH, 17         # such rows per token: SEL_MAX / ATT_CH, rounded up

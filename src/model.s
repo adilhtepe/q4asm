@@ -734,6 +734,7 @@ model_localize:
     push rbx
     push r12
     push r13
+    call gpu_detect                 # laptop: with the iGPU helper the copy is a shared file
     xor r12d, r12d                  # rows of every matrix that go to node 0: half, or
 90: cmp r12, [rip+n_tensors]        # node_split / 256 of a matrix the products give out
     jae 92f                         # in fixed shares (blas.s)
@@ -803,7 +804,9 @@ model_localize:
     je 2f
     cmp rbx, [rip+g_tab+40]
     je 2f
-    call loc_type
+    cmp qword ptr [rbx+T_DIMS+16], 1 # laptop: the expert stacks (20.4 GiB of the 23) are not
+    ja 2f                           # copied; they are read from the mapped file, so the
+    call loc_type                   # private copy is the 2.3 GiB every pass reads
     mov edi, eax
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
@@ -818,8 +821,15 @@ model_localize:
     and r13, -4096
 2:  inc r12
     jmp 1b
-3:  mov rdi, r13
-    call alloc
+3:  mov [rip+loc_size], r13
+    mov rdi, r13
+    cmp qword ptr [rip+gpu_on], 0
+    je 30f
+    lea rsi, [rip+gpu_wpath]
+    call alloc_shm
+    jmp 31f
+30: call alloc
+31: mov [rip+loc_base], rax
     lea rcx, [rip+loc_new]
     xor r12d, r12d
 4:  cmp r12, [rip+n_tensors]
@@ -862,7 +872,8 @@ model_localize:
     mov eax, SYS_munmap
     syscall
     mov qword ptr [rip+mtp_tmp], 0
-11: pop r13
+11: call gpu_start
+    pop r13
     pop r12
     pop rbx
     ret
@@ -1086,12 +1097,15 @@ loc_job:
     jmp 6f
 12: mov r8, [rbx+T_DIMS]            # Q8_0 -> scales first, then values
     shr r8, 5
+    mov eax, 0x80808080             # laptop: the values are stored as w + 128, unsigned
+    vmovd xmm2, eax                 # bytes, so that the kernel multiplies them with
+    vpshufd xmm2, xmm2, 0           # vpdpbusd directly (qdot.s, Q8V_BLK)
 13: lea r11, [rdi+r8*2]
     xor ecx, ecx
 14: movzx eax, word ptr [rsi]
     mov [rdi+rcx*2], ax
-    vmovdqu xmm0, [rsi+2]
-    vmovdqu xmm1, [rsi+18]
+    vpxor xmm0, xmm2, [rsi+2]
+    vpxor xmm1, xmm2, [rsi+18]
     vmovdqu [r11], xmm0
     vmovdqu [r11+16], xmm1
     add rsi, 34
