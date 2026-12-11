@@ -248,6 +248,8 @@ WSF logits, VOCAB_MAX*4
 .endm
 
 # Loop over the tokens of the batch: r12 = index, rbp = workspace of the token.
+.equ PAD_FILL, 109
+.equ PAD_FILL2, 234
 .equ PAD_PC, 83
 .equ PAD_FOL, 44
 .equ PAD_QS, 56
@@ -891,6 +893,7 @@ tl_len: .space 8
 tl_half: .space 8
 mtp_bits: .space 8                   # one bit per token: the draft head holds it
 mtp_dynp: .space 8                   # mtp_follow: the next of its rows
+at_fill: .space 8                    # full_attn: only the caches (mtp_fill)
 pc_dst: .space 8                     # par_copy
 pc_src: .space 8
 pc_len: .space 8
@@ -2876,8 +2879,28 @@ full_attn:
     mov [rip+at_top], rax
     cmp rax, MAX_CTX
     ja .Lctx
-    sub rsp, 48                     # q, k and v in one job
-    LT rdi, X_AQ
+    sub rsp, 48
+    cmp qword ptr [rip+at_fill], 0
+    je 60f
+    LT rdi, X_AK                    # mtp_fill: K, V and the indexer key only
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_kf
+    LT rdi, X_AV
+    mov [rsp+16], rdi
+    mov qword ptr [rsp+24], O_vf
+    mov rdi, rsp
+    mov esi, O_xm
+    mov ecx, 2
+    call prod_multi
+    LT rdi, X_IKP
+    mov [rsp], rdi
+    mov qword ptr [rsp+8], O_kr
+    mov rdi, rsp
+    mov esi, O_xm
+    mov ecx, 1
+    call prod_multi
+    jmp 61f
+60: LT rdi, X_AQ                    # q, k and v in one job
     mov [rsp], rdi
     mov qword ptr [rsp+8], O_qf
     LT rdi, X_AK
@@ -2904,7 +2927,7 @@ full_attn:
 20: mov rdi, rsp
     mov esi, O_xm
     call prod_multi
-    add rsp, 48
+61: add rsp, 48
     LT rdi, X_AQN                   # the norm weights of q and of k
     lea rdx, [rip+gam]
     call tensor_f32
@@ -2916,6 +2939,8 @@ full_attn:
     TLOOP                           # the indexer: raw keys and pools, token after token,
     call qsa_pool
     TNEXT
+    cmp qword ptr [rip+at_fill], 0  # mtp_fill: the caches are written, nobody reads the
+    jne 63f                         # attention's output
     LT rdi, X_IQN                   # then for all tokens: the queries, one job for the scores
     lea rdx, [rip+ple_gq]           # of the pools, and each token's choice of cells
     call tensor_ptr
@@ -2978,11 +3003,12 @@ full_attn:
     TLOOP
     DUMPW d_aout, bo, D
     TNEXT
-    pop r13
+63: pop r13
     pop r12
     pop rbp
     pop rbx
     ret
+.skip PAD_FILL, 0xcc                # keeps the code after it a multiple of 256 bytes from where it was measured
 .Lctx:
     lea rsi, [rip+e_ctx]
     jmp die
@@ -4233,13 +4259,16 @@ mtp_fill:
     LT rsi, X_HAD
     LT rdx, X_HAU
     call hc_mix
-    call full_attn
+    mov qword ptr [rip+at_fill], 1  # the caches of the block are what this is for: its
+    call full_attn                  # attention itself is computed when a draft is made
+    mov qword ptr [rip+at_fill], 0
     PROF_OFF P_PLE
     pop r13
     pop r12
     pop rbp
     pop rbx
     ret
+.skip PAD_FILL2, 0xcc               # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # The first rdi tokens of the last batch were committed: their last hidden state is the
 # one the next token pairs with.  Clobbers rcx, rsi, rdi.

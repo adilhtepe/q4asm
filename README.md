@@ -30,7 +30,7 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 | New code | 16.3 | 33.4 |
 | Turkish prose | 15.4 | 29.3 |
 | A task the server did before, in a new conversation | | 38.2 |
-| The next answer in a conversation of 65,000 to 72,000 tokens | | 36.3 |
+| The next answer in a conversation of 65,000 to 72,000 tokens | | 37.1 |
 | Prompt processing | 32 to 46 | 53 to 79 |
 
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. With `-P` (the lookup
@@ -159,7 +159,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D61) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D63) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

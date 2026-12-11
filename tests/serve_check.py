@@ -5,6 +5,10 @@
     serve_check.py <port> --hostile  as above, then the malformed-request cases
     serve_check.py <port> --keep-before <file>   a conversation whose answer goes to the file,
     serve_check.py <port> --keep-after <file>    and the same request to the server started again
+    serve_check.py <port> --sampler <file>       sampled answers, with and without tools, to the
+                                                 file; when the file exists: the same answers?
+                                                 (serve_run.py asks a server started with -G,
+                                                 whose sampler takes no short cut)
 
 Every case prints PASS or FAIL; the exit status is 1 when a case failed.  The hostile cases
 end by asking /health again: a server that died or hung fails them.
@@ -130,6 +134,36 @@ if "--keep-before" in sys.argv or "--keep-after" in sys.argv:
         case("and answers as before the restart", r2["choices"][0]["message"]["content"] == was["answer"],
              "%r, %r" % (r2["choices"][0]["message"]["content"], was["answer"]))
     print("T-SRV (restart): %d failed" % len(failed))
+    sys.exit(1 if failed else 0)
+
+# ---- the sampler's short cuts change no answer (D63) ---------------------------------------------
+if "--sampler" in sys.argv:
+    note = sys.argv[sys.argv.index("--sampler") + 1]
+    tr = json.load(open(os.path.join(HERE, "data", "req_tools.json")))
+    plain = {"messages": [{"role": "user", "content": "Write four lines about a lighthouse keeper."}], "max_tokens": 64}
+    reqs = [dict(tr, temperature=1.0, seed=21, max_tokens=120),
+            dict(tr, temperature=1.0, seed=22, max_tokens=120, tool_choice="required"),
+            dict(tr, temperature=1.3, seed=23, max_tokens=120, tool_choice="required"),
+            dict(tr, temperature=0, max_tokens=120),
+            dict(plain, temperature=1.0, seed=24),
+            dict(plain, temperature=0.7, seed=25, top_k=60),
+            dict(plain, temperature=0)]
+    got = []
+    for q in reqs:
+        c = chat(q)["choices"][0]
+        m = c["message"]
+        got.append([m.get("content"), [[t["function"]["name"], t["function"]["arguments"]]
+                                       for t in m.get("tool_calls") or []], c["finish_reason"]])
+    if not os.path.exists(note):
+        json.dump(got, open(note, "w"))
+        case("sampled answers for the comparison", sum(1 for g in got if g[1]) >= 2,
+             "%d answers, %d with a call" % (len(got), sum(1 for g in got if g[1])))
+    else:
+        was = json.load(open(note))
+        same = [i for i in range(len(got)) if got[i] == was[i]]
+        case("the sampler's short cuts change no answer", len(same) == len(got),
+             "%d of %d the same as with -G" % (len(same), len(got)))
+    print("T-SRV (sampler): %d failed" % len(failed))
     sys.exit(1 if failed else 0)
 
 # ---- routes -------------------------------------------------------------------------------

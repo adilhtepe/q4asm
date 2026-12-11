@@ -217,7 +217,15 @@ _start:
     mov qword ptr [rip+tab_mem], 1
     add rbp, 8
     dec rbx
-65: mov rdi, r14
+65: mov rsi, [rbp+8]
+    cmp word ptr [rsi], 0x472d      # "-G": the sampler without its short cuts (tests)
+    jne 66f
+    cmp byte ptr [rsi+2], 0
+    jne 66f
+    mov qword ptr [rip+smp_plain], 1
+    add rbp, 8
+    dec rbx
+66: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -1188,4 +1196,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 37, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 2, 0xcc                       # keeps the code of the files after this one a multiple of 128 bytes from where it was measured

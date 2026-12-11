@@ -1718,3 +1718,76 @@ Tried on top and left out: the guided end for every chunked job of a batch of 16
 or more, the experts' job too (which has about 11 activations a segment and so falls
 outside the rule): 106,045 and 103,233 against 104,181 and 105,226 in alternation,
 nothing that shows.
+
+<a id="d62"></a>**D62 - The draft block's caches without its attention (2026-12-11, the owner's goal: try
+everything that may gain speed).** After every pass `mtp_fill` writes the keys and values
+of the pass's tokens into the attention cache of the draft block (block 40), so that later
+drafts attend to them. It did so by running the block's whole attention half
+(`full_attn`): the products for q, k and v, the indexer's key and query, the scores of the
+pools, the choice of the cells, the scores of the cells, the softmax, the sum of the
+values and the output product. Only what fills the caches is needed there: k, v, the
+indexer key, the norms and rotation of `attn_tok` and the pooling of `qsa_pool`. The
+attention itself is computed when a draft is made (`mtp_draft`), on the draft's own
+input; the output of `mtp_fill`'s attention was read by nobody.
+
+`full_attn` now ends after the caches are written when `mtp_fill` calls it (`at_fill`).
+Per pass that is 26 MB of weights less to read (the q and output matrices) and, in a long
+context, a round of scores over all pools less. The drafts are the same (144 made and 137
+accepted on the code prompt, 1,122 of 1,559 on the framework's requests) and so is the
+state.
+
+The timers of a pass do not contain `mtp_fill`, so the cycle counts of the standard
+workloads show nothing (three rounds: within 0.4%); the time of generation does. The
+three requests of [D56](#d56) in contexts of 64,816 to 71,764 tokens: plain decoding,
+four rounds, 16,480 ms for the 324 tokens against 16,808 (-2.0%; every run of the new
+build, 16,352 to 16,527, below every run of the old, 16,736 to 16,894); with the
+sampling the framework gets (temperature 1.0, top_k 20, top_p 0.95; four seeds, 1,510
+tokens), three rounds, 46,936 ms against 47,802 (-1.8%).
+
+Learnt for the measuring: 13% of the time of generation lies outside the passes (the
+draft block's steps, the sampler, `mtp_fill`), and the cycle counter of the passes is
+blind to it. For anything there the measure is the server's own time of generation.
+
+<a id="d63"></a>**D63 - The sampler asks the tool grammar about few tokens, and scans eight logits at a
+time (2026-12-11, the same goal).** With the timers of a pass blind to everything outside
+it ([D62](#d62)), a build with timers around the steps of `gen_next` showed where the
+other 13% of the framework's generation went: `sample` took 6.7% of it. The framework
+sends its tool list with every request, so every token is sampled under the reader of
+the tool grammar ([D37](#d37)). In free text the reader allows nearly every token and
+the list of k = 20 candidates fills at once; from then on a token is put to the reader
+only when its logit is above the smallest candidate. Inside a tool call (after
+`<function=`, between parameters, where a tag must close) fewer than 20 tokens are
+allowed at all: the list never fills, and all 248,320 tokens of the vocabulary were put
+to the reader, each with a copy of the reader's state and a walk through the token's
+bytes: about 20 million cycles for one token, a seventh of a pass.
+
+Two changes in `sample_from`, neither of which changes which token is taken:
+
+- **The first byte first.** Before a token is sampled inside a tool call, `tg_first`
+  asks the reader about each of the 256 byte values in the state it is in, and keeps the
+  answers as a set of 256 bits. A token whose first byte the reader refuses cannot be
+  allowed, and is dropped by one lookup in a table of the first byte of every token
+  (`tok_fb`, built at the first use) and one bit test; only the others go to the reader
+  as before. The special tokens (the closing tag of a call) are not filtered.
+- **Eight logits at a time.** The scan compared the logits one by one with the largest
+  so far (temperature 0) or with the smallest of the k candidates. It now compares eight
+  with one `vcmpps` and goes on while none is above; a group with one that is goes the
+  old way, in the old order. Alone this gained nothing measurable on the framework's
+  requests (47,911 ms against 47,773) and about 0.6% without tools.
+
+The three requests of [D56](#d56) with the sampling the framework gets (temperature 1.0,
+top_k 20, top_p 0.95; four seeds, 12 requests, 1,510 tokens), three rounds, both changes
+of today together: 44,357 ms against 47,722 (-7.1%; runs 44,206 to 44,605 against 47,552
+to 47,824), which is 34.0 tokens a second where it was 31.6. The filter alone, two
+rounds on a build without [D62](#d62): -5.4%. At temperature 0 with the tools: 8,738 ms
+for the 324 tokens against 8,904 (-1.9%, 37.1 tokens a second). The same tokens, the
+same drafts (1,122 of 1,559 accepted) and the same answers in every run: content, names
+and arguments of the tool calls and the reason of the end, compared by a hash. The
+standard workloads do not sample under a grammar and did not move (drafted code +0.1%,
+plain decoding 0.0%, 100 tokens after a prompt +0.1%, three rounds; a prompt of 2,700 tokens 0.0%, six rounds).
+
+For the test the engine has a switch, `-G`, with which the sampler takes none of these
+short cuts. T-SRV sends seven requests (tool calls with `auto` and `required` at
+temperatures 1.0 and 1.3, tools at temperature 0, plain text at 1.0, 0.7 with top_k 60,
+and 0) to the server as it is and to one started with `-G`, and the answers must be the
+same.

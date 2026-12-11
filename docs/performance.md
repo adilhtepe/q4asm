@@ -189,6 +189,19 @@ In the order they were made, each kept only after the same checks passed:
     4 MB: its fixed shares come in parts of two or three rows, and each part took the
     128 activations of the batch (300 KB) through the caches again. One chunk a thread
     instead: prompts 2.3% faster.
+31. **The draft block's caches without its attention** ([D62](decisions.md#d62)). After
+    every pass the draft block's attention cache gets the keys and values of the new
+    tokens. That ran the block's whole attention, whose result nobody read; now only
+    what fills the cache. Generation in a long conversation 2% faster. The timers of a
+    pass do not see this part of a token (13% of generation lies outside the passes);
+    the server's own time does.
+32. **The sampler under the tool grammar** ([D63](decisions.md#d63)). A request with
+    tools is sampled under the grammar of its tool list. Inside a tool call fewer tokens
+    are allowed than the sampler wants candidates, so it put all 248,320 tokens to the
+    grammar's reader for every token: 20 million cycles, a seventh of a pass. A set of
+    the bytes the reader takes next now drops nearly all of them by their first byte.
+    With [D62](decisions.md#d62): the framework's requests 7.1% faster, 34.0 tokens a
+    second where they were 31.6, the same answers.
 
 ## What did not help
 

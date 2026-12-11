@@ -143,7 +143,9 @@ Points worth knowing:
 - **`response_format`** is a reader of JSON in `gen.s` that the sampler asks about each
   token it would take ([D33](decisions.md#d33)); tool calls have a reader of the same
   kind, built from the tool list of the request (`tg_build`, `tg_feed`,
-  [D37](decisions.md#d37)).
+  [D37](decisions.md#d37)). Inside a tool call the sampler first drops every token
+  whose first byte the reader would refuse (`tg_first`), and asks the reader only about
+  the rest ([D63](decisions.md#d63)).
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests).
 
@@ -286,7 +288,9 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   the tokens of Turkish text ([D41](decisions.md#d41)). The last 2,048 of the rows follow
   the conversation: at the start of a request they go, in turn, to the tokens of the
   prompt that the head does not hold ([D57](decisions.md#d57)). A miss costs speed, never
-  correctness. Those rows are copied at load into a matrix of their own, half on each
+  correctness. After every pass the block's attention cache takes the keys and values
+  of the new tokens (`mtp_fill`), without computing the attention itself
+  ([D62](decisions.md#d62)). Those rows are copied at load into a matrix of their own, half on each
   socket ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
   0.95 probable ([D51](decisions.md#d51)), a third in the same way and only while at least
   80% of the rounds' first drafts were right lately ([D42](decisions.md#d42)).

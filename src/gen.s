@@ -65,6 +65,13 @@ tg_nn:  .space 8
 .balign 8
 tg_st:  .space TS_SIZE              # the reader of the answer so far
 tg_tmp: .space TS_SIZE              # a copy to try a token on
+.section tabvars,"aw",@nobits       # after .bss: nothing there moves
+tg_fs:  .space 32                   # tg_first: the bytes the reader takes next
+tg_fs_on: .space 8                  # sample_from asks tg_fs first
+tok_fb: .space 8                    # -> the first byte of every token
+.globl smp_plain
+smp_plain: .space 8                 # -G: the sampler asks about every token, one by one (for tests)
+.section fbss,"aw",@nobits
 .balign 8
 pend_x: .space 8                    # a sampled token that is not processed yet, or -1
 .balign 8
@@ -1574,9 +1581,24 @@ sample:
     or rax, [rip+tg_on]
     jz sample_from
     sub rsp, 8                      # a JSON object is asked for: only tokens that continue
-    mov qword ptr [rip+jc_chk], 1   # it, and the reader takes the one that is chosen
+    cmp qword ptr [rip+tg_on], 0    # it, and the reader takes the one that is chosen
+    je 1f
+    cmp qword ptr [rip+tg_st+TS_ST], 0      # TG_CONTENT: free text
+    je 1f
+    cmp qword ptr [rip+smp_plain], 0
+    jne 1f
+    push rsi                        # inside a tool call: the first bytes the reader takes
+    push rcx
+    push rdx
+    call tg_first
+    pop rdx
+    pop rcx
+    pop rsi
+    mov qword ptr [rip+tg_fs_on], 1
+1:  mov qword ptr [rip+jc_chk], 1
     call sample_from
     mov qword ptr [rip+jc_chk], 0
+    mov qword ptr [rip+tg_fs_on], 0
     mov [rsp], rax
     mov edi, eax
     call jc_take
@@ -2085,6 +2107,51 @@ tg_forced:
     mov qword ptr [rip+tg_st+TS_ST], TG_ARGS
 9:  ret
 
+# The bytes the reader takes next, as a set of 256 bits (tg_fs): a token whose first byte
+# is not among them cannot come.  Built for the state the reader is in, before a token is
+# sampled inside a tool call; the first time also tok_fb, the first byte of every token
+# (0 for a token without bytes, which the reader refuses anyway).
+# Clobbers all caller-saved registers.
+tg_first:
+    push rbx
+    push r12
+    cmp qword ptr [rip+tok_fb], 0
+    jne 2f
+    mov rdi, [rip+n_vocab]
+    call alloc
+    mov [rip+tok_fb], rax
+    mov r12, rax
+    xor ebx, ebx
+1:  mov rdi, rbx
+    call tok_piece
+    xor ecx, ecx
+    test rdx, rdx
+    jz 11f
+    movzx ecx, byte ptr [rax]
+11: mov [r12+rbx], cl
+    inc rbx
+    cmp rbx, [rip+n_vocab]
+    jb 1b
+2:  vxorps xmm0, xmm0, xmm0
+    vmovups [rip+tg_fs], xmm0
+    vmovups [rip+tg_fs+16], xmm0
+    xor ebx, ebx
+3:  lea rsi, [rip+tg_st]
+    lea rdi, [rip+tg_tmp]
+    mov ecx, TS_SIZE/8
+    rep movsq
+    lea r8, [rip+tg_tmp]
+    mov al, bl
+    call tg_byte
+    jc 4f
+    bts dword ptr [rip+tg_fs], ebx
+4:  inc ebx
+    cmp ebx, 256
+    jb 3b
+    pop r12
+    pop rbx
+    ret
+
 # May token edi come next?  -> eax = 1 yes, 0 no.  Clobbers rcx, rdx, rsi, rdi, r8, r9,
 # r10, r11.
 tg_tok:
@@ -2568,7 +2635,26 @@ sample_from:
     mov eax, 0xff800000             # with a constraint: the largest logit among the tokens
     vmovd xmm0, eax                 # that are allowed
     xor eax, eax
-1:  vmovss xmm1, [rsi+rax*4]
+1:  cmp qword ptr [rip+smp_plain], 0 # eight at a time while none is larger (the scan
+    jne 22f                         # of 248,320 logits one by one was a million cycles a
+    lea r8, [rax+8]                 # token); the one that is larger goes the old way,
+                                    # which asks a constraint only then
+    cmp r8, rcx
+    ja 22f
+    vshufps xmm2, xmm0, xmm0, 0
+    vinsertf128 ymm2, ymm2, xmm2, 1
+21: vmovups ymm1, [rsi+rax*4]
+    vcmpps ymm1, ymm1, ymm2, 0x1e
+    vmovmskps r9d, ymm1
+    test r9d, r9d
+    jnz 22f
+    mov rax, r8
+    add r8, 8
+    cmp r8, rcx
+    jbe 21b
+    cmp rax, rcx
+    jae 23f
+22: vmovss xmm1, [rsi+rax*4]
     vucomiss xmm1, xmm0
     jbe 2f
     cmp qword ptr [rip+jc_chk], 0
@@ -2580,6 +2666,7 @@ sample_from:
 2:  inc rax
     cmp rax, rcx
     jb 1b
+23: vzeroupper
     mov eax, edx
     jmp 19f
 3:  mov r8d, [rip+smp_top_k]        # the k largest logits, sorted downwards
@@ -2591,14 +2678,41 @@ sample_from:
     lea r10, [rip+cand_i]
     xor r11d, r11d                  # candidates so far
     xor eax, eax
-5:  vmovss xmm0, [rsi+rax*4]
+5:  cmp r11d, r8d                    # with k candidates: eight at a time while none is
+    jb 52f                          # above the smallest of them (a constraint is asked
+    cmp qword ptr [rip+smp_plain], 0 # only about a token that is)
+    jne 52f
+    lea rdx, [rax+8]
+    cmp rdx, rcx
+    ja 52f
+    vbroadcastss ymm1, dword ptr [r9+r8*4-4]
+53: vmovups ymm0, [rsi+rax*4]
+    vcmpps ymm0, ymm0, ymm1, 0x1e
+    vmovmskps ebx, ymm0
+    test ebx, ebx
+    jnz 52f
+    mov rax, rdx
+    add rdx, 8
+    cmp rdx, rcx
+    jbe 53b
+    cmp rax, rcx
+    jae 54f
+52: vmovss xmm0, [rsi+rax*4]
     cmp r11d, r8d
     jb 50f
     vucomiss xmm0, [r9+r8*4-4]
     jbe 9f
 50: cmp qword ptr [rip+jc_chk], 0
     je 51f
-    call jc_ok                      # a constraint: only tokens that are allowed become candidates
+    cmp qword ptr [rip+tg_fs_on], 0 # inside a tool call few tokens may come, the list of
+    je 55f                          # candidates never fills, and every token of the
+    cmp rax, [rip+jc_spec]          # vocabulary was put to the reader (20 million cycles a
+    jae 55f                         # token): first its first byte against the set of tg_first
+    mov rdx, [rip+tok_fb]
+    movzx edx, byte ptr [rdx+rax]
+    bt dword ptr [rip+tg_fs], edx
+    jnc 9f
+55: call jc_ok                      # a constraint: only tokens that are allowed become candidates
     jz 9f
 51: cmp r11d, r8d
     jb 6f
@@ -2621,6 +2735,7 @@ sample_from:
 9:  inc rax
     cmp rax, rcx
     jb 5b
+54: vzeroupper
     mov r12d, r11d                  # r12 = candidates kept
     lea rbx, [rip+cand_p]           # probabilities at temperature 1
     vxorps xmm5, xmm5, xmm5
@@ -2697,4 +2812,4 @@ sample_from:
     pop rbx
     ret
 .text
-.skip 150, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 258, 0xcc                     # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
