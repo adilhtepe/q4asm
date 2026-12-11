@@ -199,7 +199,8 @@ activations per segment:
   for the whole batch**; the kernels for several activations unpack each block of weights
   once ([D18](decisions.md#d18)), and the Q8_0 kernel multiplies each piece of a row with
   up to four activations while it is in the first-level cache
-  ([D24](decisions.md#d24)). A prompt goes in batches of 128 tokens
+  ([D24](decisions.md#d24)); a row of a float tensor is unpacked once for up to 32
+  activations ([D55](decisions.md#d55)). A prompt goes in batches of 128 tokens
   ([D48](decisions.md#d48)): in a batch of 128, about a third of a block's 256 experts
   are chosen, by about 11 tokens each.
 

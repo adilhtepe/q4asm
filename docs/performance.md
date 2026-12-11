@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D54), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D55), and those
 files own the numbers.
 
 ## Where it stands
@@ -155,6 +155,9 @@ In the order they were made, each kept only after the same checks passed:
     with `-P` the tables are in memory: text never seen 12 to 38% faster in generation
     (English 20.7 to 28.1 tokens/s, Turkish 21.2 to 29.3), a prompt of new text 15 to 18%
     faster; text seen before 2 to 5% faster.
+24. **Float rows once for all their activations** ([D55](decisions.md#d55)). The rows of
+    the f32 and bf16 tensors (the mixers) were unpacked onto the stack for every
+    activation, 128 times in a prompt batch. Once per row: prompts 2.0% faster.
 
 ## What did not help
 

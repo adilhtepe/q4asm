@@ -165,6 +165,13 @@ mv_begin:
     lea r9, [rip+kern_q8r_m]
     cmp eax, GT_Q8R
     cmove r8, r9
+    lea r9, [rip+kern_float_m]
+    cmp eax, GT_F32
+    cmove r8, r9
+    cmp eax, GT_F16
+    cmove r8, r9
+    cmp eax, GT_BF16
+    cmove r8, r9
     mov [rip+mv_kern_m], r8
     pop r9
     pop r8
@@ -196,6 +203,7 @@ mv_begin:
     ret
 3:  lea rsi, [rip+e_wide]
     jmp die
+.skip 484, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Prepare an activation for the kernel of the current product.
 # rsi = x (f32, mv_nin elements), rdi = slot (0 .. 319).

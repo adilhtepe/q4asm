@@ -1511,3 +1511,25 @@ unnecessary).
 Also measured on the way and dropped (E43): the absolute values of a Q8_0 step computed
 once for the activations of `kern_q8r_m` gave nothing (prompt -0.07%, drafted code
 +1.5%); that kernel is bound by its two multiplies per 16 values.
+
+<a id="d55"></a>**D55 - Float rows once for all their activations (2026-12-11, the owner's goal:
+until nothing is left to try).** `kern_float`, the kernel of the tensors without one of
+their own (f32, f16, bf16: the hyper-connection mixers and the routers), unpacks a row
+onto the stack and takes its dot product with one activation. In a batch the product
+runner called it for every activation, so a row of 8,192 values was unpacked 128 times
+in a prompt batch; the quantized types have had kernels for several activations since
+[D18](#d18). In the profile of a prompt the float types took 7,511 of 111,472 million
+cycles. `kern_float_m` unpacks the row once and multiplies it with up to 32 activations,
+with `dot_f32` as before, so every result is the same bit for bit (state checksums).
+
+Measured against [D54](#d54)'s build, both with `-P`, four rounds, order turning: a prompt
+of 2,700 tokens 108,554 million cycles against 110,794 (-2.0%; every run of the new build
+below every run of the old), drafted code -0.5%, plain decoding -0.1%. A first run of
+three rounds had plain decoding 0.8 to 1.4% slower in two rounds; two layouts measured
+again over four rounds gave +0.1% and +0.2% (the kernel is not on that path; the code
+after `mv_begin` and after the new kernel is padded to move by 512 bytes in all).
+
+Not adopted on top: an f32 row multiplied where it lies instead of copied to the stack
+first (prompt -2.0%, drafted code -0.8%, plain decoding -0.1%, against -2.0%, -0.5% and
+-0.1% without it: the copy of a row that is in the first-level cache costs nothing that
+can be told apart here).

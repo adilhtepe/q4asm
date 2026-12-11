@@ -15,6 +15,8 @@
 
 .bss
 .balign 64
+.equ PAD_FLM, 118
+.globl kern_float_m
 .globl mv_post, mv_segs, mv_nseg, mv_pairs, mv_npair, mv_total, mv_rb, mv_nin, mv_kern, mv_kern_m, mv_type
 .globl act_q, act_d, act_bs
 .lcomm mv_segs, MAX_SEG*32
@@ -296,6 +298,40 @@ kern_float:
     jb 1b
     add rsp, 8192*4+8
     ret
+
+# Any tensor type, several activations (r10 = pairs, r11 = their number): the row is
+# dequantized once and multiplied with each of them, in the order and with the operations
+# of kern_float.
+kern_float_m:
+    sub rsp, 8192*4+24
+    mov [rsp+8192*4], r10
+    mov [rsp+8192*4+8], r11
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+1:  mov edi, [rip+mv_type]
+    mov rsi, r14
+    mov rdx, rsp
+    mov rcx, [rip+mv_nin]
+    call dequant
+    mov r15, [rsp+8192*4]
+    mov rbx, [rsp+8192*4+8]
+2:  mov rsi, rsp
+    mov rdx, [r15+8]
+    mov rcx, [rip+mv_nin]
+    call dot_f32
+    mov rax, [r15]
+    vmovss [rax+r12*4], xmm0
+    add r15, 32
+    dec rbx
+    jnz 2b
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, 8192*4+24
+    ret
+.skip PAD_FLM, 0xcc                 # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Q8_0 weights (blocks of f16 scale + 32 int8), activation with one scale per 32.
 kern_q8:
