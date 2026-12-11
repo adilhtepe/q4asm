@@ -156,6 +156,8 @@ tokens it keeps (up to four), and uses no processor time between requests.
   that split were in it; text the server had not seen before ran 12 to 38% slower in
   generation and a fifth slower in prompts. With the tables in memory the server holds
   about 22 GB before its conversations, and starts in 15 to 35 s.
+  Since build 04e5289 the rows of the float tensors are unpacked once for all activations
+  of a batch ([D55](decisions.md#d55)): prompts 2% faster.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
