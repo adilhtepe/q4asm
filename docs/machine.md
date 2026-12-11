@@ -189,6 +189,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   ([D66](decisions.md#d66)): a new message of 4,330 tokens at the end of the
   framework's long conversations is processed 4.5% faster (76 tokens per second), a
   prompt of 17,327 tokens in 214 s (81 tokens per second).
+  Since build eb295b1 the sum of the values in attention takes its half floats
+  converted once and two heads a pass ([D67](decisions.md#d67)): such a message
+  another 2.1% faster (78 tokens per second), generation in those conversations 0.7%
+  (35.3 tokens per second with the framework's sampling; 38.4 at temperature 0).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
