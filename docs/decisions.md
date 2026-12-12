@@ -1980,3 +1980,48 @@ second). `make check` passes. An independent review of the change found no defec
 What is left of the step: 47 cycles where the multiplier allows 34. The float part of
 the sums put off to the end of the row took the step alone to 44.7; not built yet.
 
+
+<a id="d69"></a>**D69 - A Q8_0 kernel for rows that are in a cache (2026-12-12, the same goal).** In a batch
+of a prompt a thread reads the rows of a chunk from memory once, with four activations
+(`kern_q8r_m`), and multiplies them with each of the other 124 from the second-level
+cache, a pass each ([D24](#d24), [D59](#d59) to [D61](#d61)). Those passes ran the
+kernel that is made for reading from memory. The program with the step alone
+([D68](#d68)), medians of twelve runs: the four prefetches of a step cost 2 cycles
+where nothing has to be fetched (47.1 cycles a step with them, 44.9 to 46.1 without);
+and with the float part of a step (the conversion of its eight sums, the multiply by
+the scales, the add to the sum of the row) placed after the fourth block of the next
+step, where no later instruction waits behind it, the step takes 44.0 (45.3 with the
+prefetches). After the first, third or fifth block makes no difference; put off to the
+end of the row it gains nothing (45.2).
+
+`kern_q8r_c` is the kernel without the prefetches and with the float part one step
+late. Before the first step of a row that part adds 0 times 0, after the last step it
+runs once more; the sums and their order are those of `kern_q8r`, so the results are
+the same bit for bit (state checksums as in D68; the suite). `mv_rows` takes it for
+the passes of a Q8_0 segment after the first when the rows of the call are 131,072
+bytes or fewer together (a chunk has at most 98,304); longer parts, which the first
+pass does not leave in a cache, and products of one activation keep `kern_q8r`.
+
+Rounds in alternation, the order turned every round, against the build of D68. The
+standard workloads, three rounds: the prompt of 2,700 tokens 97,262 / 98,111 / 96,361
+million cycles against 101,265 / 100,958 / 99,870 (-3.7%), 100 tokens after it -2.6%,
+plain decoding the same (24,552 against 24,550). Drafted code read +1.0% in those
+three rounds, one run of 15,101 among them; five more rounds, with a control beside
+them that has the new code and never takes it: 12,842 the change, 12,871 before, 12,877
+the control (medians), and with the model's own draft block 14,949, 14,928, 14,968.
+Nothing moved there.
+
+A new message of 4,333 tokens at the end of three conversations of 65,000 to 72,000
+tokens, three rounds: 53,552 / 52,670 / 53,204 ms against 54,478 / 54,667 / 59,708
+(the last of those was disturbed: three times the waiting of the others; medians
+-2.7%, 81.4 tokens a second); all products together 115.1 thousand million cycles
+against 119.3. Generation in those contexts: with the framework's sampling, five
+rounds, 41,926 ms against 42,249 (medians, -0.8%; one run of the change at 43,651), the
+answers the same; at temperature 0 without drafts 15,937 against 16,278 (medians of
+three); with drafts, four rounds, 8,285 against 8,320 (39.1 tokens a second). A prompt
+of 17,327 tokens through the server, a run each: 198.7 s against 207.3 (87.2 tokens a
+second). `make check` passes. An independent review of the change found no defect.
+
+The numbers of the program with the step alone are about two cycles lower here than
+in D68; the runs of one series compare, not those of two (the core's clock follows
+what else the server runs).

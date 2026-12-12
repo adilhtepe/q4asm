@@ -48,7 +48,9 @@ would be 4.3 cycles per block of 32; with the weights in a cache it needs about 
 port holds it there: the same instructions with inputs that are ready run at the
 multiplier's rate. A step of 256 weights is as long as the results of its last multiply
 take to reach the float sum of the row, and what shortens that end shortens the step
-([D68](decisions.md#d68)). A float kernel would do no better: 8 products per multiply
+([D68](decisions.md#d68)); for rows that are in a cache the float part of a step is
+therefore computed in the middle of the next step, and nothing is prefetched
+([D69](decisions.md#d69)). A float kernel would do no better: 8 products per multiply
 and add instead of 16 per two multiplies. When the weights come from memory this does
 not show, because the thread waits for memory most of the time; the kernel uses that for
 a batch and multiplies each piece of a row with up to four activations while it is there

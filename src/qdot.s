@@ -10,6 +10,7 @@
 .equ SLOT_Q, 8192                   # bytes of int8 per slot
 .equ SLOT_D, 1024                   # bytes of scales per slot
 .equ PF_K, 768                     # and in the K kernels
+.equ Q8C_MAX, 131072               # the rows of a call count as cached after a pass up to that many bytes
 .equ PF_D, 1536                    # prefetch distance in the Q8_0 kernel, bytes
 .equ SLOT_BS, 1024                  # bytes of sums per slot
 
@@ -184,7 +185,9 @@ mv_rows:
     mov rax, [rip+mv_kern_m]        # several activations and a kernel that takes them
     test rax, rax                   # together: one call, then the post-op per activation
     jz 3f
-63: mov r11, [rsp+64]
+63:
+.Lmv_63:
+    mov r11, [rsp+64]
     cmp r11, 2
     jb 3f
     cmp qword ptr [rip+mv_type], GT_Q8R
@@ -230,10 +233,12 @@ mv_rows:
 62: cmp qword ptr [rsp+64], 0
     je 4f
     cmp qword ptr [rip+mv_type], GT_Q8R
-    je 3f                           # (Q8R: the rest a pass each)
-    mov rax, [rip+mv_kern_m]
-    jmp 63b
-3:  mov rcx, [rsp+72]
+    je .Lq8c_pick                   # (Q8R: the rest a pass each)
+    jmp .Lmv_again
+    .skip 3, 0x90
+3:
+.Lmv_3:
+    mov rcx, [rsp+72]
     mov rax, [rcx]
     mov [rsp+96], rax
     mov rax, [rcx+8]
@@ -258,7 +263,9 @@ mv_rows:
     add qword ptr [rsp+72], 32
     dec qword ptr [rsp+64]
     jnz 3b
-4:  mov rax, [rsp+40]
+4:
+.Lmv_4:
+    mov rax, [rsp+40]
     add [rsp+16], rax
     add qword ptr [rsp+128], 32
     dec qword ptr [rsp+24]
@@ -2092,3 +2099,118 @@ kern_q6k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
+
+# kern_q8r for rows that are in a cache (the passes of a batch after the first over a
+# chunk).  A step of kern_q8r is as long as the results of its last multiply take to
+# reach the float sum of the row (D68), so here the float part of a step is computed after
+# the fourth block of the next step, where nothing waits for it, and nothing is prefetched.
+# The sums and their order are those of kern_q8r: the same results bit for bit.  Before
+# the first step of a row the float part adds 0 * 0.  mv_rows comes to .Lq8c_pick for the
+# passes of a Q8R segment after the first: with Q8C_MAX bytes of rows or fewer in the call
+# they take this kernel.
+.macro Q8C_BLK j, x
+    vmovdqu xmm1, [r8+32*\j]
+    vpsignb xmm1, xmm1, [r11+32*\j]
+    vpabsb xmm2, [r11+32*\j]
+    vpmaddubsw xmm2, xmm2, xmm1
+    vpmaddwd xmm2, xmm2, xmm7
+    vmovdqu xmm1, [r8+32*\j+16]
+    vpsignb xmm1, xmm1, [r11+32*\j+16]
+    vpabsb xmm3, [r11+32*\j+16]
+    vpmaddubsw xmm3, xmm3, xmm1
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd \x, xmm2, xmm3
+.endm
+.macro Q8C_TAIL
+    vinsertf128 ymm4, ymm4, xmm5, 1
+    vcvtdq2ps ymm4, ymm4
+    vmulps ymm4, ymm4, ymm6
+    vaddps ymm0, ymm0, ymm4
+.endm
+.Lmv_again:
+    mov rax, [rip+mv_kern_m]
+    jmp .Lmv_63
+.Lq8c_pick:
+    mov rax, r13
+    sub rax, [rsp+48]
+    imul rax, [rip+mv_rb]
+    cmp rax, Q8C_MAX
+    ja .Lmv_3
+3:  mov rcx, [rsp+72]               # as the loop of mv_rows for one activation a pass
+    mov rax, [rcx]
+    mov [rsp+96], rax
+    mov rax, [rcx+8]
+    mov [rsp+104], rax
+    mov rax, [rcx+16]
+    mov [rsp+112], rax
+    mov rax, [rcx+24]
+    mov [rsp+120], rax
+    lea rbp, [rsp+80]
+    mov r12, [rsp+48]
+    call kern_q8r_c
+    mov rax, [rip+mv_post]
+    test rax, rax
+    jz 5f
+    lea rbp, [rsp+80]
+    mov rsi, [rsp+48]
+    mov rdx, r13
+    mov [rsp+56], r13
+    call rax
+    mov r13, [rsp+56]
+5:  add qword ptr [rsp+72], 32
+    dec qword ptr [rsp+64]
+    jnz 3b
+    jmp .Lmv_4
+kern_q8r_c:
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rbp+SEG_Y]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+1:  mov r8, [rbp+SEG_Q]
+    mov r9, [rbp+SEG_D]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+    vxorps ymm6, ymm6, ymm6
+    vpxor xmm4, xmm4, xmm4
+    vpxor xmm5, xmm5, xmm5
+2:  Q8C_BLK 0, xmm8
+    Q8C_BLK 1, xmm9
+    Q8C_BLK 2, xmm10
+    Q8C_BLK 3, xmm11
+    Q8C_TAIL                        # of the step before
+    vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm6, ymm6, [r9]         # weight scale * activation scale, eight blocks
+    Q8C_BLK 4, xmm12
+    Q8C_BLK 5, xmm13
+    Q8C_BLK 6, xmm14
+    Q8C_BLK 7, xmm15
+    vpaddd xmm8, xmm8, xmm9
+    vpaddd xmm10, xmm10, xmm11
+    vpaddd xmm4, xmm8, xmm10        # sums of blocks 0..3
+    vpaddd xmm12, xmm12, xmm13
+    vpaddd xmm14, xmm14, xmm15
+    vpaddd xmm5, xmm12, xmm14       # sums of blocks 4..7
+    add r10, 16
+    add r9, 32
+    add r8, 256
+    add r11, 256
+    dec rcx
+    jnz 2b
+    Q8C_TAIL                        # of the last step
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+.skip 114, 0xcc

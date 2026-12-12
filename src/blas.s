@@ -251,7 +251,7 @@ act_q8r:
     dec rcx
     jnz 1b
     ret
-.skip 312, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
+.skip 56, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Prepare an activation for the kernel of the current product.
 # rsi = x (f32, mv_nin elements), rdi = slot (0 .. 319).

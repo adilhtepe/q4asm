@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D68), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D69), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 83 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68)) | | 210 s (83 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 87 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68), [D69](decisions.md#d69)) | | 199 s (87 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -239,6 +239,14 @@ In the order they were made, each kept only after the same checks passed:
     (38.6 tokens a second with drafts at temperature 0), a prompt of 17,327 tokens in
     210 s. The same layout had been tried in [D24](decisions.md#d24) and dropped after
     a measurement on one thread that showed no difference.
+38. **A Q8_0 kernel for rows in a cache** ([D69](decisions.md#d69)). Of the 128
+    activations of a prompt batch, 124 are multiplied with rows that the first pass
+    left in the second-level cache, and they ran the kernel made for reading from
+    memory: four prefetches a step that fetch nothing, and a float part at the end of
+    every step that the next step waits behind. A kernel without the prefetches and
+    with the float part of a step in the middle of the next one, the same sums in the
+    same order: a prompt of 2,700 tokens 3.7% faster, a long prompt in a long context
+    2.7% (81 tokens a second), a prompt of 17,327 tokens in 199 s (87 tokens a second).
 
 ## What did not help
 
