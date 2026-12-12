@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D71), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D72), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 90 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D70](decisions.md#d70)) | | 194 s (90 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 96 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D72](decisions.md#d72)) | | 181 s (96 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -266,6 +266,14 @@ In the order they were made, each kept only after the same checks passed:
     broadcast and two packed multiplies, the offset of Q6_K from scales stored times
     -32, the place of a block in an activation computed once a block. A prompt of
     2,700 tokens 1.3% faster, a long prompt in a long context 0.9%.
+41. **Two activations a pass over rows in the cache** ([D72](decisions.md#d72)). A
+    fifth of the instructions of the Q8_0 step work on the weights alone (their
+    absolute values). With two activations in one pass they are done once for both:
+    95 instructions a step and activation where there were 106, and the rows go
+    from the second-level cache to the first half as often. The same sums in the same
+    order for each activation. A prompt of 2,700 tokens 5.9% faster, a long prompt in
+    a long context 4.2% (88 tokens a second), a prompt of 17,327 tokens in 181 s (96
+    tokens a second).
 
 ## What did not help
 

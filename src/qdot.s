@@ -233,7 +233,7 @@ mv_rows:
 62: cmp qword ptr [rsp+64], 0
     je 4f
     cmp qword ptr [rip+mv_type], GT_Q8R
-    je .Lq8c_pick                   # (Q8R: the rest a pass each)
+    je .Lq8c_pick                   # (Q8R: the rest in passes of their own)
     jmp .Lmv_again
     .skip 3, 0x90
 3:
@@ -2184,7 +2184,8 @@ kern_q6k_m:
 # The sums and their order are those of kern_q8r: the same results bit for bit.  Before
 # the first step of a row the float part adds 0 * 0.  mv_rows comes to .Lq8c_pick for the
 # passes of a Q8R segment after the first: with Q8C_MAX bytes of rows or fewer in the call
-# they take this kernel.
+# they go two activations at a time through kern_q8r_c2 (.Lq8c_two), and one that is left
+# over takes this kernel.
 .macro Q8C_BLK j, x
     vmovdqu xmm1, [r8+32*\j]
     vpsignb xmm1, xmm1, [r11+32*\j]
@@ -2208,12 +2209,11 @@ kern_q6k_m:
     mov rax, [rip+mv_kern_m]
     jmp .Lmv_63
 .Lq8c_pick:
-    mov rax, r13
-    sub rax, [rsp+48]
-    imul rax, [rip+mv_rb]
-    cmp rax, Q8C_MAX
-    ja .Lmv_3
-3:  mov rcx, [rsp+72]               # as the loop of mv_rows for one activation a pass
+    jmp .Lq8c_two
+    .skip 23, 0x90
+3:
+.Lq8c_one:
+    mov rcx, [rsp+72]               # as the loop of mv_rows for one activation a pass
     mov rax, [rcx]
     mov [rsp+96], rax
     mov rax, [rcx+8]
@@ -2537,4 +2537,284 @@ act_q8kp:
     dec rcx
     jnz 3b
     ret
-.skip 220, 0xcc
+# kern_q8r_c for two activations a pass (the passes of a batch over a chunk in the cache,
+# after the first).  The absolute values of 16 weights are taken once for both, and the
+# sums of four blocks are kept running for each, so a step has fewer instructions for an
+# activation, and the step of kern_q8r_c is bound by their number (D72).  The sums of an
+# activation and their order are those of kern_q8r, so the results are the same bit for bit.
+# rbp = view (SEG_W is read), r12 = first row, r13 = end row, r10 = two pairs (32 bytes
+# each: y, q, d, bs).  May clobber every register except rbp, r13 and rsp.
+.macro Q8C2_TAIL                    # the float part: ymm11, ymm12 = the sums of a step for the
+    vcvtdq2ps ymm11, ymm11          # two activations, ymm13, ymm14 = their scales
+    vmulps ymm11, ymm11, ymm13
+    vaddps ymm0, ymm0, ymm11
+    vcvtdq2ps ymm12, ymm12
+    vmulps ymm12, ymm12, ymm14
+    vaddps ymm1, ymm1, ymm12
+.endm
+.Lq8c_two:                          # mv_rows: the passes of a Q8R segment after the first
+    mov rax, r13
+    sub rax, [rsp+48]
+    imul rax, [rip+mv_rb]
+    cmp rax, Q8C_MAX
+    ja .Lmv_3
+3:  cmp qword ptr [rsp+64], 2
+    jb .Lq8c_one                    # (one is left: there is at least one)
+    lea rbp, [rsp+80]
+    mov r12, [rsp+48]
+    mov r10, [rsp+72]
+    call kern_q8r_c2
+    mov qword ptr [rsp+136], 2      # the post-op for each of the two
+6:  mov rax, [rip+mv_post]
+    test rax, rax
+    jz 5f
+    mov rcx, [rsp+72]
+    mov rdx, [rcx]
+    mov [rsp+96], rdx
+    mov rdx, [rcx+8]
+    mov [rsp+104], rdx
+    mov rdx, [rcx+16]
+    mov [rsp+112], rdx
+    mov rdx, [rcx+24]
+    mov [rsp+120], rdx
+    lea rbp, [rsp+80]
+    mov rsi, [rsp+48]
+    mov rdx, r13
+    mov [rsp+56], r13
+    call rax
+    mov r13, [rsp+56]
+5:  add qword ptr [rsp+72], 32
+    dec qword ptr [rsp+64]
+    dec qword ptr [rsp+136]
+    jnz 6b
+    cmp qword ptr [rsp+64], 0
+    jne 3b
+    jmp .Lmv_4
+kern_q8r_c2:
+    mov rax, r10
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov r15, [rax]                  # the results of the first activation
+    mov rsi, [rax+32]               # and of the second
+    mov rdx, [rax+40]
+    sub rdx, [rax+8]                # from the q of the first to the q of the second
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5
+    vmovdqa xmm7, [rip+q_ones]
+1:  mov r8, [rax+8]
+    mov r9, [rax+16]
+    mov rdi, [rax+48]
+    mov r10, r14
+    lea r11, [r14+rbx*2]
+    mov rcx, rbx
+    shr rcx, 3
+    vxorps ymm0, ymm0, ymm0
+    vxorps ymm1, ymm1, ymm1
+    vxorps ymm11, ymm11, ymm11      # no step before the first: 0 * 0 is added
+    vxorps ymm12, ymm12, ymm12
+    vxorps ymm13, ymm13, ymm13
+    vxorps ymm14, ymm14, ymm14
+2:
+    vpabsb xmm2, [r11+0]
+    vmovdqu xmm3, [r8+0]
+    vpsignb xmm3, xmm3, [r11+0]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm4, xmm3, xmm7
+    vmovdqu xmm3, [r8+rdx+0]
+    vpsignb xmm3, xmm3, [r11+0]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm8, xmm3, xmm7
+    vpabsb xmm2, [r11+16]
+    vmovdqu xmm3, [r8+16]
+    vpsignb xmm3, xmm3, [r11+16]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+16]
+    vpsignb xmm3, xmm3, [r11+16]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+32]
+    vmovdqu xmm3, [r8+32]
+    vpsignb xmm3, xmm3, [r11+32]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+32]
+    vpsignb xmm3, xmm3, [r11+32]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+48]
+    vmovdqu xmm3, [r8+48]
+    vpsignb xmm3, xmm3, [r11+48]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+48]
+    vpsignb xmm3, xmm3, [r11+48]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+64]
+    vmovdqu xmm3, [r8+64]
+    vpsignb xmm3, xmm3, [r11+64]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+64]
+    vpsignb xmm3, xmm3, [r11+64]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+80]
+    vmovdqu xmm3, [r8+80]
+    vpsignb xmm3, xmm3, [r11+80]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+80]
+    vpsignb xmm3, xmm3, [r11+80]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+96]
+    vmovdqu xmm3, [r8+96]
+    vpsignb xmm3, xmm3, [r11+96]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+96]
+    vpsignb xmm3, xmm3, [r11+96]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    vpabsb xmm2, [r11+112]
+    vmovdqu xmm3, [r8+112]
+    vpsignb xmm3, xmm3, [r11+112]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm4, xmm4, xmm3
+    vmovdqu xmm3, [r8+rdx+112]
+    vpsignb xmm3, xmm3, [r11+112]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm8, xmm8, xmm3
+    Q8C2_TAIL                       # of the step before
+    vpabsb xmm2, [r11+128]
+    vmovdqu xmm3, [r8+128]
+    vpsignb xmm3, xmm3, [r11+128]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm5, xmm3, xmm7
+    vmovdqu xmm3, [r8+rdx+128]
+    vpsignb xmm3, xmm3, [r11+128]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm9, xmm3, xmm7
+    vpabsb xmm2, [r11+144]
+    vmovdqu xmm3, [r8+144]
+    vpsignb xmm3, xmm3, [r11+144]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+144]
+    vpsignb xmm3, xmm3, [r11+144]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+160]
+    vmovdqu xmm3, [r8+160]
+    vpsignb xmm3, xmm3, [r11+160]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+160]
+    vpsignb xmm3, xmm3, [r11+160]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+176]
+    vmovdqu xmm3, [r8+176]
+    vpsignb xmm3, xmm3, [r11+176]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+176]
+    vpsignb xmm3, xmm3, [r11+176]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+192]
+    vmovdqu xmm3, [r8+192]
+    vpsignb xmm3, xmm3, [r11+192]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+192]
+    vpsignb xmm3, xmm3, [r11+192]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+208]
+    vmovdqu xmm3, [r8+208]
+    vpsignb xmm3, xmm3, [r11+208]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+208]
+    vpsignb xmm3, xmm3, [r11+208]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+224]
+    vmovdqu xmm3, [r8+224]
+    vpsignb xmm3, xmm3, [r11+224]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+224]
+    vpsignb xmm3, xmm3, [r11+224]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vpabsb xmm2, [r11+240]
+    vmovdqu xmm3, [r8+240]
+    vpsignb xmm3, xmm3, [r11+240]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm5, xmm5, xmm3
+    vmovdqu xmm3, [r8+rdx+240]
+    vpsignb xmm3, xmm3, [r11+240]
+    vpmaddubsw xmm3, xmm2, xmm3
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd xmm9, xmm9, xmm3
+    vcvtph2ps ymm6, xmmword ptr [r10]
+    vmulps ymm13, ymm6, [r9]        # weight scale * activation scale, eight blocks
+    vmulps ymm14, ymm6, [rdi]
+    vinsertf128 ymm11, ymm4, xmm5, 1
+    vinsertf128 ymm12, ymm8, xmm9, 1
+    add r10, 16
+    add r9, 32
+    add rdi, 32
+    add r8, 256
+    add r11, 256
+    dec rcx
+    jnz 2b
+    Q8C2_TAIL                       # of the last step
+    vextractf128 xmm2, ymm0, 1
+    vaddps xmm0, xmm0, xmm2
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmovss [r15+r12*4], xmm0
+    vextractf128 xmm2, ymm1, 1
+    vaddps xmm1, xmm1, xmm2
+    vhaddps xmm1, xmm1, xmm1
+    vhaddps xmm1, xmm1, xmm1
+    vmovss [rsi+r12*4], xmm1
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    ret
+.skip 7, 0xcc

@@ -2117,3 +2117,46 @@ temperature 0 without drafts 16,007 against 16,236; with drafts, four rounds, 8,
 against 8,110 (40.1 tokens a second). A prompt of 17,327 tokens through the server:
 194.0 s (the run of the build before beside it was disturbed, 207.5 s; it had taken
 193.5 in D70's run, so nothing shows there). `make check` passes.
+
+<a id="d72"></a>**D72 - Two activations a pass over rows in the cache (2026-12-12, the same goal).** The
+step of `kern_q8r_c` follows the number of its instructions ([D71](#d71)), and a fifth
+of them work on the weights alone: the absolute value of every 16 weights, which does
+not depend on the activation. `kern_q8r_c2` multiplies the rows of a call with two
+activations in one pass: the absolute values are taken once for both, and the sums of
+four blocks are kept running for each activation in a register (the registers do not
+hold a tree of pairs for two). A step has 95 instructions for an activation where it
+had 106. In the program with the step alone:
+38.8 cycles a step and activation against 42.0 (40.2 with the float parts at the end
+of the step and not late). The rows also go from the second-level cache to the first
+half as often.
+
+`mv_rows` takes the passes of a Q8_0 segment after the first two activations at a
+time, and `kern_q8r_c` for one that is left over. For each activation the sums of a
+block, the float operations and their order are those of `kern_q8r`, so the results
+are the same bit for bit (the three state checksums; the suite). [D24](#d24) had
+found groups of activations over tiles of rows slower than a pass each; what differs
+here is that the pass each was already over rows in the cache, and that two
+activations share only what is the same for both.
+
+A build that keeps the pass each for rows longer than 4,096 weights (two activations
+of 8,192 values and a row of 8,704 bytes are 25 KB of the 32 KB of the first-level
+cache) was not better: two rounds, prompt 88,549 million cycles against 88,117 for
+two a pass everywhere, 93,603 before.
+
+Rounds in alternation, the order turned every round, against the build of D71. The
+standard workloads, two rounds (the third was cut off): the prompt 87,979 / 88,254
+million cycles against 93,562 / 93,643 (-5.9%), 100 tokens after it -4.9%, drafted
+code and plain decoding the same (12,573 against 12,572; 24,483 against 24,536); the
+states the same. A new message of 4,299 tokens at the end of three conversations of
+65,000 to 72,000 tokens, three rounds: 48,785 / 48,962 / 48,303 ms against 50,580 /
+50,873 / 51,011 (-4.2%, 88.3 tokens a second); all products together 103.0 thousand
+million cycles against 109.5. Generation in those contexts: with the framework's
+sampling 40,568 / 40,976 / 40,661 ms against 40,700 / 41,266 / 41,186 (medians
+-1.3%), the answers the same; with drafts at temperature 0, four rounds, 8,027
+against 8,066 (40.4 tokens a second); without drafts the first three rounds read
++2.0% by their medians, each build with runs near 15,920 and near 16,250, and six
+more rounds gave 16,172 against 16,173 (all nine: 16,176 against 16,138, +0.2%):
+no difference. A prompt of 17,327 tokens through the server, a run each: 180.8 s
+against 194.3 (95.8 tokens a second). `make check` passes. An independent review
+found no defect; it compared the float operations of `kern_q8r`, `kern_q8r_c` and of
+both activations of `kern_q8r_c2` as expressions taken from the disassembly.

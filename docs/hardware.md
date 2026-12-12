@@ -50,7 +50,10 @@ multiplier's rate. A step of 256 weights is as long as the results of its last m
 take to reach the float sum of the row, and what shortens that end shortens the step
 ([D68](decisions.md#d68)); for rows that are in a cache the float part of a step is
 therefore computed in the middle of the next step, and nothing is prefetched
-([D69](decisions.md#d69)). The kernels of the K formats, with a block of weights
+([D69](decisions.md#d69)). What then bounds such a step is the number of its
+instructions, a little over two a cycle, so those rows are multiplied with two
+activations a pass, which share what depends on the weights alone
+([D71](decisions.md#d71), [D72](decisions.md#d72)). The kernels of the K formats, with a block of weights
 unpacked once for all activations, are bound by the multiplier itself, so there the
 count of multiplies was cut: five for 64 weights where there were six
 ([D70](decisions.md#d70)). A float kernel would do no better: 8 products per multiply
