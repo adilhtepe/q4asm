@@ -163,7 +163,7 @@ mv_begin:
     cmp eax, GT_Q6KP
     cmove rdx, rcx
     cmove r8, r9
-    lea r9, [rip+kern_q8r_m]
+    lea r9, [rip+kern_q8r_w]
     cmp eax, GT_Q8R
     cmove r8, r9
     lea r9, [rip+kern_float_m]

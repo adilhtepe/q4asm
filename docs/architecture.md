@@ -204,7 +204,8 @@ activations per segment:
   for the whole batch**; the kernels for several activations unpack each block of weights
   once ([D18](decisions.md#d18)), and the Q8_0 kernel multiplies each piece of a row with
   up to four activations while it is in the first-level cache
-  ([D24](decisions.md#d24)), the further activations of a batch two at a time in a pass
+  ([D24](decisions.md#d24)), taking the absolute values of the weights once for all of
+  them ([D73](decisions.md#d73)), the further activations of a batch two at a time in a pass
   over the rows in the second-level cache, with a kernel made for rows that are in a
   cache ([D69](decisions.md#d69), [D72](decisions.md#d72)); the rows of a float tensor are unpacked once, a group at a
   time, and each activation is multiplied with the whole group

@@ -2160,3 +2160,39 @@ no difference. A prompt of 17,327 tokens through the server, a run each: 180.8 s
 against 194.3 (95.8 tokens a second). `make check` passes. An independent review
 found no defect; it compared the float operations of `kern_q8r`, `kern_q8r_c` and of
 both activations of `kern_q8r_c2` as expressions taken from the disassembly.
+
+<a id="d73"></a>**D73 - The absolute values once for all activations of the first pass (2026-12-12, the same
+goal).** `kern_q8r_m`, the kernel that multiplies a step of a Q8_0 row with up to four
+activations while it is read from memory ([D24](#d24)), ran the instructions of
+`kern_q8r` for each activation in turn, the absolute values of the weights among them.
+It is the kernel of a token with its drafts, so its arithmetic is what a drafted token
+costs beyond the read of the weights. In the program with the step alone (with the
+prefetches, everything in the first-level cache): 45.7 cycles a step and activation
+with four activations, 45.0 with three, 46.3 with two. `kern_q8r_w` takes the absolute
+values of 16 weights once for all activations and keeps the sums of four blocks
+running for each, as [D72](#d72) does for two: 38.1, 38.7 and 40.6 cycles. The sums of
+an activation, its float operations and their order are those of `kern_q8r`, so the
+results are the same bit for bit.
+
+Rounds in alternation, the order turned every round, against the build of D72. The
+standard workloads, four rounds: drafted code 12,237 million cycles against 12,568
+(-2.6%), with the model's own draft block 14,428 against 14,660 (-1.6%), plain decoding
+-0.3%, the prompt of 2,700 tokens the same (87,838 against 87,885), 100 tokens after
+it -0.6%; the states the same. Generation at the end of three conversations of 65,000
+to 72,000 tokens: with the framework's sampling, four rounds, 39,449 ms against
+40,585 (medians, -2.8%; 38.3 tokens a second), the answers the same; with drafts at
+temperature 0, six rounds, 7,801 against 8,008 (-2.6%, 41.5 tokens a second); without
+drafts, six rounds, 16,070 against 16,164. The new messages of those conversations
+(4,303 tokens): the first three rounds read +1.3%, and four more with both builds
+-0.2%; the runs of either build lie near 47,600 or near 48,300 ms, and all seven give
+48,234 against 48,026 on average, 48,187 against 48,261 by the median: no difference
+(a prompt has four of its 128 activations in this kernel). A prompt of 17,327 tokens
+through the server, a run each: 180.0 s against 181.5.
+
+An independent review found no defect and two things left over, which the adopted
+build does not have: a stored pointer that nothing read, and a frame for 32
+accumulators where four are used; and the kernel now refuses to assemble for more
+than four activations. That build against the one measured above, three rounds:
+drafted code 12,253 and 12,207 (12,694 before), the prompt 87,922 and 87,723 (87,966
+before); long prompts, four rounds, 48,364 and 48,023 ms (48,132 before); the states
+the same; `make check` passes.

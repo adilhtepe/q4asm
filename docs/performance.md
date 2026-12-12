@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D72), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D73), and those
 files own the numbers.
 
 ## Where it stands
@@ -274,6 +274,12 @@ In the order they were made, each kept only after the same checks passed:
     order for each activation. A prompt of 2,700 tokens 5.9% faster, a long prompt in
     a long context 4.2% (88 tokens a second), a prompt of 17,327 tokens in 181 s (96
     tokens a second).
+42. **The same for a token and its drafts** ([D73](decisions.md#d73)). The kernel that
+    multiplies a step of a Q8_0 row with up to four activations while it is read, the
+    kernel of every drafted pass, repeated the work on the weights for each activation.
+    Done once for all of them, a step takes 38 cycles an activation where it took 46.
+    Generation with drafts 2.6% faster (41.5 tokens a second in a long conversation at
+    temperature 0, 38.3 with the framework's sampling).
 
 ## What did not help
 

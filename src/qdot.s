@@ -51,7 +51,7 @@ q_127:      .float 127.0
 # of a pass, 2026-12-09).
 .balign 64
 .skip 36
-.globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_q8r_m, kern_n6, kern_n5, kern_n4
+.globl act_q8, mv_rows, kern_float, kern_q8, kern_q8r, kern_q8r_w, kern_n6, kern_n5, kern_n4
 
 # Quantize a vector to int8 with one scale per block of 32 (the Q8_0 scheme):
 # d = max|x| / 127, q = round(x / d), and the sum of q per block.  rsi = x, rcx = n
@@ -631,120 +631,7 @@ kern_q8r:
     jb 1b
     ret
 
-# Rearranged Q8_0 rows for a segment with several activations.  kern_q8r run once per
-# activation reads the rows of a thread's part once from memory and then again from
-# whatever cache still holds them, and that second reading is not hidden behind the wait
-# for memory.  Here every step of eight blocks is done for each activation in turn while
-# its 256 weights are in the first-level cache, with the instructions of kern_q8r in their
-# order per activation, so the results are the same bit for bit.
-# rbp = view (SEG_W is read), r12 = first row, r13 = end row, r10 = the pairs of the
-# segment (32 bytes each: y, q, d, bs), r11 = their number (2 .. 32; mv_rows gives it at
-# most Q8M_G).  May clobber every register except rbp, r13 and rsp.
-.equ Q8M_ACC, 0                     # one float vector of 8 per activation
-.equ Q8M_PAIRS, 1024
-.equ Q8M_NP, 1032
-.equ Q8M_NSTEP, 1040
-.equ Q8M_FRAME, 1048
-.macro Q8M_BLK dst, off
-    vmovdqu xmm1, [r8+\off]
-    vpsignb xmm1, xmm1, [r11+\off]
-    vpabsb xmm2, [r11+\off]
-    vpmaddubsw xmm2, xmm2, xmm1
-    vpmaddwd xmm2, xmm2, xmm7
-    vmovdqu xmm1, [r8+\off+16]
-    vpsignb xmm1, xmm1, [r11+\off+16]
-    vpabsb xmm3, [r11+\off+16]
-    vpmaddubsw xmm3, xmm3, xmm1
-    vpmaddwd xmm3, xmm3, xmm7
-    vpaddd \dst, xmm2, xmm3
-.endm
-kern_q8r_m:
-    sub rsp, Q8M_FRAME
-    mov [rsp+Q8M_PAIRS], r10
-    mov [rsp+Q8M_NP], r11
-    mov r14, [rip+mv_rb]
-    imul r14, r12
-    add r14, [rbp+SEG_W]
-    mov rbx, [rip+mv_nin]
-    shr rbx, 5                      # blocks of a row
-    mov rax, rbx
-    shr rax, 3
-    mov [rsp+Q8M_NSTEP], rax
-    vmovdqa xmm7, [rip+q_ones]
-1:  vxorps ymm0, ymm0, ymm0         # a row: clear the accumulators
-    mov rcx, [rsp+Q8M_NP]
-    lea r15, [rsp+Q8M_ACC]
-0:  vmovups [r15], ymm0
-    add r15, 32
-    dec rcx
-    jnz 0b
-    mov r10, r14                    # scales of the row
-    lea r11, [r14+rbx*2]            # its values
-    xor edi, edi
-2:  vcvtph2ps ymm5, xmmword ptr [r10]
-    prefetcht0 [r11+PF_D]           # the hardware stream stops at every 4 KiB page
-    prefetcht0 [r11+PF_D+64]
-    prefetcht0 [r11+PF_D+128]
-    prefetcht0 [r11+PF_D+192]
-    mov r9, [rsp+Q8M_PAIRS]
-    mov rcx, [rsp+Q8M_NP]
-    lea r15, [rsp+Q8M_ACC]
-3:  mov r8, rdi                     # an activation: q and d of this step
-    shl r8, 8
-    add r8, [r9+8]
-    mov rax, rdi
-    shl rax, 5
-    add rax, [r9+16]
-    vmulps ymm6, ymm5, [rax]        # weight scale * activation scale, eight blocks
-    Q8M_BLK xmm8, 0
-    Q8M_BLK xmm9, 32
-    Q8M_BLK xmm10, 64
-    Q8M_BLK xmm11, 96
-    Q8M_BLK xmm12, 128
-    Q8M_BLK xmm13, 160
-    Q8M_BLK xmm14, 192
-    Q8M_BLK xmm15, 224
-    vpaddd xmm8, xmm8, xmm9
-    vpaddd xmm10, xmm10, xmm11
-    vpaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
-    vpaddd xmm12, xmm12, xmm13
-    vpaddd xmm14, xmm14, xmm15
-    vpaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
-    vinsertf128 ymm8, ymm8, xmm12, 1
-    vcvtdq2ps ymm8, ymm8
-    vmulps ymm8, ymm8, ymm6
-    vmovups ymm0, [r15]
-    vaddps ymm0, ymm0, ymm8
-    vmovups [r15], ymm0
-    add r9, 32
-    add r15, 32
-    dec rcx
-    jnz 3b
-    add r10, 16
-    add r11, 256
-    inc rdi
-    cmp rdi, [rsp+Q8M_NSTEP]
-    jb 2b
-    mov r9, [rsp+Q8M_PAIRS]         # sums of the row to the results
-    mov rcx, [rsp+Q8M_NP]
-    lea r15, [rsp+Q8M_ACC]
-0:  vmovups ymm0, [r15]
-    vextractf128 xmm1, ymm0, 1
-    vaddps xmm0, xmm0, xmm1
-    vhaddps xmm0, xmm0, xmm0
-    vhaddps xmm0, xmm0, xmm0
-    mov rax, [r9]
-    vmovss [rax+r12*4], xmm0
-    add r9, 32
-    add r15, 32
-    dec rcx
-    jnz 0b
-    add r14, [rip+mv_rb]
-    inc r12
-    cmp r12, r13
-    jb 1b
-    add rsp, Q8M_FRAME
-    ret
+.skip 924, 0xcc                     # where kern_q8r_m was (now kern_q8r_w, at the end): keeps the code after it in its place
 
 # Lossy 6-bit rows (GT_N6): all f16 block scales of the row, then per block of 32
 # values 16 bytes of low nibbles (value j and value j + 16), then the high bits.
@@ -2817,4 +2704,142 @@ kern_q8r_c2:
     cmp r12, r13
     jb 1b
     ret
-.skip 7, 0xcc
+# Rearranged Q8_0 rows for a segment with several activations.  kern_q8r run once per
+# activation reads the rows of a thread's part once from memory and then again from
+# whatever cache still holds them, and that second reading is not hidden behind the wait
+# for memory.  Here every step of eight blocks is done for all activations while its 256
+# weights are in the first-level cache.  The absolute values of 16 weights are taken once
+# for all of them (a step follows the number of its instructions, D72), and the sums of
+# four blocks are kept running for each activation; the sums of an activation, its float
+# operations and their order are those of kern_q8r, so the results are the same bit for bit.
+# rbp = view (SEG_W is read), r12 = first row, r13 = end row, r10 = the pairs of the
+# segment (32 bytes each: y, q, d, bs), r11 = their number (2 .. Q8M_G; Q8M_G is at most
+# 4).  May clobber every register except rbp, r13 and rsp.
+.if Q8M_G > 4
+.error "kern_q8r_w takes at most four activations"
+.endif
+.equ Q8M_ACC, 0                     # one float vector of 8 per activation
+.equ Q8M_NP, 128
+.equ Q8M_NSTEP, 136                 # steps of a row times 32 (the bytes of activation scales a step)
+.equ Q8M_FRAME, 152
+.macro Q8W_ACT q, off, g, first     # an activation (its values at q) against 16 weights with their
+    vmovdqu xmm3, [\q+\off]         # absolute values in xmm2; g = its sums of four blocks
+    vpsignb xmm3, xmm3, [r11+\off]
+    vpmaddubsw xmm3, xmm2, xmm3
+    .if \first
+    vpmaddwd \g, xmm3, xmm7
+    .else
+    vpmaddwd xmm3, xmm3, xmm7
+    vpaddd \g, \g, xmm3
+    .endif
+.endm
+.macro Q8W_HALF off, first, np, g0, g1, g2, g3
+    vpabsb xmm2, [r11+\off]
+    Q8W_ACT r8, \off, \g0, \first
+    Q8W_ACT rsi, \off, \g1, \first
+    .if \np > 2
+    Q8W_ACT rdx, \off, \g2, \first
+    .endif
+    .if \np > 3
+    Q8W_ACT rcx, \off, \g3, \first
+    .endif
+.endm
+.macro Q8W_TAIL a, lo, hi           # the float part of activation a: its sums of blocks 0..3 and 4..7
+    mov rax, [r9+16+32*\a]
+    vmulps ymm1, ymm5, [rax+rdi]    # weight scale * activation scale, eight blocks
+    vinsertf128 ymm0, \lo, \hi, 1
+    vcvtdq2ps ymm0, ymm0
+    vmulps ymm0, ymm0, ymm1
+    vmovups ymm1, [rsp+Q8M_ACC+32*\a]
+    vaddps ymm1, ymm1, ymm0
+    vmovups [rsp+Q8M_ACC+32*\a], ymm1
+.endm
+.macro Q8W_STEP np                  # a step of 256 weights with np activations
+    vcvtph2ps ymm5, xmmword ptr [r10]
+    prefetcht0 [r11+PF_D]           # the hardware stream stops at every 4 KiB page
+    prefetcht0 [r11+PF_D+64]
+    prefetcht0 [r11+PF_D+128]
+    prefetcht0 [r11+PF_D+192]
+    Q8W_HALF 0, 1, \np, xmm8, xmm10, xmm12, xmm14
+    .irp off, 16, 32, 48, 64, 80, 96, 112
+    Q8W_HALF \off, 0, \np, xmm8, xmm10, xmm12, xmm14
+    .endr
+    Q8W_HALF 128, 1, \np, xmm9, xmm11, xmm13, xmm15
+    .irp off, 144, 160, 176, 192, 208, 224, 240
+    Q8W_HALF \off, 0, \np, xmm9, xmm11, xmm13, xmm15
+    .endr
+    Q8W_TAIL 0, ymm8, xmm9
+    Q8W_TAIL 1, ymm10, xmm11
+    add r8, 256
+    add rsi, 256
+    .if \np > 2
+    Q8W_TAIL 2, ymm12, xmm13
+    add rdx, 256
+    .endif
+    .if \np > 3
+    Q8W_TAIL 3, ymm14, xmm15
+    add rcx, 256
+    .endif
+    add r10, 16
+    add r11, 256
+    add rdi, 32
+    cmp rdi, [rsp+Q8M_NSTEP]
+.endm
+kern_q8r_w:
+    sub rsp, Q8M_FRAME
+    mov [rsp+Q8M_NP], r11
+    mov r9, r10                     # the pairs
+    mov r14, [rip+mv_rb]
+    imul r14, r12
+    add r14, [rbp+SEG_W]
+    mov rbx, [rip+mv_nin]
+    shr rbx, 5                      # blocks of a row
+    lea rax, [rbx*4]
+    mov [rsp+Q8M_NSTEP], rax
+    vmovdqa xmm7, [rip+q_ones]
+1:  vxorps ymm0, ymm0, ymm0         # a row: clear the accumulators
+    mov rcx, [rsp+Q8M_NP]
+    lea r15, [rsp+Q8M_ACC]
+0:  vmovups [r15], ymm0
+    add r15, 32
+    dec rcx
+    jnz 0b
+    mov r10, r14                    # scales of the row
+    lea r11, [r14+rbx*2]            # its values
+    xor edi, edi
+    mov r8, [r9+8]                  # the values of the activations
+    mov rsi, [r9+40]
+    cmp qword ptr [rsp+Q8M_NP], 3
+    jb 2f
+    mov rdx, [r9+72]
+    je 3f
+    mov rcx, [r9+104]
+4:  Q8W_STEP 4
+    jb 4b
+    jmp 5f
+3:  Q8W_STEP 3
+    jb 3b
+    jmp 5f
+2:  Q8W_STEP 2
+    jb 2b
+5:  mov r15, r9                     # sums of the row to the results
+    mov rcx, [rsp+Q8M_NP]
+    lea rdx, [rsp+Q8M_ACC]
+0:  vmovups ymm0, [rdx]
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    mov rax, [r15]
+    vmovss [rax+r12*4], xmm0
+    add r15, 32
+    add rdx, 32
+    dec rcx
+    jnz 0b
+    add r14, [rip+mv_rb]
+    inc r12
+    cmp r12, r13
+    jb 1b
+    add rsp, Q8M_FRAME
+    ret
+.skip 78, 0xcc
