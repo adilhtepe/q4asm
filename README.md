@@ -26,9 +26,9 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 
 | Request (generation, tokens per second) | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 | 57.3 |
-| New code | 16.3 | 33.4 |
-| Turkish prose | 15.4 | 29.3 |
+| A 430-token file written again with one name changed | 23.3 | 67.3 |
+| New code | 16.3 | 34.6 |
+| Turkish prose | 15.4 | 28.5 |
 | A task the server did before, in a new conversation | | 38.2 |
 | The next answer in a conversation of 65,000 to 72,000 tokens | | 41.5 |
 | Prompt processing | 32 to 46 | 53 to 97 |

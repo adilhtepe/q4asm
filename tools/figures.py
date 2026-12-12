@@ -95,14 +95,14 @@ def overview():
 def speed():
     s = Svg(960, 400, "Generation speed: q4asm and llama.cpp")
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
-    rows = [("A file written again with one change", 23.3, 57.3),
-            ("New code", 16.3, 33.4),
-            ("Turkish prose", 15.4, 29.3)]
+    rows = [("A file written again with one change", 23.3, 67.3),
+            ("New code", 16.3, 34.6),
+            ("Turkish prose", 15.4, 28.5)]
     x0, x1 = 300, 900
 
     def sx(v):
-        return x0 + (x1 - x0) * v / 50
-    for v in range(0, 51, 10):
+        return x0 + (x1 - x0) * v / 70
+    for v in range(0, 71, 10):
         s.line(sx(v), 62, sx(v), 300, LINE, False, None, 1)
         s.text(sx(v), 318, str(v), 12, MUTED, "middle")
     for i, (name, a, b) in enumerate(rows):
@@ -118,7 +118,7 @@ def speed():
     s.text(320, 352, "llama.cpp server (with its own speculative decoding)", 12.5, MUTED)
     s.rect(640, 340, 14, 14, BLUE, rx=2)
     s.text(660, 352, "q4asm", 12.5, MUTED)
-    s.text(30, 382, "Three requests through the HTTP endpoint, temperature 0, 24 threads. llama.cpp measured 2026-12-07, q4asm 2026-12-08.", 12, MUTED)
+    s.text(30, 382, "Three requests through the HTTP endpoint, temperature 0, 24 threads. llama.cpp measured 2026-12-07, q4asm 2026-12-12.", 12, MUTED)
     s.save("speed")
 
 

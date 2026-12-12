@@ -11,18 +11,18 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 57.1 |
-| New code | 16.3 | 33.4 |
-| Turkish prose | 15.4 | 28.9 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 67.3 |
+| New code | 16.3 | 34.6 |
+| Turkish prose | 15.4 | 28.5 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
-| A request asked again | | 56.1 |
+| A request asked again | | 67 to 71 |
 | Prompt processing | 32 to 46 | 53 to 97 |
 | A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D74](decisions.md#d74)) | | 179 s (97 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 28 to 33, and at 38 when the server generated similar
+second and more. New text runs at 28 to 35, and at 38 when the server generated similar
 text before, in any conversation ([D32](decisions.md#d32)).
 
 ## The limit is the memory bus
@@ -34,7 +34,7 @@ threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 
 - 31 passes a second is the bound for plain decoding. The engine makes 22.
 - With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
-  tokens per second. The engine makes 28 to 33.
+  tokens per second. The engine makes 28 to 35.
 - The owner's wish of 40 tokens per second is therefore the ceiling of this server for
   new text with these weights, not a reachable speed; it is passed where text repeats its
   context.
