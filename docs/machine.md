@@ -227,6 +227,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   ([D74](decisions.md#d74)): a new message at the end of the framework's long
   conversations another 2.4% faster (92 tokens per second), a prompt of 17,327 tokens
   in 179 s (97 tokens per second).
+  Since build b07e348 the passes over cached Q8_0 rows take four activations
+  ([D75](decisions.md#d75)): a new message at the end of those conversations another
+  0.8 to 1.0% faster, a prompt of 17,327 tokens in 174 s (99.5 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
