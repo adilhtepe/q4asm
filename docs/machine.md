@@ -193,6 +193,12 @@ tokens it keeps (up to four), and uses no processor time between requests.
   converted once and two heads a pass ([D67](decisions.md#d67)): such a message
   another 2.1% faster (78 tokens per second), generation in those conversations 0.7%
   (35.3 tokens per second with the framework's sampling; 38.4 at temperature 0).
+  Since build 6ccb6b2 the private copy of the Q8_0 rows holds the values of every four
+  blocks interleaved, and the sums of the blocks need no horizontal adds
+  ([D68](decisions.md#d68)): such a message another 2.2% faster (79.5 tokens per
+  second), generation in those conversations 0.9% (35.8 tokens per second with the
+  framework's sampling; 38.6 at temperature 0), a prompt of 17,327 tokens in 210 s
+  (83 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
