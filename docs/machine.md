@@ -219,6 +219,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   (88 tokens per second), generation in those conversations 1.3% (37.1 tokens per
   second with the framework's sampling; 40.4 at temperature 0), a prompt of 17,327
   tokens in 181 s (96 tokens per second).
+  Since build 80f01a7 the Q8_0 kernel of a token and its drafts takes the absolute
+  values of the weights once for all of them ([D73](decisions.md#d73)): generation in
+  those conversations 2.8% faster (38.3 tokens per second with the framework's
+  sampling; 41.5 at temperature 0).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
