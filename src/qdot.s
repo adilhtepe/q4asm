@@ -1493,9 +1493,7 @@ act_q8k:
     or r11, rdi
     vmovq xmm2, r11
     vpmovzxbw xmm2, xmm2
-    vmovdqu xmm3, [r10]
-    vphaddw xmm3, xmm3, [r10+16]    # activation sums per 32
-    vpmaddwd xmm3, xmm3, xmm2
+    vpmaddwd xmm3, xmm2, [r10]      # activation sums per 32 (act_q8kp)
     vcvtdq2ps xmm3, xmm3
     movzx eax, word ptr [r14+2]
     vmovd xmm5, eax
@@ -1556,7 +1554,7 @@ kern_q4k:
     cmp r12, r13
     jb 1b
     ret
-.skip 56, 0xcc
+.skip 66, 0xcc
 
 # Q5_K weights (176 bytes per 256: d, dmin, 12 scale bytes, 32 high-bit bytes,
 # 128 nibble bytes).
@@ -1624,7 +1622,7 @@ kern_q5k:
     cmp r12, r13
     jb 1b
     ret
-.skip 56, 0xcc
+.skip 66, 0xcc
 
 # One 16-element piece of a Q6_K block; with the second piece of a pair:
 # xmm6 += scale_(j-1) * sum(q * x) of the first + scale_j * sum(q * x) of the second.
@@ -1777,11 +1775,11 @@ kern_q6k:
 # segment (32 bytes each: y, q, d, bs), r11 = their number (1 .. 32).
 # They may clobber every register except rbp, r13 and rsp.
 .equ KM_TMP, 0                      # 256 unpacked weights of the block
-.equ KM_SCL, 256                    # its scales, one vector of 8 words per 16 or 32 weights
+.equ KM_SCL, 256                    # the scales of every two sub-blocks, a vector of 8 words (two scales in turn)
+.equ KM_D4, 384                     # d of the block four times, then (Q4_K, Q5_K) dmin four times
 .equ KM_ACC, 512                    # one float vector per activation
-.equ KM_V1, 1024                    # Q6_K: scales 0..7 as words; Q4_K, Q5_K: the mins
-.equ KM_V2, 1040                    # Q6_K: scales 8..15
-.equ KM_D, 1056                     # d of the block, then dmin
+.equ KM_V1, 1024                    # Q6_K: -32 times scales 0..7 as words; Q4_K, Q5_K: the mins
+.equ KM_V2, 1040                    # Q6_K: -32 times scales 8..15
 .equ KM_PAIRS, 1064
 .equ KM_NP, 1072
 .equ KM_NBLK, 1080
@@ -1811,19 +1809,21 @@ kern_q6k:
     xor ebx, ebx
 .endm
 
-.macro KM_PAIRS_BEGIN               # r9 = pair, rcx = pairs left, r15 = its accumulator
-    mov r9, [rsp+KM_PAIRS]
+.macro KM_PAIRS_BEGIN               # r9 = pair, rcx = pairs left, r15 = its accumulator,
+    mov r9, [rsp+KM_PAIRS]          # r8 and r10 = where this block's q and bs lie in an activation
     mov rcx, [rsp+KM_NP]
     lea r15, [rsp+KM_ACC]
+    mov r8, rbx
+    shl r8, 8
+    mov r10, rbx
+    shl r10, 5
 .endm
 
 .macro KM_PAIR_PTRS                 # rsi = q, rdx = bs of this block; rdi = d of the pair
-    mov rsi, rbx
-    shl rsi, 8
-    add rsi, [r9+8]
-    mov rdx, rbx
-    shl rdx, 5
-    add rdx, [r9+24]
+    mov rsi, [r9+8]
+    add rsi, r8
+    mov rdx, [r9+24]
+    add rdx, r10
     mov rdi, [r9+16]
 .endm
 
@@ -1887,11 +1887,13 @@ kern_q6k:
     movzx eax, word ptr [r14]
     vmovd xmm4, eax
     vcvtph2ps xmm4, xmm4
-    vmovss [rsp+KM_D], xmm4
+    vshufps xmm4, xmm4, xmm4, 0
+    vmovups [rsp+KM_D4], xmm4
     movzx eax, word ptr [r14+2]
     vmovd xmm5, eax
     vcvtph2ps xmm5, xmm5
-    vmovss [rsp+KM_D+4], xmm5
+    vshufps xmm5, xmm5, xmm5, 0
+    vmovups [rsp+KM_D4+16], xmm5
 .endm
 
 # One activation against the unpacked Q4_K / Q5_K block, in the order of the single kernel:
@@ -1914,13 +1916,11 @@ kern_q6k:
 .macro KM45_PAIR
     KM_PAIR_PTRS
     vmovups xmm0, [r15]
-    vmovdqu xmm3, [rdx]
-    vphaddw xmm3, xmm3, [rdx+16]
-    vpmaddwd xmm3, xmm3, [rsp+KM_V1]
+    vmovdqu xmm3, [rsp+KM_V1]
+    vpmaddwd xmm3, xmm3, [rdx]      # the mins times the sums of the activation per 32
     vcvtdq2ps xmm3, xmm3
-    vmovss xmm5, [rsp+KM_D+4]
-    vmulss xmm5, xmm5, [rdi+rbx*4]
-    vshufps xmm5, xmm5, xmm5, 0
+    vbroadcastss xmm4, dword ptr [rdi+rbx*4]    # the scale of the activation for this block
+    vmulps xmm5, xmm4, [rsp+KM_D4+16]
     vmulps xmm3, xmm3, xmm5
     vsubps xmm0, xmm0, xmm3
     vpxor xmm6, xmm6, xmm6
@@ -1955,9 +1955,7 @@ kern_q6k:
     vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
     vpaddd xmm6, xmm6, xmm10
     .endr
-    vmovss xmm12, [rsp+KM_D]
-    vmulss xmm12, xmm12, [rdi+rbx*4]
-    vshufps xmm12, xmm12, xmm12, 0
+    vmulps xmm12, xmm4, [rsp+KM_D4]
     vmovdqa xmm7, xmm6
     vmovaps xmm13, xmm0
     add r9, 32
@@ -2000,7 +1998,7 @@ kern_q4k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 64, 0xcc
+.skip 69, 0xcc
 
 kern_q5k_m:
     KM_ENTER
@@ -2058,7 +2056,7 @@ kern_q5k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 64, 0xcc
+.skip 69, 0xcc
 
 # One 16-weight piece of a Q6_K block to the unpacked bytes: low 4 bits from lsrc (its high
 # nibbles when lsh is 4), the 2 high bits from hsrc shifted right by hsh.
@@ -2098,8 +2096,13 @@ kern_q6k_m:
     prefetcht0 [r14+PF_K+192]
     vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
     vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
-    vmovdqu [rsp+KM_V1], xmm1
-    vmovdqu [rsp+KM_V2], xmm2
+    vpxor xmm4, xmm4, xmm4          # for the offset term: -32 times the scales
+    vpsllw xmm3, xmm1, 5
+    vpsubw xmm3, xmm4, xmm3
+    vmovdqu [rsp+KM_V1], xmm3
+    vpsllw xmm3, xmm2, 5
+    vpsubw xmm3, xmm4, xmm3
+    vmovdqu [rsp+KM_V2], xmm3
     .irp j, 0, 1, 2, 3
     vpshufb xmm3, xmm1, [rip+k_bw2+16*\j]
     vmovdqu [rsp+KM_SCL+16*\j], xmm3
@@ -2109,7 +2112,8 @@ kern_q6k_m:
     movzx eax, word ptr [r14+208]
     vmovd xmm5, eax
     vcvtph2ps xmm5, xmm5
-    vmovss [rsp+KM_D], xmm5
+    vshufps xmm5, xmm5, xmm5, 0
+    vmovups [rsp+KM_D4], xmm5
     .irp h, 0, 1
     vmovdqu xmm3, [r14+128+32*\h]           # high bits for elements l = 0..15
     vmovdqu xmm4, [r14+144+32*\h]           # l = 16..31
@@ -2130,14 +2134,11 @@ kern_q6k_m:
     vpxor xmm8, xmm8, xmm8                  # no pair before the first
     vxorps xmm9, xmm9, xmm9
 3:  KM_PAIR_PTRS
-    vmovdqu xmm6, [rsp+KM_V1]               # offset term: -32 * sum(scale_j * bsum_j)
+    vmovdqu xmm6, [rsp+KM_V1]               # offset term: sum(-32 * scale_j * bsum_j)
     vmovdqu xmm7, [rsp+KM_V2]
     vpmaddwd xmm6, xmm6, [rdx]
     vpmaddwd xmm7, xmm7, [rdx+16]
     vpaddd xmm6, xmm6, xmm7
-    vpslld xmm6, xmm6, 5
-    vpxor xmm7, xmm7, xmm7
-    vpsubd xmm6, xmm7, xmm6
     .irp j, 0, 1, 2, 3
     vmovdqu xmm10, [rsp+KM_TMP+32*\j]
     vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
@@ -2157,9 +2158,8 @@ kern_q6k_m:
     vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
     vpaddd xmm6, xmm6, xmm10
     .endr
-    vmovss xmm9, [rsp+KM_D]
-    vmulss xmm9, xmm9, [rdi+rbx*4]
-    vshufps xmm9, xmm9, xmm9, 0
+    vbroadcastss xmm9, dword ptr [rdi+rbx*4]
+    vmulps xmm9, xmm9, [rsp+KM_D4]
     vmovdqa xmm8, xmm6
     add r9, 32
     add r15, 16
@@ -2175,7 +2175,7 @@ kern_q6k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 162, 0xcc
+.skip 147, 0xcc
 
 # kern_q8r for rows that are in a cache (the passes of a batch after the first over a
 # chunk).  A step of kern_q8r is as long as the results of its last multiply take to
@@ -2486,7 +2486,8 @@ k_perm:
     add rsp, 256
     ret
 
-# act_q8k for the private K blocks: the values in the order of their weights.  Same
+# act_q8k for the private K blocks: the values in the order of their weights, and for
+# Q4_K and Q5_K the sums of every 32 values where act_q8k leaves those of every 16.  Same
 # arguments (rsi = x, rcx = n, rdi = q, rdx = scales, r8 = sums); clobbers what act_q8k
 # clobbers.
 .macro AK_WEAVE a, b, off
@@ -2502,11 +2503,21 @@ k_perm:
 act_q8kp:
     push rdi
     push rcx
+    push r8
     call act_q8k
+    pop r8
     pop rcx
     pop rdi
     cmp qword ptr [rip+mv_type], GT_Q6KP
     je 2f
+    mov rax, rcx
+    shr rax, 8
+0:  vmovdqu xmm0, [r8]              # Q4_K, Q5_K: the sums per 32 in place of the first 8 per 16
+    vphaddw xmm0, xmm0, [r8+16]
+    vmovdqu [r8], xmm0
+    add r8, 32
+    dec rax
+    jnz 0b
     shr rcx, 6
 1:  vmovdqu xmm0, [rdi]
     vmovdqu xmm1, [rdi+16]
@@ -2526,3 +2537,4 @@ act_q8kp:
     dec rcx
     jnz 3b
     ret
+.skip 220, 0xcc

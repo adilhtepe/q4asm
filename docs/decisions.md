@@ -2079,3 +2079,41 @@ longer by anything that shows (6.2 s against 6.6 for 20 tokens from the page cac
 `make check` passes. An independent review of the change found no defect in the
 kernels, the permutation or the bounds; it modelled `k_perm`, `act_q8kp` and the sums
 of the six kernels in Python for 3,000 blocks a format.
+
+<a id="d71"></a>**D71 - Fewer instructions around the products of the K kernels (2026-12-12, the same
+goal).** With the weights of a half loaded once into a register instead of twice as
+an operand (one load fewer, one instruction more), the Q8_0 step alone takes 56
+cycles where it took 47, and with the float part late 46 to 48 against 44.7: these
+steps are bound by the number of their instructions, about 2.2 to 2.4 a cycle, more
+than by any port ([D68](#d68) to [D70](#d70) each took instructions away or moved
+them). So the instructions of a pair of the K kernels that are not products were
+counted and cut, in the program with the pair alone 29.5 cycles against 32.0:
+
+- the min term of Q4_K and Q5_K multiplies the mins with the sums of the activation
+  per 32 values; `act_q8k` leaves sums per 16, and every pair added them up with a
+  `vphaddw`. `act_q8kp` now stores the sums per 32 (the same `vphaddw`, once an
+  activation), and the single kernels read them too;
+- the two scales of a pair (d and dmin of the block times the scale of the
+  activation) were two scalar multiplies with a shuffle each; now the activation's
+  scale is broadcast by its load and multiplied with d and dmin kept four times each;
+- the offset term of Q6_K (-32 times the sum of scale times activation sum) had a
+  shift and a subtraction after its two multiplies; the head of a block now stores
+  -32 times the scales;
+- where a block's part of an activation lies is computed once a block, not for every
+  pair.
+
+Every product and sum is the same number as before (the float multiplies have their
+two operands exchanged), so the results are the same bit for bit.
+
+Rounds in alternation, the order turned every round, against the build of D70. The
+standard workloads, three rounds: the prompt 93,692 million cycles against 94,957
+(-1.3%), 100 tokens after it -1.6%, drafted code and plain decoding -0.25% each; the
+states the same. A new message of 4,299 tokens at the end of three conversations of
+65,000 to 72,000 tokens, three rounds: 51,015 / 51,032 / 51,418 ms against 51,435 /
+51,316 / 52,084 (-0.9%, 84.0 tokens a second); the feed-forward half 47.7 thousand
+million cycles against 49.1. Generation in those contexts: with the framework's
+sampling 40,923 ms against 40,919 (medians of three), the answers the same; at
+temperature 0 without drafts 16,007 against 16,236; with drafts, four rounds, 8,074
+against 8,110 (40.1 tokens a second). A prompt of 17,327 tokens through the server:
+194.0 s (the run of the build before beside it was disturbed, 207.5 s; it had taken
+193.5 in D70's run, so nothing shows there). `make check` passes.

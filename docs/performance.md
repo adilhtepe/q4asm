@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D70), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D71), and those
 files own the numbers.
 
 ## Where it stands
@@ -258,6 +258,14 @@ In the order they were made, each kept only after the same checks passed:
     in a long context 2.5% (84 tokens a second), generation with drafts 1.4 to 1.9%
     (39.8 tokens a second in a long conversation), a prompt of 17,327 tokens in 194 s
     (90 tokens a second).
+40. **Fewer instructions around the K products** ([D71](decisions.md#d71)). These
+    steps follow the number of their instructions more than any port: the Q8_0 step
+    gets slower with one load fewer and one instruction more. So what a pair of the K
+    kernels does beside its products was cut: the activation's sums per 32 stored
+    once instead of added up in every pair, the two scales of a pair from one
+    broadcast and two packed multiplies, the offset of Q6_K from scales stored times
+    -32, the place of a block in an activation computed once a block. A prompt of
+    2,700 tokens 1.3% faster, a long prompt in a long context 0.9%.
 
 ## What did not help
 
