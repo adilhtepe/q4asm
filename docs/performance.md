@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D74), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D75), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.5 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 67 to 71 |
-| Prompt processing | 32 to 46 | 53 to 97 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D74](decisions.md#d74)) | | 179 s (97 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 99 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D75](decisions.md#d75)) | | 174 s (99 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -286,6 +286,11 @@ In the order they were made, each kept only after the same checks passed:
     instructions for 64 weights and two activations where there were 26. A prompt of
     2,700 tokens 2.9% faster, a long prompt in a long context 2.4% (92 tokens a
     second), a prompt of 17,327 tokens in 179 s (97 tokens a second).
+44. **Four activations a pass over cached Q8_0 rows** ([D75](decisions.md#d75)). The
+    passes after the first over the Q8_0 rows of a thread, in the cache by then, took
+    two activations each; with four, what depends on the weights alone is done once for
+    four. A prompt of 2,700 tokens 1.2% faster, a long prompt in a long context 0.8 to
+    1.0%, a prompt of 17,327 tokens in 174 s (99.5 tokens a second).
 
 ## What did not help
 

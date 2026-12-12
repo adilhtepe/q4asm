@@ -2227,3 +2227,40 @@ temperature 0, six rounds, 7,798 against 7,892 (-1.2%); without drafts 16,158 ag
 16,169. A prompt of 17,327 tokens through the server: 178.5 s (97.0 tokens a second);
 the run of the build before beside it was disturbed (199.3 s; it had taken 180.0 in
 D73's run). `make check` passes. An independent review found no defect.
+
+<a id="d75"></a>**D75 - Four activations a pass over cached Q8_0 rows (2026-12-12, the same goal).** Of a
+prompt of 2,700 tokens 48% of the cycles are in the Q8_0 products, nearly all of them
+in the passes over rows that are in the cache, which took two activations each
+([D72](#d72)). With four the absolute values of 16 weights are taken once for four
+activations, as in the kernel of the first pass ([D73](#d73)); the values of an
+activation are addressed by the step, so no pointer is advanced for each; its scales are
+reached through a register of their own, and its accumulator is an operand of the
+addition: 357 instructions a step for four activations where two took 189. The float
+part stays at the end of the step: with four activations the sums of the first are
+ready long before the step ends, and computing it one step late ([D69](#d69)) gained
+nothing in the program with the step alone (37.5 cycles a step and activation with it
+at the end, 38.2 late, 38.7 for two activations a pass, 41.8 for one). Two or three
+activations that are left over take the kernel for two and the kernel for one as
+before.
+
+The sums of an activation, its float operations and their order are those of the
+other Q8_0 kernels, so the results are the same bit for bit. One operation has its
+operands the other way round: the product is added to the accumulator as its first
+operand, since only the second can be read from memory. A sum of floats does not depend
+on that order, except when both are NaN: then the NaN that is kept may differ in sign
+or payload. A row whose sum is NaN is lost either way, and none occurs in the
+model's runs: the states are the same.
+
+Rounds in alternation, the order turned every round, against the build of D74. The
+standard workloads, three rounds: the prompt of 2,700 tokens 85,430 million cycles
+against 86,427 (-1.2%), 100 tokens after it -0.9%, drafted code and plain decoding
+-0.2%; the states the same. A new message of 4,303 tokens at the end of three
+conversations of 65,000 to 72,000 tokens, six rounds: 47,096 ms against 47,488 on
+average, 47,099 against 47,597 by the median (-0.8% and -1.0%). Generation in those
+contexts, which does not run this kernel: with the framework's sampling, four rounds,
+40,545 ms against 40,485 (medians), the answers the same; with drafts at temperature
+0, six rounds, 7,846 against 7,827; without drafts 16,319 against 16,339. A prompt of
+17,327 tokens through the server, a run each: 174.2 s against 185.9 (99.5 tokens a
+second; 178.5 s in D74's own run). `make check` passes. An independent review found
+no defect; it pointed out the order of the addition above and a comment that still
+described the passes two at a time, now corrected.
