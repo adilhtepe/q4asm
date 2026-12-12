@@ -223,6 +223,10 @@ tokens it keeps (up to four), and uses no processor time between requests.
   values of the weights once for all of them ([D73](decisions.md#d73)): generation in
   those conversations 2.8% faster (38.3 tokens per second with the framework's
   sampling; 41.5 at temperature 0).
+  Since build b0a143d the K kernels take two activations a step
+  ([D74](decisions.md#d74)): a new message at the end of the framework's long
+  conversations another 2.4% faster (92 tokens per second), a prompt of 17,327 tokens
+  in 179 s (97 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
