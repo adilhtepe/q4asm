@@ -53,7 +53,7 @@ therefore computed in the middle of the next step, and nothing is prefetched
 ([D69](decisions.md#d69)). What then bounds such a step is the number of its
 instructions, a little over two a cycle, so those rows are multiplied with two
 activations a pass, which share what depends on the weights alone
-([D71](decisions.md#d71), [D72](decisions.md#d72)). The kernels of the K formats, with a block of weights
+([D71](decisions.md#d71) to [D74](decisions.md#d74)). The kernels of the K formats, with a block of weights
 unpacked once for all activations, are bound by the multiplier itself, so there the
 count of multiplies was cut: five for 64 weights where there were six
 ([D70](decisions.md#d70)). A float kernel would do no better: 8 products per multiply

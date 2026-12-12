@@ -2196,3 +2196,34 @@ than four activations. That build against the one measured above, three rounds:
 drafted code 12,253 and 12,207 (12,694 before), the prompt 87,922 and 87,723 (87,966
 before); long prompts, four rounds, 48,364 and 48,023 ms (48,132 before); the states
 the same; `make check` passes.
+
+<a id="d74"></a>**D74 - Two activations a step in the K kernels (2026-12-12, the same goal).** The kernels
+of the experts unpack a block of weights once and then multiplied it with each
+activation of the segment alone; every activation loaded the 16 unpacked vectors again.
+With two activations a step a vector is loaded once and multiplied with both
+([D72](#d72) for the K formats): 22 instructions for 64 weights and two activations
+where there were 26. The float parts of the two (the min term off the accumulator,
+the sums to floats, times the scale, to the accumulator) are computed in the middle of
+the next step ([D69](#d69)); the min term had been taken at the start of an
+activation's work and now waits there as well, since the registers do not hold what
+two activations carry from one step to the next besides. An activation that is left
+over when their number is odd is done alone, its float part at once. In the program
+with the pair alone: 26.9 cycles a pair against 29.1 (28.1 without the
+late float parts); the multiplier alone would allow 25.
+
+For each activation the integer sums of a block, the float operations and their order
+are what they were, so the results are the same bit for bit.
+
+Rounds in alternation, the order turned every round, against the build of D73. The
+standard workloads, three rounds: the prompt of 2,700 tokens 85,414 million cycles
+against 88,008 (-2.9%), 100 tokens after it -2.2%, drafted code -0.3%, plain decoding
+the same; the states the same. A new message of 4,303 tokens at the end of three
+conversations of 65,000 to 72,000 tokens, six rounds: 46,836 ms against 47,964 on
+average, 46,881 against 48,059 by the median (-2.4%, 91.9 tokens a second); the
+feed-forward half 43.8 thousand million cycles against 46.8. Generation in those
+contexts: with the framework's sampling, four rounds, 39,655 ms against 39,834
+(medians; one run of the build before at 51,600), the answers the same; with drafts at
+temperature 0, six rounds, 7,798 against 7,892 (-1.2%); without drafts 16,158 against
+16,169. A prompt of 17,327 tokens through the server: 178.5 s (97.0 tokens a second);
+the run of the build before beside it was disturbed (199.3 s; it had taken 180.0 in
+D73's run). `make check` passes. An independent review found no defect.

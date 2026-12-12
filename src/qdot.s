@@ -1706,13 +1706,6 @@ kern_q6k:
     shl r10, 5
 .endm
 
-.macro KM_PAIR_PTRS                 # rsi = q, rdx = bs of this block; rdi = d of the pair
-    mov rsi, [r9+8]
-    add rsi, r8
-    mov rdx, [r9+24]
-    add rdx, r10
-    mov rdi, [r9+16]
-.endm
 
 .macro KM_ROW_END                   # sums of the row to the results, next row
     mov r9, [rsp+KM_PAIRS]
@@ -1783,70 +1776,146 @@ kern_q6k:
     vmovups [rsp+KM_D4+16], xmm5
 .endm
 
-# One activation against the unpacked Q4_K / Q5_K block, in the order of the single kernel:
-# the min term is taken off, then the scaled sums are added.  That last part (the sums to
-# floats, times the scale, to the accumulator) is computed in the middle of the next pair,
-# where nothing waits behind it (D69): xmm7 = the sums, xmm12 = the scale, xmm13 = the
-# accumulator of the pair before, which lies 16 bytes below this one.  Before the first
-# pair of a block it stores 0 below the accumulators.
-.macro KM45_TAIL
-    vcvtdq2ps xmm7, xmm7
-    vmulps xmm7, xmm7, xmm12
-    vaddps xmm13, xmm13, xmm7
-    vmovups [r15-16], xmm13
+# The activations of a segment against the unpacked Q4_K / Q5_K block, in the order of the
+# single kernel for each: the min term is taken off, then the scaled sums are added.  Two
+# activations go through a step together (KM45_PAIR2): the unpacked weights of a vector are
+# loaded once for both, since a step follows the number of its instructions (D72).  The
+# float parts of the two (the min term off the accumulator; the sums to floats, times the
+# scale, to the accumulator) are computed in the middle of the next step, where nothing
+# waits behind them (D69): xmm4, xmm5 = the sums, xmm12, xmm13 = the scales, xmm0, xmm1 = the
+# accumulators less the min terms of the two before, which lie 32 and 16 bytes below those
+# of this step.  Before the first step of a block they store 0 below the accumulators.  An
+# activation that is left over takes KM45_LAST.
+.macro KM45_PIECE j                 # 64 weights of two sub-blocks, one activation: to xmm6
+    vmovdqu xmm10, [rsp+KM_TMP+64*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+64*\j+16]
+    vmovdqu xmm8, [rsp+KM_TMP+64*\j+32]
+    vmovdqu xmm9, [rsp+KM_TMP+64*\j+48]
+    vpmaddubsw xmm10, xmm10, [rsi+64*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+64*\j+16]
+    vpmaddubsw xmm8, xmm8, [rsi+64*\j+32]
+    vpmaddubsw xmm9, xmm9, [rsi+64*\j+48]
+    vpaddw xmm10, xmm10, xmm11
+    vpaddw xmm8, xmm8, xmm9
+    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2j, odd words: sub-block 2j + 1
+    .if \j
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    .else
+    vpmaddwd xmm6, xmm10, [rsp+KM_SCL]
+    .endif
 .endm
-.macro KM45_FIRST                   # no pair before the first
-    vpxor xmm7, xmm7, xmm7
+.macro KM45_PIECE2 j                # the same for two activations (values at rsi and r11): to xmm6, xmm7
+    vmovdqu xmm8, [rsp+KM_TMP+64*\j]
+    vmovdqu xmm9, [rsp+KM_TMP+64*\j+16]
+    vpmaddubsw xmm10, xmm8, [rsi+64*\j]
+    vpmaddubsw xmm8, xmm8, [r11+64*\j]
+    vpmaddubsw xmm11, xmm9, [rsi+64*\j+16]
+    vpmaddubsw xmm9, xmm9, [r11+64*\j+16]
+    vpaddw xmm10, xmm10, xmm11
+    vpaddw xmm8, xmm8, xmm9
+    vmovdqu xmm9, [rsp+KM_TMP+64*\j+32]
+    vmovdqu xmm11, [rsp+KM_TMP+64*\j+48]
+    vpmaddubsw xmm2, xmm9, [rsi+64*\j+32]
+    vpmaddubsw xmm9, xmm9, [r11+64*\j+32]
+    vpaddw xmm10, xmm10, xmm2
+    vpaddw xmm8, xmm8, xmm9
+    vpmaddubsw xmm2, xmm11, [rsi+64*\j+48]
+    vpmaddubsw xmm11, xmm11, [r11+64*\j+48]
+    vpaddw xmm10, xmm10, xmm2       # even words: sub-block 2j, odd words: sub-block 2j + 1
+    vpaddw xmm8, xmm8, xmm11
+    .if \j
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpmaddwd xmm8, xmm8, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    vpaddd xmm7, xmm7, xmm8
+    .else
+    vpmaddwd xmm6, xmm10, [rsp+KM_SCL]
+    vpmaddwd xmm7, xmm8, [rsp+KM_SCL]
+    .endif
+.endm
+.macro KM45_MIN acc, scl, slot      # rdx = bs, rax = d of an activation: \acc = its accumulator less
+    vmovdqu xmm3, [rsp+KM_V1]       # the min term, \scl = its scale for the sums
+    vpmaddwd xmm3, xmm3, [rdx]      # the mins times the sums of the activation per 32
+    vcvtdq2ps xmm3, xmm3
+    vbroadcastss \scl, dword ptr [rax+rbx*4]    # the scale of the activation for this block
+    vmulps xmm2, \scl, [rsp+KM_D4+16]
+    vmulps \scl, \scl, [rsp+KM_D4]
+    vmulps xmm3, xmm3, xmm2
+    vmovups \acc, [\slot]
+    vsubps \acc, \acc, xmm3
+.endm
+.macro KM45_TAIL2                   # the sums of the two activations before, to their accumulators
+    vcvtdq2ps xmm4, xmm4
+    vmulps xmm4, xmm4, xmm12
+    vaddps xmm0, xmm0, xmm4
+    vmovups [r15-32], xmm0
+    vcvtdq2ps xmm5, xmm5
+    vmulps xmm5, xmm5, xmm13
+    vaddps xmm1, xmm1, xmm5
+    vmovups [r15-16], xmm1
+.endm
+.macro KM45_FIRST2                  # no step before the first
+    vxorps xmm0, xmm0, xmm0
+    vxorps xmm1, xmm1, xmm1
+    vpxor xmm4, xmm4, xmm4
+    vpxor xmm5, xmm5, xmm5
     vxorps xmm12, xmm12, xmm12
     vxorps xmm13, xmm13, xmm13
 .endm
-.macro KM45_PAIR
-    KM_PAIR_PTRS
-    vmovups xmm0, [r15]
-    vmovdqu xmm3, [rsp+KM_V1]
-    vpmaddwd xmm3, xmm3, [rdx]      # the mins times the sums of the activation per 32
-    vcvtdq2ps xmm3, xmm3
-    vbroadcastss xmm4, dword ptr [rdi+rbx*4]    # the scale of the activation for this block
-    vmulps xmm5, xmm4, [rsp+KM_D4+16]
-    vmulps xmm3, xmm3, xmm5
-    vsubps xmm0, xmm0, xmm3
-    vpxor xmm6, xmm6, xmm6
-    .irp j, 0, 1
-    vmovdqu xmm10, [rsp+KM_TMP+64*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+64*\j+16]
-    vmovdqu xmm8, [rsp+KM_TMP+64*\j+32]
-    vmovdqu xmm9, [rsp+KM_TMP+64*\j+48]
-    vpmaddubsw xmm10, xmm10, [rsi+64*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+64*\j+16]
-    vpmaddubsw xmm8, xmm8, [rsi+64*\j+32]
-    vpmaddubsw xmm9, xmm9, [rsi+64*\j+48]
-    vpaddw xmm10, xmm10, xmm11
-    vpaddw xmm8, xmm8, xmm9
-    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2j, odd words: sub-block 2j + 1
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
-    .endr
-    KM45_TAIL                       # of the pair before
-    .irp j, 2, 3
-    vmovdqu xmm10, [rsp+KM_TMP+64*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+64*\j+16]
-    vmovdqu xmm8, [rsp+KM_TMP+64*\j+32]
-    vmovdqu xmm9, [rsp+KM_TMP+64*\j+48]
-    vpmaddubsw xmm10, xmm10, [rsi+64*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+64*\j+16]
-    vpmaddubsw xmm8, xmm8, [rsi+64*\j+32]
-    vpmaddubsw xmm9, xmm9, [rsi+64*\j+48]
-    vpaddw xmm10, xmm10, xmm11
-    vpaddw xmm8, xmm8, xmm9
-    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2j, odd words: sub-block 2j + 1
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
-    .endr
-    vmulps xmm12, xmm4, [rsp+KM_D4]
-    vmovdqa xmm7, xmm6
-    vmovaps xmm13, xmm0
-    add r9, 32
-    add r15, 16
+.macro KM45_PAIR2                   # r9 = two pairs, r15 = their accumulators
+    mov rsi, [r9+8]
+    add rsi, r8
+    mov r11, [r9+40]
+    add r11, r8
+    KM45_PIECE2 0
+    KM45_PIECE2 1
+    KM45_TAIL2                      # of the step before
+    mov rdx, [r9+24]
+    add rdx, r10
+    mov rax, [r9+16]
+    KM45_MIN xmm0, xmm12, r15
+    mov rdx, [r9+56]
+    add rdx, r10
+    mov rax, [r9+48]
+    KM45_MIN xmm1, xmm13, r15+16
+    KM45_PIECE2 2
+    KM45_PIECE2 3
+    vmovdqa xmm4, xmm6
+    vmovdqa xmm5, xmm7
+    add r9, 64
+    add r15, 32
+.endm
+.macro KM45_LAST                    # one activation: r9 = its pair, r15 = its accumulator
+    mov rsi, [r9+8]
+    add rsi, r8
+    mov rdx, [r9+24]
+    add rdx, r10
+    mov rax, [r9+16]
+    KM45_MIN xmm0, xmm12, r15
+    KM45_PIECE 0
+    KM45_PIECE 1
+    KM45_PIECE 2
+    KM45_PIECE 3
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm12
+    vaddps xmm0, xmm0, xmm6
+    vmovups [r15], xmm0
+.endm
+.macro KM45_PAIRS                   # all activations of the segment against the unpacked block
+    KM_PAIRS_BEGIN
+    KM45_FIRST2
+    cmp rcx, 2
+    jb 5f
+3:  KM45_PAIR2
+    sub rcx, 2
+    cmp rcx, 2
+    jae 3b
+5:  KM45_TAIL2                      # of the last step
+    test rcx, rcx
+    jz 6f
+    KM45_LAST
+6:
 .endm
 
 kern_q4k_m:
@@ -1870,12 +1939,7 @@ kern_q4k_m:
     vmovdqu [rsp+KM_TMP+64*\k+32], xmm8
     vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
     .endr
-    KM_PAIRS_BEGIN
-    KM45_FIRST
-3:  KM45_PAIR
-    dec rcx
-    jnz 3b
-    KM45_TAIL                       # of the last pair
+    KM45_PAIRS
     add r14, 144
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -1885,7 +1949,7 @@ kern_q4k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 69, 0xcc
+.skip 294, 0xcc
 
 kern_q5k_m:
     KM_ENTER
@@ -1928,12 +1992,7 @@ kern_q5k_m:
     vmovdqu [rsp+KM_TMP+64*\k+32], xmm8
     vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
     .endr
-    KM_PAIRS_BEGIN
-    KM45_FIRST
-3:  KM45_PAIR
-    dec rcx
-    jnz 3b
-    KM45_TAIL                       # of the last pair
+    KM45_PAIRS
     add r14, 176
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -1943,7 +2002,7 @@ kern_q5k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 69, 0xcc
+.skip 294, 0xcc
 
 # One 16-weight piece of a Q6_K block to the unpacked bytes: low 4 bits from lsrc (its high
 # nibbles when lsh is 4), the 2 high bits from hsrc shifted right by hsh.
@@ -1965,16 +2024,97 @@ kern_q5k_m:
     vmovdqu [rsp+KM_TMP+\xoff], xmm10
 .endm
 
-.macro KM6_TAIL                      # as KM45_TAIL: xmm8 = the sums, xmm9 = the scale of the pair
-    vcvtdq2ps xmm8, xmm8            # before; before the first pair of a block it adds 0 to the
-    vmulps xmm8, xmm8, xmm9         # 0 below the accumulators
-    vaddps xmm8, xmm8, [r15-16]
-    vmovups [r15-16], xmm8
+.macro KM6_PIECE1 j                 # 32 weights of two sub-blocks, one activation: to xmm6
+    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
+    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
+    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+.endm
+.macro KM6_PIECE2 j                 # the same for two activations (values at rsi and r11): to xmm6, xmm7
+    vmovdqu xmm8, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm9, [rsp+KM_TMP+32*\j+16]
+    vpmaddubsw xmm10, xmm8, [rsi+32*\j]
+    vpmaddubsw xmm8, xmm8, [r11+32*\j]
+    vpmaddubsw xmm11, xmm9, [rsi+32*\j+16]
+    vpmaddubsw xmm9, xmm9, [r11+32*\j+16]
+    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
+    vpaddw xmm8, xmm8, xmm9
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpmaddwd xmm8, xmm8, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    vpaddd xmm7, xmm7, xmm8
+.endm
+.macro KM6_OFFSET sum               # rdx = bs of an activation: \sum = its offset term,
+    vmovdqu \sum, [rsp+KM_V1]       # sum(-32 * scale_j * bsum_j)
+    vmovdqu xmm2, [rsp+KM_V2]
+    vpmaddwd \sum, \sum, [rdx]
+    vpmaddwd xmm2, xmm2, [rdx+16]
+    vpaddd \sum, \sum, xmm2
+.endm
+.macro KM6_TAIL2                    # as KM45_TAIL2: xmm4, xmm5 = the sums, xmm12, xmm13 = the scales of
+    vcvtdq2ps xmm4, xmm4            # the two activations before; before the first step of a block
+    vmulps xmm4, xmm4, xmm12        # they add 0 to the 0 below the accumulators
+    vaddps xmm4, xmm4, [r15-32]
+    vmovups [r15-32], xmm4
+    vcvtdq2ps xmm5, xmm5
+    vmulps xmm5, xmm5, xmm13
+    vaddps xmm5, xmm5, [r15-16]
+    vmovups [r15-16], xmm5
+.endm
+.macro KM6_PAIR2                    # r9 = two pairs, r15 = their accumulators
+    mov rsi, [r9+8]
+    add rsi, r8
+    mov r11, [r9+40]
+    add r11, r8
+    mov rdx, [r9+24]
+    add rdx, r10
+    KM6_OFFSET xmm6
+    mov rdx, [r9+56]
+    add rdx, r10
+    KM6_OFFSET xmm7
+    .irp j, 0, 1, 2, 3
+    KM6_PIECE2 \j
+    .endr
+    KM6_TAIL2                       # of the step before
+    mov rax, [r9+16]
+    vbroadcastss xmm12, dword ptr [rax+rbx*4]
+    vmulps xmm12, xmm12, [rsp+KM_D4]
+    mov rax, [r9+48]
+    vbroadcastss xmm13, dword ptr [rax+rbx*4]
+    vmulps xmm13, xmm13, [rsp+KM_D4]
+    .irp j, 4, 5, 6, 7
+    KM6_PIECE2 \j
+    .endr
+    vmovdqa xmm4, xmm6
+    vmovdqa xmm5, xmm7
+    add r9, 64
+    add r15, 32
+.endm
+.macro KM6_LAST                     # one activation: r9 = its pair, r15 = its accumulator
+    mov rsi, [r9+8]
+    add rsi, r8
+    mov rdx, [r9+24]
+    add rdx, r10
+    KM6_OFFSET xmm6
+    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
+    KM6_PIECE1 \j
+    .endr
+    mov rax, [r9+16]
+    vbroadcastss xmm12, dword ptr [rax+rbx*4]
+    vmulps xmm12, xmm12, [rsp+KM_D4]
+    vcvtdq2ps xmm6, xmm6
+    vmulps xmm6, xmm6, xmm12
+    vaddps xmm6, xmm6, [r15]
+    vmovups [r15], xmm6
 .endm
 kern_q6k_m:
     KM_ENTER
     vmovdqa xmm14, [rip+k_03]
     vxorps xmm0, xmm0, xmm0
+    vmovups [rsp+KM_ACC-32], xmm0
     vmovups [rsp+KM_ACC-16], xmm0
 1:  KM_ROW_BEGIN
 2:  prefetcht0 [r14+PF_K]
@@ -2018,41 +2158,21 @@ kern_q6k_m:
     KM6_PIECE xmm9, 4, xmm4, 6, 128*\h+112
     .endr
     KM_PAIRS_BEGIN
-    vpxor xmm8, xmm8, xmm8                  # no pair before the first
-    vxorps xmm9, xmm9, xmm9
-3:  KM_PAIR_PTRS
-    vmovdqu xmm6, [rsp+KM_V1]               # offset term: sum(-32 * scale_j * bsum_j)
-    vmovdqu xmm7, [rsp+KM_V2]
-    vpmaddwd xmm6, xmm6, [rdx]
-    vpmaddwd xmm7, xmm7, [rdx+16]
-    vpaddd xmm6, xmm6, xmm7
-    .irp j, 0, 1, 2, 3
-    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
-    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
-    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
-    .endr
-    KM6_TAIL                        # of the pair before
-    .irp j, 4, 5, 6, 7
-    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
-    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
-    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
-    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
-    vpaddd xmm6, xmm6, xmm10
-    .endr
-    vbroadcastss xmm9, dword ptr [rdi+rbx*4]
-    vmulps xmm9, xmm9, [rsp+KM_D4]
-    vmovdqa xmm8, xmm6
-    add r9, 32
-    add r15, 16
-    dec rcx
-    jnz 3b
-    KM6_TAIL                        # of the last pair
+    vpxor xmm4, xmm4, xmm4          # no step before the first
+    vpxor xmm5, xmm5, xmm5
+    vxorps xmm12, xmm12, xmm12
+    vxorps xmm13, xmm13, xmm13
+    cmp rcx, 2
+    jb 5f
+3:  KM6_PAIR2
+    sub rcx, 2
+    cmp rcx, 2
+    jae 3b
+5:  KM6_TAIL2                       # of the last step
+    test rcx, rcx
+    jz 6f
+    KM6_LAST
+6:
     add r14, 210
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -2062,7 +2182,7 @@ kern_q6k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-.skip 147, 0xcc
+.skip 278, 0xcc
 
 # kern_q8r for rows that are in a cache (the passes of a batch after the first over a
 # chunk).  A step of kern_q8r is as long as the results of its last multiply take to

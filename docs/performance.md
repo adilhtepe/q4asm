@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D73), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D74), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 96 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D72](decisions.md#d72)) | | 181 s (96 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 97 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D74](decisions.md#d74)) | | 179 s (97 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -280,6 +280,12 @@ In the order they were made, each kept only after the same checks passed:
     Done once for all of them, a step takes 38 cycles an activation where it took 46.
     Generation with drafts 2.6% faster (41.5 tokens a second in a long conversation at
     temperature 0, 38.3 with the framework's sampling).
+43. **Two activations a step in the K kernels** ([D74](decisions.md#d74)). The experts'
+    kernels unpack a block once and multiplied it with each activation alone, loading
+    the unpacked weights again for each. Two activations a step load them once: 22
+    instructions for 64 weights and two activations where there were 26. A prompt of
+    2,700 tokens 2.9% faster, a long prompt in a long context 2.4% (92 tokens a
+    second), a prompt of 17,327 tokens in 179 s (97 tokens a second).
 
 ## What did not help
 
