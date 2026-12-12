@@ -2838,7 +2838,9 @@ kern_q8r_c2:
 .equ Q8M_ACC, 0                     # one float vector of 8 per activation
 .equ Q8M_NP, 128
 .equ Q8M_NSTEP, 136                 # steps of a row times 32 (the bytes of activation scales a step)
-.equ Q8M_FRAME, 152
+.equ Q8M_NB2, 144                   # bytes of the scales of a row
+.equ Q8M_Y, 152                     # where the results of the activations go
+.equ Q8M_FRAME, 184
 .macro Q8W_ACT q, off, g, first     # an activation (its values at q) against 16 weights with their
     vmovdqu xmm3, [\q+\off]         # absolute values in xmm2; g = its sums of four blocks
     vpsignb xmm3, xmm3, [r11+\off]
@@ -2850,20 +2852,19 @@ kern_q8r_c2:
     vpaddd \g, \g, xmm3
     .endif
 .endm
-.macro Q8W_HALF off, first, np, g0, g1, g2, g3
-    vpabsb xmm2, [r11+\off]
-    Q8W_ACT r8, \off, \g0, \first
-    Q8W_ACT rsi, \off, \g1, \first
+.macro Q8W_HALF off, first, np, g0, g1, g2, g3   # the values of the activations at r8, rsi, rdx,
+    vpabsb xmm2, [r11+\off]                      # rcx + 8 * rdi
+    Q8W_ACT r8+rdi*8, \off, \g0, \first
+    Q8W_ACT rsi+rdi*8, \off, \g1, \first
     .if \np > 2
-    Q8W_ACT rdx, \off, \g2, \first
+    Q8W_ACT rdx+rdi*8, \off, \g2, \first
     .endif
     .if \np > 3
-    Q8W_ACT rcx, \off, \g3, \first
+    Q8W_ACT rcx+rdi*8, \off, \g3, \first
     .endif
 .endm
-.macro Q8W_TAIL a, lo, hi           # the float part of activation a: its sums of blocks 0..3 and 4..7
-    mov rax, [r9+16+32*\a]
-    vmulps ymm1, ymm5, [rax+rdi]    # weight scale * activation scale, eight blocks
+.macro Q8W_TAIL a, d, lo, hi        # the float part of activation a (its scales at d): its sums of
+    vmulps ymm1, ymm5, [\d+rdi]     # blocks 0..3 and 4..7; weight scale * activation scale
     vinsertf128 ymm0, \lo, \hi, 1
     vcvtdq2ps ymm0, ymm0
     vmulps ymm0, ymm0, ymm1
@@ -2885,52 +2886,72 @@ kern_q8r_c2:
     .irp off, 144, 160, 176, 192, 208, 224, 240
     Q8W_HALF \off, 0, \np, xmm9, xmm11, xmm13, xmm15
     .endr
-    Q8W_TAIL 0, ymm8, xmm9
-    Q8W_TAIL 1, ymm10, xmm11
-    add r8, 256
-    add rsi, 256
+    Q8W_TAIL 0, rax, ymm8, xmm9
+    Q8W_TAIL 1, r9, ymm10, xmm11
     .if \np > 2
-    Q8W_TAIL 2, ymm12, xmm13
-    add rdx, 256
+    Q8W_TAIL 2, r15, ymm12, xmm13
     .endif
     .if \np > 3
-    Q8W_TAIL 3, ymm14, xmm15
-    add rcx, 256
+    Q8W_TAIL 3, rbx, ymm14, xmm15
     .endif
     add r10, 16
     add r11, 256
     add rdi, 32
     cmp rdi, [rsp+Q8M_NSTEP]
 .endm
+.macro Q8W_END a                    # the sum of the row for activation a to its result
+    vmovups ymm0, [rsp+Q8M_ACC+32*\a]
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    mov r10, [rsp+Q8M_Y+8*\a]
+    vmovss [r10+r12*4], xmm0
+.endm
 kern_q8r_w:
     sub rsp, Q8M_FRAME
     mov [rsp+Q8M_NP], r11
-    mov r9, r10                     # the pairs
     mov r14, [rip+mv_rb]
     imul r14, r12
     add r14, [rbp+SEG_W]
-    mov rbx, [rip+mv_nin]
-    shr rbx, 5                      # blocks of a row
-    lea rax, [rbx*4]
-    mov [rsp+Q8M_NSTEP], rax
+    mov rax, [rip+mv_nin]
+    shr rax, 5                      # blocks of a row
+    lea rcx, [rax*4]
+    mov [rsp+Q8M_NSTEP], rcx
+    add rax, rax
+    mov [rsp+Q8M_NB2], rax
     vmovdqa xmm7, [rip+q_ones]
+    mov r8, [r10+8]                 # activations 0 and 1: values, scales, results
+    mov rsi, [r10+40]
+    mov r9, [r10+48]
+    mov rax, [r10]
+    mov [rsp+Q8M_Y], rax
+    mov rax, [r10+32]
+    mov [rsp+Q8M_Y+8], rax
+    cmp r11, 3
+    jb 6f
+    mov rdx, [r10+72]               # activation 2
+    mov r15, [r10+80]
+    mov rax, [r10+64]
+    mov [rsp+Q8M_Y+16], rax
+    je 6f
+    mov rcx, [r10+104]              # activation 3
+    mov rbx, [r10+112]
+    mov rax, [r10+96]
+    mov [rsp+Q8M_Y+24], rax
+6:  mov rax, [r10+16]
 1:  vxorps ymm0, ymm0, ymm0         # a row: clear the accumulators
-    mov rcx, [rsp+Q8M_NP]
-    lea r15, [rsp+Q8M_ACC]
-0:  vmovups [r15], ymm0
-    add r15, 32
-    dec rcx
-    jnz 0b
+    vmovups [rsp+Q8M_ACC], ymm0
+    vmovups [rsp+Q8M_ACC+32], ymm0
+    vmovups [rsp+Q8M_ACC+64], ymm0
+    vmovups [rsp+Q8M_ACC+96], ymm0
     mov r10, r14                    # scales of the row
-    lea r11, [r14+rbx*2]            # its values
+    mov r11, [rsp+Q8M_NB2]
+    add r11, r14                    # its values
     xor edi, edi
-    mov r8, [r9+8]                  # the values of the activations
-    mov rsi, [r9+40]
     cmp qword ptr [rsp+Q8M_NP], 3
     jb 2f
-    mov rdx, [r9+72]
     je 3f
-    mov rcx, [r9+104]
 4:  Q8W_STEP 4
     jb 4b
     jmp 5f
@@ -2939,27 +2960,20 @@ kern_q8r_w:
     jmp 5f
 2:  Q8W_STEP 2
     jb 2b
-5:  mov r15, r9                     # sums of the row to the results
-    mov rcx, [rsp+Q8M_NP]
-    lea rdx, [rsp+Q8M_ACC]
-0:  vmovups ymm0, [rdx]
-    vextractf128 xmm1, ymm0, 1
-    vaddps xmm0, xmm0, xmm1
-    vhaddps xmm0, xmm0, xmm0
-    vhaddps xmm0, xmm0, xmm0
-    mov rax, [r15]
-    vmovss [rax+r12*4], xmm0
-    add r15, 32
-    add rdx, 32
-    dec rcx
-    jnz 0b
-    add r14, [rip+mv_rb]
+5:  Q8W_END 0                       # sums of the row to the results
+    Q8W_END 1
+    cmp qword ptr [rsp+Q8M_NP], 3
+    jb 7f
+    Q8W_END 2                       # (the flags stay: nothing here sets them)
+    je 7f
+    Q8W_END 3
+7:  add r14, [rip+mv_rb]
     inc r12
     cmp r12, r13
     jb 1b
     add rsp, Q8M_FRAME
     ret
-.skip 78, 0xcc
+.skip 96, 0xcc
 
 # Four activations a pass over cached rows: as kern_q8r_w, the absolute values of 16 weights
 # are taken once for the four and the sums of four blocks are kept running for each, and a

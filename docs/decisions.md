@@ -2264,3 +2264,25 @@ contexts, which does not run this kernel: with the framework's sampling, four ro
 second; 178.5 s in D74's own run). `make check` passes. An independent review found
 no defect; it pointed out the order of the addition above and a comment that still
 described the passes two at a time, now corrected.
+
+<a id="d76"></a>**D76 - The kernel of the first pass addresses its activations by the step (2026-12-13, the same goal).**
+The Q8_0 kernel for up to four activations while the rows are read ([D73](#d73)), the
+kernel of every drafted pass, advanced a pointer to the values of each activation every
+step and loaded the pointer to each activation's scales from its record every step. As
+in the kernel for cached rows ([D75](#d75)), the values are now addressed by the step
+(one register for all activations, times 8), and the scale pointers stay in registers;
+the result pointers wait on the frame. A step with four activations has 365
+instructions where it had 373, with two 195 where it had 199. The addition to the
+accumulators keeps its order, so the results are the same bit for bit.
+
+Rounds in alternation, the order turned every round, against the build of D75. The
+standard workloads, three rounds: drafted code 12,373 million cycles against 12,591
+(-1.7%), with the model's own draft block 14,724 against 14,712, the prompt of 2,700
+tokens -0.3%, plain decoding -0.3%; the states the same. At the end of three
+conversations of 65,000 to 72,000 tokens: generation with drafts at temperature 0, six
+rounds, 7,832 ms against 7,892 (medians, -0.8%); with the framework's sampling, four
+rounds, 39,944 against 39,962, the answers the same; without drafts 16,405 against
+16,431; the new messages of 4,303 tokens, six rounds, 46,892 ms against 47,181 on
+average (-0.6%). A prompt of 17,327 tokens through the server: 177.7 s (the run of
+the build before beside it, the first after a start, was disturbed: 197.3 s). `make
+check` passes. An independent review found no defect.

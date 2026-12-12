@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D75), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D76), and those
 files own the numbers.
 
 ## Where it stands
@@ -291,6 +291,11 @@ In the order they were made, each kept only after the same checks passed:
     two activations each; with four, what depends on the weights alone is done once for
     four. A prompt of 2,700 tokens 1.2% faster, a long prompt in a long context 0.8 to
     1.0%, a prompt of 17,327 tokens in 174 s (99.5 tokens a second).
+45. **The kernel of a token and its drafts addresses them by the step**
+    ([D76](decisions.md#d76)). No pointer advanced for each activation every step, no
+    pointer to its scales loaded every step: 365 instructions a step for four where
+    there were 373. Drafted code 1.7% faster, generation with drafts in a long
+    conversation 0.8%.
 
 ## What did not help
 
