@@ -1957,7 +1957,7 @@ nothing in D24 I cannot tell; the kernel's surroundings have changed since. Prom
 with all threads, in rounds that alternate, decide.
 
 A build with only the adds replaced (wrong results, for its timing) ran the prompt of
-8,100 tokens 1.6% faster. The change itself, rounds in alternation with the order
+2,700 tokens 1.6% faster. The change itself, rounds in alternation with the order
 turned every round. The standard workloads, three rounds: the prompt 100,202 / 100,426
 / 99,961 million cycles against 103,369 / 102,414 / 104,214 (-3.1%), 100 tokens after
 it -1.9%, drafted code -0.7%, plain decoding -0.3%; the states the same. The change
