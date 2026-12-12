@@ -481,8 +481,13 @@ kern_q8:
     jb 1b
     ret
 
-# Rearranged Q8_0 rows (GT_Q8R): all f16 block scales of the row, then all int8 values.
-# Eight blocks per step: integer sums per block, then one scale multiply for the eight.
+# Rearranged Q8_0 rows (GT_Q8R): all f16 block scales of the row, then all int8 values,
+# those of every four blocks interleaved: four values of each block in turn, so that a
+# vector of 16 holds four of each, and vpmaddubsw / vpmaddwd leave one sum per block in
+# its four places.  The activation comes in the same order (act_q8r).  Eight blocks per
+# step: the sums of the blocks by plain adds, then one scale multiply for the eight.
+# (With the blocks one after the other the sums took six vphaddd a step: 18 operations
+# and 9 cycles in the way of the multiply, where these take 6 and 3.)
 kern_q8r:
     mov r14, [rip+mv_rb]
     imul r14, r12
@@ -592,12 +597,12 @@ kern_q8r:
     vpmaddubsw xmm3, xmm3, xmm1
     vpmaddwd xmm3, xmm3, xmm7
     vpaddd xmm15, xmm2, xmm3
-    vphaddd xmm8, xmm8, xmm9
-    vphaddd xmm10, xmm10, xmm11
-    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
-    vphaddd xmm12, xmm12, xmm13
-    vphaddd xmm14, xmm14, xmm15
-    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
+    vpaddd xmm8, xmm8, xmm9
+    vpaddd xmm10, xmm10, xmm11
+    vpaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
+    vpaddd xmm12, xmm12, xmm13
+    vpaddd xmm14, xmm14, xmm15
+    vpaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
     vinsertf128 ymm8, ymm8, xmm12, 1
     vcvtdq2ps ymm8, ymm8
     vmulps ymm8, ymm8, ymm6
@@ -692,12 +697,12 @@ kern_q8r_m:
     Q8M_BLK xmm13, 160
     Q8M_BLK xmm14, 192
     Q8M_BLK xmm15, 224
-    vphaddd xmm8, xmm8, xmm9
-    vphaddd xmm10, xmm10, xmm11
-    vphaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
-    vphaddd xmm12, xmm12, xmm13
-    vphaddd xmm14, xmm14, xmm15
-    vphaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
+    vpaddd xmm8, xmm8, xmm9
+    vpaddd xmm10, xmm10, xmm11
+    vpaddd xmm8, xmm8, xmm10       # sums of blocks 0..3
+    vpaddd xmm12, xmm12, xmm13
+    vpaddd xmm14, xmm14, xmm15
+    vpaddd xmm12, xmm12, xmm14     # sums of blocks 4..7
     vinsertf128 ymm8, ymm8, xmm12, 1
     vcvtdq2ps ymm8, ymm8
     vmulps ymm8, ymm8, ymm6

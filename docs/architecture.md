@@ -60,7 +60,8 @@ flowchart TB
 4. `thread.s` starts 23 worker threads and pins all 24 to their cores.
 5. `model_localize` copies the weights that products read (10.5 GB) into private memory.
    Each thread copies the rows it will later read, so the pages land on its socket; Q8_0
-   rows are rearranged on the way (see [hardware.md](hardware.md)). The two lookup tables
+   rows are rearranged on the way: scales first, the values of every four blocks
+   interleaved (see [hardware.md](hardware.md), [D68](decisions.md#d68)). The two lookup tables
    (token embeddings and the n-gram table) stay in the mapped file, or with `-P` are
    copied too ([D54](decisions.md#d54)).
 6. A pass of 16 tokens that leaves nothing behind runs once (`tab_local`): the state

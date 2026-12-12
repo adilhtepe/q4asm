@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D61), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D68), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 81 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66)) | | 214 s (81 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 83 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68)) | | 210 s (83 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -43,10 +43,10 @@ threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 replaced by plain loads, a 26 MB product runs at 84.7 GB/s; the real kernel runs at 84 GB/s
 (`bench-mv`, 2026-12-08). Small products (2 MB) take the time the bus needs for 2 MB.
 Faster kernels would change nothing for a pass of one token. The arithmetic of the
-further tokens of a pass is not free by itself: the kernel is at the limit of the
-processor's integer ports (6.3 cycles per 32 weights from a cache), and that work hides
-behind the wait for memory only when it is done while the weights are being read
-([D24](decisions.md#d24)).
+further tokens of a pass is not free by itself: the kernel needs about 6 cycles per 32
+weights from a cache (the one port that multiplies would allow 4.3,
+[D68](decisions.md#d68)), and that work hides behind the wait for memory only when it is
+done while the weights are being read ([D24](decisions.md#d24)).
 
 What separates 21 passes from 31 is time in which the bus is not full, and memory that is
 read beyond the weights. A rough account from the timers of the engine:
@@ -226,6 +226,19 @@ In the order they were made, each kept only after the same checks passed:
     where it took 9.2). A long prompt in a long context another 2.1% faster,
     generation there 0.7 to 1.3% (38.4 tokens a second with drafts at temperature 0),
     a prompt of 2,700 tokens 1.1%.
+37. **The Q8_0 values of four blocks interleaved** ([D68](decisions.md#d68)). Half the
+    time of a prompt is the Q8_0 product from a cache, and it was taken to be at the
+    limit of the processor's ports. A program with the step of the kernel alone showed
+    it is not: the same instructions with ready inputs run in 35 cycles for 256 weights,
+    the step took 51, and it gets longer by what is added after its last multiply. The
+    sums of its eight blocks were three levels of horizontal adds, 18 operations and 9
+    cycles. With the values of every four blocks stored interleaved (and the activation
+    in the same order) a multiply leaves one sum per block, and six plain adds do it.
+    The results are the same bit for bit. A prompt of 2,700 tokens 2.6 to 3.1% faster, a
+    long prompt in a long context 2.2% (79.5 tokens a second), generation there 0.9%
+    (38.6 tokens a second with drafts at temperature 0), a prompt of 17,327 tokens in
+    210 s. The same layout had been tried in [D24](decisions.md#d24) and dropped after
+    a measurement on one thread that showed no difference.
 
 ## What did not help
 
@@ -251,7 +264,6 @@ They are listed because the reasons are more useful than the attempts.
 | A second branch of drafts: the draft head's second candidate verified beside the first ([D45](decisions.md#d45)) | not built: at most 0.6% by a count of its hits | a position costs a third of a pass, since each token reads its own experts |
 | The weighted sum of the experts and the combine of the mixer done by the threads that compute the rows of bo ([D44](decisions.md#d44)) | prompts 0.7 to 1.0% slower, a single token not faster | in a batch the products are arithmetic, and work added to them lengthens them |
 | Bookkeeping of fixed shares on lines of their own, threads helping others only after a while ([D43](decisions.md#d43)) | plain decoding up to 1.3% faster, drafts 1.4 to 2.8% slower | in a batch's product a thread often finishes late, and helping at once is what balances it |
-| Q8_0 values stored so that the kernel needs no horizontal adds | nothing | the kernel is bound by the two ports for integer vector instructions, not by these adds |
 | Tiles of rows and groups of activations for large batches | slower | a run per activation over rows in the cache is already at the speed of the kernel |
 | Other thresholds for the drafts, after drafts became cheaper, and again with the new draft block | within the spread | more drafts gain on one text and lose on another |
 | The routers' f32 matrices, whose values are all bf16 values, stored as bf16 | prompts 1.4% slower, plain decoding 1.2% faster | a prompt widens each row back to f32 once per batch token |

@@ -204,7 +204,54 @@ mv_begin:
     ret
 3:  lea rsi, [rip+e_wide]
     jmp die
-.skip 484, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
+
+# act_q8 for the rows of GT_Q8R: the values in the order of those rows, four of each of
+# four blocks in turn (value i of block k of a group at 16 * (i / 4) + 4 * k + i % 4).
+# Registers as act_q8.
+act_q8r:
+    push rdi
+    push rcx
+    call act_q8
+    pop rcx
+    pop rdi
+    shr rcx, 7
+1:  vmovdqu xmm0, [rdi]             # the first halves of the four blocks, transposed
+    vmovdqu xmm1, [rdi+32]
+    vmovdqu xmm2, [rdi+64]
+    vmovdqu xmm3, [rdi+96]
+    vpunpckldq xmm4, xmm0, xmm1
+    vpunpckhdq xmm0, xmm0, xmm1
+    vpunpckldq xmm5, xmm2, xmm3
+    vpunpckhdq xmm2, xmm2, xmm3
+    vpunpcklqdq xmm1, xmm4, xmm5
+    vpunpckhqdq xmm4, xmm4, xmm5
+    vpunpcklqdq xmm3, xmm0, xmm2
+    vpunpckhqdq xmm0, xmm0, xmm2
+    vmovdqu [rdi], xmm1
+    vmovdqu xmm1, [rdi+16]          # the second halves, before their places are written
+    vmovdqu xmm2, [rdi+48]
+    vmovdqu xmm5, [rdi+80]
+    vmovdqu xmm6, [rdi+112]
+    vmovdqu [rdi+16], xmm4
+    vmovdqu [rdi+32], xmm3
+    vmovdqu [rdi+48], xmm0
+    vpunpckldq xmm0, xmm1, xmm2
+    vpunpckhdq xmm1, xmm1, xmm2
+    vpunpckldq xmm3, xmm5, xmm6
+    vpunpckhdq xmm5, xmm5, xmm6
+    vpunpcklqdq xmm2, xmm0, xmm3
+    vpunpckhqdq xmm0, xmm0, xmm3
+    vmovdqu [rdi+64], xmm2
+    vmovdqu [rdi+80], xmm0
+    vpunpcklqdq xmm2, xmm1, xmm5
+    vpunpckhqdq xmm1, xmm1, xmm5
+    vmovdqu [rdi+96], xmm2
+    vmovdqu [rdi+112], xmm1
+    add rdi, 128
+    dec rcx
+    jnz 1b
+    ret
+.skip 312, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Prepare an activation for the kernel of the current product.
 # rsi = x (f32, mv_nin elements), rdi = slot (0 .. 319).
@@ -232,7 +279,7 @@ mv_act:
     je act_q8
     lea r9, [rip+kern_q8r]
     cmp rax, r9
-    je act_q8
+    je act_q8r
     cmp qword ptr [rip+mv_type], GT_N6
     jae act_q8
     jmp act_q8k

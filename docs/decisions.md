@@ -1918,3 +1918,65 @@ their bound, 320 loads for the 256 products of a cell and group; converting its 
 inside the first pass would save 5% of it by the kernel alone, 0.15% of a prompt, and
 was not built. The integer kernels of the weights load 16 bytes at a time and are bound
 by the multiplier ([D24](#d24)).
+
+<a id="d68"></a>**D68 - The values of four Q8_0 blocks interleaved (2026-12-12, the same goal).** Half the
+time of a prompt is the Q8_0 product (`kern_q8r`), and [D24](#d24) had taken it to be
+at the multiplier's bound. A small program with the step of the kernel alone on one
+core, its 256 weights and the activation in the first-level cache, says otherwise. The
+operations of a step, each given inputs that are ready (32 integer multiplies, 32 sign
+and absolute operations, the adds, 48 loads, the float part), run in 35 cycles, which
+is the multiplier's bound of 34. The step as it is, each operation waiting for the one
+before, takes 51. Without what follows its last multiply it takes 41; with the six
+`vphaddd` that form the sums of the 8 blocks 48; with the conversion, scale and float
+add after them 51 to 56. Three more dependent float adds at its end (9 cycles of
+waiting, no other cost) make it 4.5 to 8.6 cycles longer. So the step is bound by how
+long its end waits on its last multiply: my reading is that the operations waiting
+there fill the processor's window (54 waiting operations) and hold back the loads of
+the next step. Other orders of the same instructions (the multiplies of a block
+placed up to three blocks after its loads, the adds later) changed nothing.
+
+What shortens the end: the sums of the blocks without horizontal adds. The private
+copy of a Q8_0 row now holds the values of every four blocks interleaved, four values
+of each in turn, and the quantized activation of such a product comes in the same
+order (`act_q8r`). A vector of 16 values then holds four of each block, and
+`vpmaddubsw` and `vpmaddwd` leave one sum per block in its four places: the sums of
+8 blocks are six plain adds (6 operations and 3 cycles where the horizontal adds were
+18 and 9). The pairs a multiply adds are the same pairs of a block and all sums are
+integers, so every result is the same bit for bit (state checksums of 20 plain tokens,
+60 drafted tokens and a prompt of 8,100 tokens; the suite). The step alone: 46.8 to
+47.5 cycles against 51.0 to 52.2, four alignments each.
+
+[D24](#d24) had tried this order and found the same speed (6.36 against 6.23 to 6.42
+cycles a block and activation, one thread, eight activations on a tensor in the
+second-level cache). Repeated with the builds before and after this change (one
+thread, the 139 KB tensors of `ssm_beta_alpha`, `bench-mv`, three runs each in
+alternation) the same measurement gives 6.5 to 6.9 cycles before and 6.1 to 6.4 after
+with 8 activations, 6.7 to 7.0 and 6.5 to 6.6 with 32. Runs of one build lie up to 5%
+apart there (the server is shared), about as far as the two builds. Why it showed
+nothing in D24 I cannot tell; the kernel's surroundings have changed since. Prompts
+with all threads, in rounds that alternate, decide.
+
+A build with only the adds replaced (wrong results, for its timing) ran the prompt of
+8,100 tokens 1.6% faster. The change itself, rounds in alternation with the order
+turned every round. The standard workloads, three rounds: the prompt 100,202 / 100,426
+/ 99,961 million cycles against 103,369 / 102,414 / 104,214 (-3.1%), 100 tokens after
+it -1.9%, drafted code -0.7%, plain decoding -0.3%; the states the same. The change
+moves the code that follows by 256 bytes, so a control ran beside both: the build
+before with its code moved by the same 256 bytes and its kernel unchanged. Three
+rounds, medians: the prompt 105,209 before, 105,389 the control (+0.2%), 102,513 the
+change (-2.6%); 100 tokens after it 117,745, 117,627 (-0.1%), 114,916 (-2.4%). Where
+the code lies is not what gained.
+
+A new message of 4,330 tokens at the end of three conversations of 65,000 to 72,000
+tokens, three rounds: 54,461 / 54,484 / 54,522 ms against 55,501 / 55,914 / 55,812
+(-2.2%, 79.5 tokens a second); all products together 118.9 thousand million cycles
+against 122.7. Generation in those contexts: with the framework's sampling 42,182 /
+42,194 / 42,202 ms against 42,456 / 42,570 / 42,750 (-0.9%), the answers the same; at
+temperature 0 without drafts 16,078 against 16,070 on average (nothing); with drafts,
+six rounds, medians 8,384 against 8,464 (-0.9%, 38.6 tokens a second). A prompt of
+17,327 tokens through the server, a run each: 209.7 s against 217.0 (82.6 tokens a
+second). `make check` passes. An independent review of the change found no defect.
+
+What is left of the step: 47 cycles where the multiplier allows 34. The float part of
+the sums put off to the end of the row took the step alone to 44.7; not built yet.
+

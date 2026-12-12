@@ -251,7 +251,7 @@ WSF logits, VOCAB_MAX*4
 .equ PAD_FILL, 51
 .equ PAD_FILL2, 234
 .equ PAD_PC, 83
-.equ PAD_FOL, 44
+.equ PAD_FOL, 243
 .equ PAD_QS, 8
 .equ PAD_SC, 91
 .equ PAD_V, 156
@@ -736,7 +736,7 @@ model_init:
 # Copy the weights the products read into private memory, placed like the row jobs use
 # them: thread t of a node copies its share of that node's half of every matrix, so the
 # pages land on the node that will read them.  Q8_0 rows are rearranged on the way
-# (GT_Q8R: scales first, then values; lossless) or, with the option lossy_bits = 6, 5 or 4,
+# (GT_Q8R: scales first, then values, those of four blocks interleaved; lossless) or, with the option lossy_bits = 6, 5 or 4,
 # stored with that many bits per value (GT_N6 / GT_N5 / GT_N4; not lossless).  The two
 # lookup tables (token_embd, per_layer_token_embd) stay in the mapped file, unless -P asks
 # for their copy (tab_local).
@@ -1275,18 +1275,24 @@ loc_job:
     mov rcx, rdx
     rep movsb
     jmp 6f
-12: mov r8, [rbx+T_DIMS]            # Q8_0 -> scales first, then values
-    shr r8, 5
+12: mov r8, [rbx+T_DIMS]            # Q8_0 -> scales first, then values: of every four
+    shr r8, 5                       # blocks, four values of each in turn (kern_q8r)
 13: lea r11, [rdi+r8*2]
     xor ecx, ecx
 14: movzx eax, word ptr [rsi]
     mov [rdi+rcx*2], ax
-    vmovdqu xmm0, [rsi+2]
-    vmovdqu xmm1, [rsi+18]
-    vmovdqu [r11], xmm0
-    vmovdqu [r11+16], xmm1
+    mov r9, rcx
+    and r9, -4
+    shl r9, 5
+    add r9, r11                     # the four blocks of this one
+    mov eax, ecx
+    and eax, 3
+    lea r9, [r9+rax*4]
+    .irp v, 0, 1, 2, 3, 4, 5, 6, 7
+    mov eax, [rsi+2+4*\v]
+    mov [r9+16*\v], eax
+    .endr
     add rsi, 34
-    add r11, 32
     inc rcx
     cmp rcx, r8
     jb 14b

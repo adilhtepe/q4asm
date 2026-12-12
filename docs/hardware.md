@@ -39,15 +39,19 @@ products, `vpshufb` and `vpmovsxbw` to unpack scales, `vpsadbw` for sums. This i
 multiplies unsigned bytes by signed bytes. Weights and activations are both signed, so the
 kernel moves the sign of the weight onto the activation (`vpsignb`) and takes the absolute
 value of the weight (`vpabsb`); the products are the same and fit the instruction. Eight
-blocks of 32 values are summed in integers, then scaled once in floating point.
+blocks of 32 values are summed in integers, then scaled together in floating point.
 
-**Two ports take integer vector instructions, and the multiplier is one of them.** With
-the weights in a cache the Q8_0 kernel needs 6.3 cycles per block of 32 weights; two
-multiplies and three other integer operations per 16 bytes share those two ports. A
-float kernel would do no better: 8 products per multiply and add instead of 16 per two
-multiplies. When the weights come from memory this does not show, because the thread
-waits for memory most of the time; the kernel uses that for a batch and multiplies each
-piece of a row with up to four activations while it is there
+**One port multiplies, and a step is as long as its end.** Every vector multiply, integer
+or float, goes to one port, one a cycle; adds, sign, absolute value and shuffles of
+integers have two other ports. The Q8_0 kernel does 34 multiplies for 256 weights, which
+would be 4.3 cycles per block of 32; with the weights in a cache it needs about 6. No
+port holds it there: the same instructions with inputs that are ready run at the
+multiplier's rate. A step of 256 weights is as long as the results of its last multiply
+take to reach the float sum of the row, and what shortens that end shortens the step
+([D68](decisions.md#d68)). A float kernel would do no better: 8 products per multiply
+and add instead of 16 per two multiplies. When the weights come from memory this does
+not show, because the thread waits for memory most of the time; the kernel uses that for
+a batch and multiplies each piece of a row with up to four activations while it is there
 ([D24](decisions.md#d24)).
 
 **A 256-bit load takes a cycle.** The two load ports carry 16 bytes each, so the
@@ -93,8 +97,11 @@ pass over the weights. The design rules that follow from it:
   does). A dequantized copy of the weights would be four times the bytes.
 - **Make the stream simple.** At start the weights are copied into private memory. Q8_0
   rows are rearranged on the way: all block scales of a row first, then all values, so the
-  values are one unbroken stream and the scales convert eight at a time. The copy is
-  lossless.
+  values are one unbroken stream and the scales convert eight at a time. The values of
+  every four blocks are interleaved, four of each in turn, and the quantized activation
+  comes in the same order: a vector of 16 values then holds four of each block, the
+  multiplies leave one sum per block, and the sums of eight blocks need six plain adds
+  and no horizontal ones ([D68](decisions.md#d68)). The copy is lossless.
 - **Get more tokens out of one read.** A batch of several positions reads the weights once.
   Speculative decoding turns that into speed: see
   [architecture.md](architecture.md#speculative-decoding). In a prompt, batches of 128
