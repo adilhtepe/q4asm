@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D69), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D70), and those
 files own the numbers.
 
 ## Where it stands
@@ -16,8 +16,8 @@ files own the numbers.
 | Turkish prose | 15.4 | 28.9 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
 | A request asked again | | 56.1 |
-| Prompt processing | 32 to 46 | 53 to 87 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68), [D69](decisions.md#d69)) | | 199 s (87 tokens/s) |
+| Prompt processing | 32 to 46 | 53 to 90 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D70](decisions.md#d70)) | | 194 s (90 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
@@ -247,6 +247,17 @@ In the order they were made, each kept only after the same checks passed:
     with the float part of a step in the middle of the next one, the same sums in the
     same order: a prompt of 2,700 tokens 3.7% faster, a long prompt in a long context
     2.7% (81 tokens a second), a prompt of 17,327 tokens in 199 s (87 tokens a second).
+39. **The weights of two K sub-blocks interleaved** ([D70](decisions.md#d70)). The
+    experts' formats keep a scale for every 32 weights (16 in Q6_K), and every
+    sub-block had a multiply of its own for that scale; with a block unpacked once for
+    the 11 activations of a batch, that step is bound by the multiplier. In the private
+    copy the weights of every two sub-blocks now lie interleaved, their sums of
+    products fit one vector of words, and one multiply applies both scales: 25
+    multiplies for 256 weights and an activation where there were 29, 29 where Q6_K had
+    37. The same sums, bit for bit. A prompt of 2,700 tokens 2.5% faster, a long prompt
+    in a long context 2.5% (84 tokens a second), generation with drafts 1.4 to 1.9%
+    (39.8 tokens a second in a long conversation), a prompt of 17,327 tokens in 194 s
+    (90 tokens a second).
 
 ## What did not help
 

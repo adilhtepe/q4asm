@@ -180,6 +180,7 @@ d_logits:   .asciz "logits"
 e_missing:  .asciz ": q4asm: the model has no such tensor, the engine needs it\n"
 e_shape:    .asciz "q4asm: token_embd / output do not have the shape this engine is built for\n"
 e_ctx:      .asciz "q4asm: the context is limited to 98304 tokens\n"
+e_ktype:    .asciz "q4asm: a tensor of a type that is not supported\n"
 e_tok:      .asciz "q4asm: token id is outside the vocabulary\n"
 e_route:    .asciz "q4asm: the expert file is too short or names an expert above 255\n"
 e_exptype:  .asciz "q4asm: the expert gate and up tensors differ in type\n"
@@ -251,7 +252,7 @@ WSF logits, VOCAB_MAX*4
 .equ PAD_FILL, 51
 .equ PAD_FILL2, 234
 .equ PAD_PC, 83
-.equ PAD_FOL, 243
+.equ PAD_FOL, 171
 .equ PAD_QS, 8
 .equ PAD_SC, 91
 .equ PAD_V, 156
@@ -736,7 +737,9 @@ model_init:
 # Copy the weights the products read into private memory, placed like the row jobs use
 # them: thread t of a node copies its share of that node's half of every matrix, so the
 # pages land on the node that will read them.  Q8_0 rows are rearranged on the way
-# (GT_Q8R: scales first, then values, those of four blocks interleaved; lossless) or, with the option lossy_bits = 6, 5 or 4,
+# (GT_Q8R: scales first, then values, those of four blocks interleaved; lossless), K blocks
+# are stored with the weights of every two sub-blocks interleaved (GT_Q4KP, GT_Q5KP, GT_Q6KP;
+# lossless) or, with the option lossy_bits = 6, 5 or 4, Q8_0 rows are
 # stored with that many bits per value (GT_N6 / GT_N5 / GT_N4; not lossless).  The two
 # lookup tables (token_embd, per_layer_token_embd) stay in the mapped file, unless -P asks
 # for their copy (tab_local).
@@ -1181,7 +1184,7 @@ mtp_follow:
 loc_type:
     mov eax, [rbx+T_TYPE]
     cmp eax, GT_Q8_0
-    jne 1f
+    jne 2f
     test qword ptr [rbx+T_DIMS], 255
     jnz 1f
     mov eax, GT_Q8R
@@ -1190,6 +1193,18 @@ loc_type:
     mov eax, GT_N6+6
     sub eax, [rip+lossy_bits]
 1:  ret
+2:  cmp eax, GT_Q4_K                # K blocks of rows of whole blocks: their private form
+    jb 1b
+    cmp eax, GT_Q6KP
+    ja 1b
+    cmp eax, GT_Q6_K
+    ja 3f                           # (the numbers of the private forms, in a file)
+    test qword ptr [rbx+T_DIMS], 255
+    jnz 1b
+    add eax, GT_Q4KP-GT_Q4_K
+    ret
+3:  lea rsi, [rip+e_ktype]
+    jmp die
 
 # Pool job of model_localize.  rdi = thread index.
 loc_job:
@@ -1271,6 +1286,9 @@ loc_job:
     je 12f
     cmp eax, GT_N6
     jae 20f
+    lea ecx, [rax-GT_Q4KP]
+    cmp ecx, GT_Q6KP-GT_Q4KP
+    jbe 30f
     imul rdx, [rsp+8]               # any other type: as it is
     mov rcx, rdx
     rep movsb
@@ -1377,6 +1395,11 @@ loc_job:
     add rdi, [rsp+24]
     dec qword ptr [rsp+40]
     jnz 21b
+    jmp 6f
+30: mov rcx, [rbx+T_DIMS]           # K blocks: the weights of every two sub-blocks
+    shr rcx, 8                      # interleaved (k_perm)
+    imul rcx, rdx
+    call k_perm
 6:  mov rax, [rbx+T_DIMS+8]
     add [rsp+16], rax
     dec r13

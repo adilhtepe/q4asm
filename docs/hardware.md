@@ -50,7 +50,10 @@ multiplier's rate. A step of 256 weights is as long as the results of its last m
 take to reach the float sum of the row, and what shortens that end shortens the step
 ([D68](decisions.md#d68)); for rows that are in a cache the float part of a step is
 therefore computed in the middle of the next step, and nothing is prefetched
-([D69](decisions.md#d69)). A float kernel would do no better: 8 products per multiply
+([D69](decisions.md#d69)). The kernels of the K formats, with a block of weights
+unpacked once for all activations, are bound by the multiplier itself, so there the
+count of multiplies was cut: five for 64 weights where there were six
+([D70](decisions.md#d70)). A float kernel would do no better: 8 products per multiply
 and add instead of 16 per two multiplies. When the weights come from memory this does
 not show, because the thread waits for memory most of the time; the kernel uses that for
 a batch and multiplies each piece of a row with up to four activations while it is there
@@ -103,7 +106,9 @@ pass over the weights. The design rules that follow from it:
   every four blocks are interleaved, four of each in turn, and the quantized activation
   comes in the same order: a vector of 16 values then holds four of each block, the
   multiplies leave one sum per block, and the sums of eight blocks need six plain adds
-  and no horizontal ones ([D68](decisions.md#d68)). The copy is lossless.
+  and no horizontal ones ([D68](decisions.md#d68)). K blocks keep their format, with
+  the weights of every two sub-blocks interleaved the same way, so that one multiply
+  applies the scales of both ([D70](decisions.md#d70)). The copy is lossless.
 - **Get more tokens out of one read.** A batch of several positions reads the weights once.
   Speculative decoding turns that into speed: see
   [architecture.md](architecture.md#speculative-decoding). In a prompt, batches of 128

@@ -1369,9 +1369,18 @@ k_bw:       .byte 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1       # pshufb: broadcast word
             .byte 10,11,10,11,10,11,10,11,10,11,10,11,10,11,10,11
             .byte 12,13,12,13,12,13,12,13,12,13,12,13,12,13,12,13
             .byte 14,15,14,15,14,15,14,15,14,15,14,15,14,15,14,15
+k_bw2:      .byte 0,1,2,3,0,1,2,3,0,1,2,3,0,1,2,3       # pshufb: words 2g and 2g + 1 in turn
+            .byte 4,5,6,7,4,5,6,7,4,5,6,7,4,5,6,7
+            .byte 8,9,10,11,8,9,10,11,8,9,10,11,8,9,10,11
+            .byte 12,13,14,15,12,13,14,15,12,13,14,15,12,13,14,15
+k_wea:      .byte 0,1,-1,-1,4,5,-1,-1,8,9,-1,-1,12,13,-1,-1     # pshufb: the even words of a
+k_web:      .byte -1,-1,0,1,-1,-1,4,5,-1,-1,8,9,-1,-1,12,13     # vector, and of a second one between them
+k_woa:      .byte 2,3,-1,-1,6,7,-1,-1,10,11,-1,-1,14,15,-1,-1   # the odd words
+k_wob:      .byte -1,-1,2,3,-1,-1,6,7,-1,-1,10,11,-1,-1,14,15
+k_01:       .fill 16, 1, 0x01
 
 .text
-.globl act_q8k, kern_q4k, kern_q5k, kern_q6k, kern_q4k_m, kern_q5k_m, kern_q6k_m
+.globl act_q8k, act_q8kp, k_perm, kern_q4k, kern_q5k, kern_q6k, kern_q4k_m, kern_q5k_m, kern_q6k_m
 
 # Quantize a vector to int8 with one scale per block of 256: d = max|x| / 127,
 # q = round(x / d), and the sum of q over every 16 elements.  rsi = x, rcx = n (multiple
@@ -1526,12 +1535,10 @@ kern_q4k:
     vpmaddubsw xmm8, xmm8, [r8+64*\k+32]
     vpmaddubsw xmm9, xmm9, [r8+64*\k+48]
     vpaddw xmm8, xmm8, xmm9
-    vpshufb xmm12, xmm1, [rip+k_bw+32*\k]
+    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2k, odd words: sub-block 2k + 1
+    vpshufb xmm12, xmm1, [rip+k_bw2+16*\k]
     vpmaddwd xmm10, xmm10, xmm12
     vpaddd xmm6, xmm6, xmm10
-    vpshufb xmm12, xmm1, [rip+k_bw+32*\k+16]
-    vpmaddwd xmm8, xmm8, xmm12
-    vpaddd xmm6, xmm6, xmm8
     .endr
     vcvtdq2ps xmm6, xmm6
     vmulps xmm6, xmm6, xmm4
@@ -1549,6 +1556,7 @@ kern_q4k:
     cmp r12, r13
     jb 1b
     ret
+.skip 56, 0xcc
 
 # Q5_K weights (176 bytes per 256: d, dmin, 12 scale bytes, 32 high-bit bytes,
 # 128 nibble bytes).
@@ -1595,12 +1603,10 @@ kern_q5k:
     vpmaddubsw xmm8, xmm8, [r8+64*\k+32]
     vpmaddubsw xmm9, xmm9, [r8+64*\k+48]
     vpaddw xmm8, xmm8, xmm9
-    vpshufb xmm12, xmm1, [rip+k_bw+32*\k]
+    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2k, odd words: sub-block 2k + 1
+    vpshufb xmm12, xmm1, [rip+k_bw2+16*\k]
     vpmaddwd xmm10, xmm10, xmm12
     vpaddd xmm6, xmm6, xmm10
-    vpshufb xmm12, xmm1, [rip+k_bw+32*\k+16]
-    vpmaddwd xmm8, xmm8, xmm12
-    vpaddd xmm6, xmm6, xmm8
     .endr
     vcvtdq2ps xmm6, xmm6
     vmulps xmm6, xmm6, xmm4
@@ -1618,15 +1624,22 @@ kern_q5k:
     cmp r12, r13
     jb 1b
     ret
+.skip 56, 0xcc
 
-# One 16-element piece of a Q6_K block: xmm6 += scale_j * sum(q * x).
+# One 16-element piece of a Q6_K block; with the second piece of a pair:
+# xmm6 += scale_(j-1) * sum(q * x) of the first + scale_j * sum(q * x) of the second.
 # lo = register with the low 4 bits, hi = register with the 2 high bits already at bit 4.
 .macro K6_PIECE lo, hi, xoff, sreg, j
     vpor \lo, \lo, \hi
+    .if (\j) & 1
     vpmaddubsw \lo, \lo, [r8+\xoff]
-    vpshufb xmm12, \sreg, [rip+k_bw+16*\j]
+    vpaddw \lo, \lo, xmm13          # even words: sub-block j - 1, odd words: sub-block j
+    vpshufb xmm12, \sreg, [rip+k_bw2+8*(\j-1)]
     vpmaddwd \lo, \lo, xmm12
     vpaddd xmm6, xmm6, \lo
+    .else
+    vpmaddubsw xmm13, \lo, [r8+\xoff]
+    .endif
 .endm
 
 # Q6_K weights (210 bytes per 256: 128 low-nibble bytes, 64 high-bit bytes,
@@ -1753,6 +1766,7 @@ kern_q6k:
     cmp r12, r13
     jb 1b
     ret
+.skip 112, 0xcc
 
 # ---- K-quant kernels for a segment with several activations ----
 # The single kernels above unpack a weight row once per activation.  These unpack every
@@ -1866,8 +1880,8 @@ kern_q6k:
 .macro KM45_HEAD
     K45_UNPACK
     vmovdqu [rsp+KM_V1], xmm2
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
-    vpshufb xmm3, xmm1, [rip+k_bw+16*\j]
+    .irp j, 0, 1, 2, 3
+    vpshufb xmm3, xmm1, [rip+k_bw2+16*\j]
     vmovdqu [rsp+KM_SCL+16*\j], xmm3
     .endr
     movzx eax, word ptr [r14]
@@ -1881,7 +1895,22 @@ kern_q6k:
 .endm
 
 # One activation against the unpacked Q4_K / Q5_K block, in the order of the single kernel:
-# the min term is taken off, then the scaled sums are added.
+# the min term is taken off, then the scaled sums are added.  That last part (the sums to
+# floats, times the scale, to the accumulator) is computed in the middle of the next pair,
+# where nothing waits behind it (D69): xmm7 = the sums, xmm12 = the scale, xmm13 = the
+# accumulator of the pair before, which lies 16 bytes below this one.  Before the first
+# pair of a block it stores 0 below the accumulators.
+.macro KM45_TAIL
+    vcvtdq2ps xmm7, xmm7
+    vmulps xmm7, xmm7, xmm12
+    vaddps xmm13, xmm13, xmm7
+    vmovups [r15-16], xmm13
+.endm
+.macro KM45_FIRST                   # no pair before the first
+    vpxor xmm7, xmm7, xmm7
+    vxorps xmm12, xmm12, xmm12
+    vxorps xmm13, xmm13, xmm13
+.endm
 .macro KM45_PAIR
     KM_PAIR_PTRS
     vmovups xmm0, [r15]
@@ -1895,22 +1924,42 @@ kern_q6k:
     vmulps xmm3, xmm3, xmm5
     vsubps xmm0, xmm0, xmm3
     vpxor xmm6, xmm6, xmm6
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
-    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
-    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
-    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
-    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
+    .irp j, 0, 1
+    vmovdqu xmm10, [rsp+KM_TMP+64*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+64*\j+16]
+    vmovdqu xmm8, [rsp+KM_TMP+64*\j+32]
+    vmovdqu xmm9, [rsp+KM_TMP+64*\j+48]
+    vpmaddubsw xmm10, xmm10, [rsi+64*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+64*\j+16]
+    vpmaddubsw xmm8, xmm8, [rsi+64*\j+32]
+    vpmaddubsw xmm9, xmm9, [rsi+64*\j+48]
     vpaddw xmm10, xmm10, xmm11
+    vpaddw xmm8, xmm8, xmm9
+    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2j, odd words: sub-block 2j + 1
     vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
     vpaddd xmm6, xmm6, xmm10
     .endr
-    vmovss xmm4, [rsp+KM_D]
-    vmulss xmm4, xmm4, [rdi+rbx*4]
-    vshufps xmm4, xmm4, xmm4, 0
-    vcvtdq2ps xmm6, xmm6
-    vmulps xmm6, xmm6, xmm4
-    vaddps xmm0, xmm0, xmm6
-    vmovups [r15], xmm0
+    KM45_TAIL                       # of the pair before
+    .irp j, 2, 3
+    vmovdqu xmm10, [rsp+KM_TMP+64*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+64*\j+16]
+    vmovdqu xmm8, [rsp+KM_TMP+64*\j+32]
+    vmovdqu xmm9, [rsp+KM_TMP+64*\j+48]
+    vpmaddubsw xmm10, xmm10, [rsi+64*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+64*\j+16]
+    vpmaddubsw xmm8, xmm8, [rsi+64*\j+32]
+    vpmaddubsw xmm9, xmm9, [rsi+64*\j+48]
+    vpaddw xmm10, xmm10, xmm11
+    vpaddw xmm8, xmm8, xmm9
+    vpaddw xmm10, xmm10, xmm8       # even words: sub-block 2j, odd words: sub-block 2j + 1
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    .endr
+    vmovss xmm12, [rsp+KM_D]
+    vmulss xmm12, xmm12, [rdi+rbx*4]
+    vshufps xmm12, xmm12, xmm12, 0
+    vmovdqa xmm7, xmm6
+    vmovaps xmm13, xmm0
     add r9, 32
     add r15, 16
 .endm
@@ -1937,9 +1986,11 @@ kern_q4k_m:
     vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
     .endr
     KM_PAIRS_BEGIN
+    KM45_FIRST
 3:  KM45_PAIR
     dec rcx
     jnz 3b
+    KM45_TAIL                       # of the last pair
     add r14, 144
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -1949,6 +2000,7 @@ kern_q4k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
+.skip 64, 0xcc
 
 kern_q5k_m:
     KM_ENTER
@@ -1992,9 +2044,11 @@ kern_q5k_m:
     vmovdqu [rsp+KM_TMP+64*\k+48], xmm9
     .endr
     KM_PAIRS_BEGIN
+    KM45_FIRST
 3:  KM45_PAIR
     dec rcx
     jnz 3b
+    KM45_TAIL                       # of the last pair
     add r14, 176
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -2004,6 +2058,7 @@ kern_q5k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
+.skip 64, 0xcc
 
 # One 16-weight piece of a Q6_K block to the unpacked bytes: low 4 bits from lsrc (its high
 # nibbles when lsh is 4), the 2 high bits from hsrc shifted right by hsh.
@@ -2025,9 +2080,17 @@ kern_q5k_m:
     vmovdqu [rsp+KM_TMP+\xoff], xmm10
 .endm
 
+.macro KM6_TAIL                      # as KM45_TAIL: xmm8 = the sums, xmm9 = the scale of the pair
+    vcvtdq2ps xmm8, xmm8            # before; before the first pair of a block it adds 0 to the
+    vmulps xmm8, xmm8, xmm9         # 0 below the accumulators
+    vaddps xmm8, xmm8, [r15-16]
+    vmovups [r15-16], xmm8
+.endm
 kern_q6k_m:
     KM_ENTER
     vmovdqa xmm14, [rip+k_03]
+    vxorps xmm0, xmm0, xmm0
+    vmovups [rsp+KM_ACC-16], xmm0
 1:  KM_ROW_BEGIN
 2:  prefetcht0 [r14+PF_K]
     prefetcht0 [r14+PF_K+64]
@@ -2037,11 +2100,11 @@ kern_q6k_m:
     vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
     vmovdqu [rsp+KM_V1], xmm1
     vmovdqu [rsp+KM_V2], xmm2
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7
-    vpshufb xmm3, xmm1, [rip+k_bw+16*\j]
+    .irp j, 0, 1, 2, 3
+    vpshufb xmm3, xmm1, [rip+k_bw2+16*\j]
     vmovdqu [rsp+KM_SCL+16*\j], xmm3
-    vpshufb xmm3, xmm2, [rip+k_bw+16*\j]
-    vmovdqu [rsp+KM_SCL+128+16*\j], xmm3
+    vpshufb xmm3, xmm2, [rip+k_bw2+16*\j]
+    vmovdqu [rsp+KM_SCL+64+16*\j], xmm3
     .endr
     movzx eax, word ptr [r14+208]
     vmovd xmm5, eax
@@ -2064,6 +2127,8 @@ kern_q6k_m:
     KM6_PIECE xmm9, 4, xmm4, 6, 128*\h+112
     .endr
     KM_PAIRS_BEGIN
+    vpxor xmm8, xmm8, xmm8                  # no pair before the first
+    vxorps xmm9, xmm9, xmm9
 3:  KM_PAIR_PTRS
     vmovdqu xmm6, [rsp+KM_V1]               # offset term: -32 * sum(scale_j * bsum_j)
     vmovdqu xmm7, [rsp+KM_V2]
@@ -2073,23 +2138,34 @@ kern_q6k_m:
     vpslld xmm6, xmm6, 5
     vpxor xmm7, xmm7, xmm7
     vpsubd xmm6, xmm7, xmm6
-    .irp j, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-    vmovdqu xmm10, [rsp+KM_TMP+16*\j]
-    vpmaddubsw xmm10, xmm10, [rsi+16*\j]
+    .irp j, 0, 1, 2, 3
+    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
+    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
+    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
     vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
     vpaddd xmm6, xmm6, xmm10
     .endr
-    vmovss xmm5, [rsp+KM_D]
-    vmulss xmm5, xmm5, [rdi+rbx*4]
-    vshufps xmm5, xmm5, xmm5, 0
-    vcvtdq2ps xmm6, xmm6
-    vmulps xmm6, xmm6, xmm5
-    vaddps xmm6, xmm6, [r15]
-    vmovups [r15], xmm6
+    KM6_TAIL                        # of the pair before
+    .irp j, 4, 5, 6, 7
+    vmovdqu xmm10, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm11, [rsp+KM_TMP+32*\j+16]
+    vpmaddubsw xmm10, xmm10, [rsi+32*\j]
+    vpmaddubsw xmm11, xmm11, [rsi+32*\j+16]
+    vpaddw xmm10, xmm10, xmm11      # even words: sub-block 2j, odd words: sub-block 2j + 1
+    vpmaddwd xmm10, xmm10, [rsp+KM_SCL+16*\j]
+    vpaddd xmm6, xmm6, xmm10
+    .endr
+    vmovss xmm9, [rsp+KM_D]
+    vmulss xmm9, xmm9, [rdi+rbx*4]
+    vshufps xmm9, xmm9, xmm9, 0
+    vmovdqa xmm8, xmm6
     add r9, 32
     add r15, 16
     dec rcx
     jnz 3b
+    KM6_TAIL                        # of the last pair
     add r14, 210
     inc rbx
     cmp rbx, [rsp+KM_NBLK]
@@ -2099,6 +2175,7 @@ kern_q6k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
+.skip 162, 0xcc
 
 # kern_q8r for rows that are in a cache (the passes of a batch after the first over a
 # chunk).  A step of kern_q8r is as long as the results of its last multiply take to
@@ -2213,4 +2290,239 @@ kern_q8r_c:
     cmp r12, r13
     jb 1b
     ret
-.skip 114, 0xcc
+.skip 268, 0xcc
+
+# ---- The private form of the K blocks ----
+# Two sub-blocks whose products meet in one vector (Q4_K, Q5_K: sub-blocks 2k and 2k+1 of
+# 32 weights; Q6_K: 2g and 2g+1 of 16) are stored with their weights interleaved: the
+# words (pairs of bytes) of every vector hold weights of the first and of the second
+# sub-block in turn, and the activation comes in the same order (act_q8kp).  vpmaddubsw
+# then leaves the sums of the first sub-block in the even words and of the second in the
+# odd words, the vectors of both can be added as words, and one vpmaddwd multiplies them by
+# the two scales: a multiply fewer for every two sub-blocks.  Word m of a vector still
+# holds elements 4m .. 4m+3 of its 16, as in the stored order, so each of the four sums
+# of a block is the same integer and the results are the same bit for bit.  The sums of
+# words stay below 2^15: 8 * 31 * 127 (Q5_K), 4 * 63 * 127 (Q6_K).
+.macro K_WEAVE a, b, e, o           # e = the even words of a and b in turn, o = their odd words
+    vpshufb \e, \a, [rip+k_wea]
+    vpshufb xmm12, \b, [rip+k_web]
+    vpor \e, \e, xmm12
+    vpshufb \o, \a, [rip+k_woa]
+    vpshufb xmm12, \b, [rip+k_wob]
+    vpor \o, \o, xmm12
+.endm
+
+.macro K6_PACK x, lo, hb             # unpacked vectors x, x+32, x+64, x+96 -> 32 bytes of ql at lo, 16 of qh at hb
+    vmovdqu xmm0, [rsp+KM_TMP+\x]
+    vmovdqu xmm1, [rsp+KM_TMP+\x+32]
+    vmovdqu xmm2, [rsp+KM_TMP+\x+64]
+    vmovdqu xmm3, [rsp+KM_TMP+\x+96]
+    vpand xmm4, xmm0, xmm15
+    vpand xmm5, xmm2, xmm15
+    vpsllw xmm5, xmm5, 4
+    vpor xmm4, xmm4, xmm5
+    vmovdqu [rdi+\lo], xmm4
+    vpand xmm4, xmm1, xmm15
+    vpand xmm5, xmm3, xmm15
+    vpsllw xmm5, xmm5, 4
+    vpor xmm4, xmm4, xmm5
+    vmovdqu [rdi+\lo+32], xmm4
+    vpsrlw xmm0, xmm0, 4
+    vpand xmm0, xmm0, xmm14
+    vpsrlw xmm1, xmm1, 4
+    vpand xmm1, xmm1, xmm14
+    vpsllw xmm1, xmm1, 2
+    vpor xmm0, xmm0, xmm1
+    vpsrlw xmm2, xmm2, 4
+    vpand xmm2, xmm2, xmm14
+    vpsllw xmm2, xmm2, 4
+    vpor xmm0, xmm0, xmm2
+    vpsrlw xmm3, xmm3, 4
+    vpand xmm3, xmm3, xmm14
+    vpsllw xmm3, xmm3, 6
+    vpor xmm0, xmm0, xmm3
+    vmovdqu [rdi+\hb], xmm0
+.endm
+
+# Blocks of a K tensor to their private form (model_localize).  rsi = source, rdi =
+# destination, rcx = blocks (not 0), eax = GT_Q4KP, GT_Q5KP or GT_Q6KP.
+# Clobbers rax, rcx, rsi, rdi, xmm0-xmm15.
+k_perm:
+    vmovdqa xmm15, [rip+k_0f]
+    cmp eax, GT_Q5KP
+    je 5f
+    ja 6f
+4:  vmovdqu xmm0, [rsi]             # d, dmin, scales and mins
+    vmovdqu [rdi], xmm0
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [rsi+16+32*\k]
+    vmovdqu xmm9, [rsi+32+32*\k]
+    vpand xmm0, xmm8, xmm15         # sub-block 2k: weights 0..15
+    vpand xmm1, xmm9, xmm15         # 16..31
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm2, xmm8, xmm15         # sub-block 2k+1: weights 0..15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm3, xmm9, xmm15         # 16..31
+    K_WEAVE xmm0, xmm2, xmm4, xmm5
+    K_WEAVE xmm1, xmm3, xmm6, xmm7
+    vpsllw xmm6, xmm6, 4
+    vpor xmm4, xmm4, xmm6
+    vpsllw xmm7, xmm7, 4
+    vpor xmm5, xmm5, xmm7
+    vmovdqu [rdi+16+32*\k], xmm4
+    vmovdqu [rdi+32+32*\k], xmm5
+    .endr
+    add rsi, 144
+    add rdi, 144
+    dec rcx
+    jnz 4b
+    ret
+5:  vmovdqu xmm0, [rsi]
+    vmovdqu [rdi], xmm0
+    vmovdqu xmm13, [rsi+16]         # fifth bits of weights 0..15 of every sub-block
+    vmovdqu xmm14, [rsi+32]         # and of 16..31
+    vpxor xmm10, xmm10, xmm10       # those of the private form
+    vpxor xmm11, xmm11, xmm11
+    .irp k, 0, 1, 2, 3
+    vmovdqu xmm8, [rsi+48+32*\k]
+    vmovdqu xmm9, [rsi+64+32*\k]
+    vpand xmm0, xmm8, xmm15
+    vpand xmm1, xmm9, xmm15
+    vpsrlw xmm8, xmm8, 4
+    vpand xmm2, xmm8, xmm15
+    vpsrlw xmm9, xmm9, 4
+    vpand xmm3, xmm9, xmm15
+    vmovdqa xmm7, [rip+k_bit+32*\k]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm0, xmm0, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm1, xmm1, xmm12
+    vmovdqa xmm7, [rip+k_bit+32*\k+16]
+    vpand xmm12, xmm13, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm2, xmm2, xmm12
+    vpand xmm12, xmm14, xmm7
+    vpcmpeqb xmm12, xmm12, xmm7
+    vpand xmm12, xmm12, [rip+k_10]
+    vpor xmm3, xmm3, xmm12
+    K_WEAVE xmm0, xmm2, xmm4, xmm5
+    K_WEAVE xmm1, xmm3, xmm6, xmm7
+    vpand xmm8, xmm4, xmm15
+    vpand xmm9, xmm6, xmm15
+    vpsllw xmm9, xmm9, 4
+    vpor xmm8, xmm8, xmm9
+    vmovdqu [rdi+48+32*\k], xmm8
+    vpand xmm8, xmm5, xmm15
+    vpand xmm9, xmm7, xmm15
+    vpsllw xmm9, xmm9, 4
+    vpor xmm8, xmm8, xmm9
+    vmovdqu [rdi+64+32*\k], xmm8
+    vpsrlw xmm4, xmm4, 4
+    vpand xmm4, xmm4, [rip+k_01]
+    vpsllw xmm4, xmm4, 2*\k
+    vpor xmm10, xmm10, xmm4
+    vpsrlw xmm5, xmm5, 4
+    vpand xmm5, xmm5, [rip+k_01]
+    vpsllw xmm5, xmm5, 2*\k
+    vpor xmm11, xmm11, xmm5
+    vpsrlw xmm6, xmm6, 4
+    vpand xmm6, xmm6, [rip+k_01]
+    vpsllw xmm6, xmm6, 2*\k+1
+    vpor xmm10, xmm10, xmm6
+    vpsrlw xmm7, xmm7, 4
+    vpand xmm7, xmm7, [rip+k_01]
+    vpsllw xmm7, xmm7, 2*\k+1
+    vpor xmm11, xmm11, xmm7
+    .endr
+    vmovdqu [rdi+16], xmm10
+    vmovdqu [rdi+32], xmm11
+    add rsi, 176
+    add rdi, 176
+    dec rcx
+    jnz 5b
+    ret
+6:  sub rsp, 256                    # the 256 weights of a block, as kern_q6k_m unpacks them
+    vmovdqa xmm14, [rip+k_03]
+7:  .irp h, 0, 1
+    vmovdqu xmm3, [rsi+128+32*\h]
+    vmovdqu xmm4, [rsi+144+32*\h]
+    vmovdqu xmm8, [rsi+64*\h]
+    vmovdqu xmm9, [rsi+64*\h+16]
+    KM6_PIECE xmm8, 0, xmm3, 0, 128*\h
+    KM6_PIECE xmm9, 0, xmm4, 0, 128*\h+16
+    KM6_PIECE xmm8, 4, xmm3, 4, 128*\h+64
+    KM6_PIECE xmm9, 4, xmm4, 4, 128*\h+80
+    vmovdqu xmm8, [rsi+64*\h+32]
+    vmovdqu xmm9, [rsi+64*\h+48]
+    KM6_PIECE xmm8, 0, xmm3, 2, 128*\h+32
+    KM6_PIECE xmm9, 0, xmm4, 2, 128*\h+48
+    KM6_PIECE xmm8, 4, xmm3, 6, 128*\h+96
+    KM6_PIECE xmm9, 4, xmm4, 6, 128*\h+112
+    .endr
+    .irp g, 0, 1, 2, 3, 4, 5, 6, 7  # sub-blocks 2g and 2g+1
+    vmovdqu xmm0, [rsp+KM_TMP+32*\g]
+    vmovdqu xmm1, [rsp+KM_TMP+32*\g+16]
+    K_WEAVE xmm0, xmm1, xmm4, xmm5
+    vmovdqu [rsp+KM_TMP+32*\g], xmm4
+    vmovdqu [rsp+KM_TMP+32*\g+16], xmm5
+    .endr
+    K6_PACK 0, 0, 128               # the vectors that share bytes of the stored block
+    K6_PACK 16, 16, 144
+    K6_PACK 128, 64, 160
+    K6_PACK 144, 80, 176
+    vmovdqu xmm0, [rsi+192]         # scales, d
+    vmovdqu [rdi+192], xmm0
+    movzx eax, word ptr [rsi+208]
+    mov [rdi+208], ax
+    add rsi, 210
+    add rdi, 210
+    dec rcx
+    jnz 7b
+    add rsp, 256
+    ret
+
+# act_q8k for the private K blocks: the values in the order of their weights.  Same
+# arguments (rsi = x, rcx = n, rdi = q, rdx = scales, r8 = sums); clobbers what act_q8k
+# clobbers.
+.macro AK_WEAVE a, b, off
+    vpshufb xmm4, \a, [rip+k_wea]
+    vpshufb xmm5, \b, [rip+k_web]
+    vpor xmm4, xmm4, xmm5
+    vmovdqu [rdi+\off], xmm4
+    vpshufb xmm4, \a, [rip+k_woa]
+    vpshufb xmm5, \b, [rip+k_wob]
+    vpor xmm4, xmm4, xmm5
+    vmovdqu [rdi+\off+16], xmm4
+.endm
+act_q8kp:
+    push rdi
+    push rcx
+    call act_q8k
+    pop rcx
+    pop rdi
+    cmp qword ptr [rip+mv_type], GT_Q6KP
+    je 2f
+    shr rcx, 6
+1:  vmovdqu xmm0, [rdi]
+    vmovdqu xmm1, [rdi+16]
+    vmovdqu xmm2, [rdi+32]
+    vmovdqu xmm3, [rdi+48]
+    AK_WEAVE xmm0, xmm2, 0
+    AK_WEAVE xmm1, xmm3, 32
+    add rdi, 64
+    dec rcx
+    jnz 1b
+    ret
+2:  shr rcx, 5
+3:  vmovdqu xmm0, [rdi]
+    vmovdqu xmm1, [rdi+16]
+    AK_WEAVE xmm0, xmm1, 0
+    add rdi, 32
+    dec rcx
+    jnz 3b
+    ret

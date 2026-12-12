@@ -41,6 +41,9 @@
 .equ GT_Q4_K, 12
 .equ GT_Q5_K, 13
 .equ GT_Q6_K, 14
+.equ GT_Q4KP, 15        # private: Q4_K, Q5_K, Q6_K blocks with the weights of every two
+.equ GT_Q5KP, 16        # sub-blocks interleaved, see model_localize and the K kernels (in a
+.equ GT_Q6KP, 17        # file these numbers are types the engine does not read)
 .equ GT_IQ4_NL, 20
 .equ GT_BF16, 30
 .equ GT_Q8R, 31         # private: Q8_0 rows rearranged in memory, see model_localize

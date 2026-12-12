@@ -32,9 +32,9 @@ e_wide:     .asciz "q4asm: a matrix row is longer than 8192 elements\n"
 e_seg:      .asciz "q4asm: too many segments in one product\n"
 # per ggml type: elements per block, bytes per block (0 = type not supported)
 .balign 4
-blk_elems:  .long 1, 1, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 256, 256, 256, 0, 0, 0, 0, 0, 32
+blk_elems:  .long 1, 1, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 256, 256, 256, 256, 256, 256, 0, 0, 32
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 32, 32, 32, 32
-blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 0, 0, 0, 0, 0, 18
+blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 144, 176, 210, 0, 0, 18
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 34, 26, 22, 18
 
 .equ PAD_FLG, 186
@@ -150,17 +150,17 @@ mv_begin:
     xor r8d, r8d                    # the kernel for several activations, where there is one
     lea rcx, [rip+kern_q4k]
     lea r9, [rip+kern_q4k_m]
-    cmp eax, GT_Q4_K
+    cmp eax, GT_Q4KP
     cmove rdx, rcx
     cmove r8, r9
     lea rcx, [rip+kern_q5k]
     lea r9, [rip+kern_q5k_m]
-    cmp eax, GT_Q5_K
+    cmp eax, GT_Q5KP
     cmove rdx, rcx
     cmove r8, r9
     lea rcx, [rip+kern_q6k]
     lea r9, [rip+kern_q6k_m]
-    cmp eax, GT_Q6_K
+    cmp eax, GT_Q6KP
     cmove rdx, rcx
     cmove r8, r9
     lea r9, [rip+kern_q8r_m]
@@ -282,7 +282,7 @@ mv_act:
     je act_q8r
     cmp qword ptr [rip+mv_type], GT_N6
     jae act_q8
-    jmp act_q8k
+    jmp act_q8kp                    # (the kernels that are left read the private K forms)
 2:  ret
 
 # Open a segment of the current product: rows first .. first + count - 1 of a tensor.

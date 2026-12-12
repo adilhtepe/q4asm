@@ -2025,3 +2025,57 @@ second). `make check` passes. An independent review of the change found no defec
 The numbers of the program with the step alone are about two cycles lower here than
 in D68; the runs of one series compare, not those of two (the core's clock follows
 what else the server runs).
+
+<a id="d70"></a>**D70 - The weights of two K sub-blocks interleaved (2026-12-12, the same goal).** The
+experts are Q4_K, Q5_K and Q6_K, and in a prompt each block of their weights is
+multiplied with about 11 activations (`kern_q4k_m` and its like). A program with that
+step alone (one activation against the unpacked block, everything in the first-level
+cache) gives 34.9 cycles for the 29 multiplies of a Q4_K or Q5_K pair, and 31.2
+without the three multiplies of the min term: this step is bound by the multiplier.
+What [D68](#d68) did for Q8_0 fits here too. A block has 8 sub-blocks of 32 weights,
+each with a scale (Q6_K: 16 of 16); `vpmaddubsw` sums pairs of products into words,
+and every sub-block had a `vpmaddwd` of its own to multiply its words by its scale.
+Stored so that the words of a vector hold weights of two sub-blocks in turn, the
+vectors of both add up as words (they stay below 2^15: 8 times 31 times 127 for Q5_K,
+4 times 63 times 127 for Q6_K) and one `vpmaddwd` multiplies the even words by the
+one scale and the odd words by the other: 25 multiplies a pair where there were 29,
+and 29 where Q6_K had 37.
+
+The private copy of a K tensor whose rows are whole blocks now holds that order
+(`k_perm` in `model_localize`; the block is a valid block of its format with its
+weights permuted, so the kernels unpack it as before), the quantized activation comes
+in the same order (`act_q8kp`), and all six K kernels sum this way. Word m of a
+vector still holds weights 4m to 4m+3 of its 16, so each of the four integer sums of
+a block is the same number and every result is the same bit for bit (the three state
+checksums of D68; the suite). The private forms have type numbers of their own
+(`GT_Q4KP`, `GT_Q5KP`, `GT_Q6KP`), so that nothing reads them as blocks of the file.
+
+The kernels for several activations also compute the float part of a pair (its sums to
+floats, times the scale, to the accumulator) in the middle of the next pair, as
+[D69](#d69) does for the Q8_0 step: in the program 31.7 cycles a pair against 32.8
+with the fewer multiplies alone and 34.9 before. In the engine the fewer multiplies
+gave the prompt of 2,700 tokens 1.9% and the late float part another 0.65% (three
+rounds, the three builds in turn: 96,981, 95,150 and 94,530 million cycles).
+
+Left as they were: a K tensor whose rows are not whole blocks (none in these models)
+keeps its file form and the float kernel, and so does one that is not copied
+(`test-linear`, the check of an early milestone, now multiplies K tensors with the
+float kernel). A file with a tensor of one of the three type numbers, which are types
+of ggml the engine does not read, ends `model_localize` with a message.
+
+Rounds in alternation, the order turned every round, against the build of D69. The
+standard workloads, three rounds: the prompt -2.5% (94,530 against 96,981), 100 tokens
+after it -1.8%, drafted code -1.9% (12,654 against 12,902), plain decoding the same
+(24,554 against 24,577); the states the same. A new message of 4,299 tokens at the end
+of three conversations of 65,000 to 72,000 tokens, three rounds: 51,145 / 51,559 /
+51,456 ms against 52,262 / 52,991 / 52,891 (-2.5%, 83.7 tokens a second); the
+feed-forward half 48.9 thousand million cycles against 52.2. Generation in those
+contexts: with the framework's sampling 40,992 / 41,161 / 41,274 ms against 41,723 /
+42,657 / 41,843 (medians -1.6%), the answers the same; at temperature 0 without
+drafts 16,199 against 16,207 (medians of three); with drafts, four rounds, 8,147
+against 8,266 (-1.4%, 39.8 tokens a second). A prompt of 17,327 tokens through the
+server, a run each: 193.5 s against 199.9 (89.5 tokens a second). Start-up is not
+longer by anything that shows (6.2 s against 6.6 for 20 tokens from the page cache).
+`make check` passes. An independent review of the change found no defect in the
+kernels, the permutation or the bounds; it modelled `k_perm`, `act_q8kp` and the sums
+of the six kernels in Python for 3,000 blocks a format.
