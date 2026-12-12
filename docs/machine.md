@@ -199,6 +199,11 @@ tokens it keeps (up to four), and uses no processor time between requests.
   second), generation in those conversations 0.9% (35.8 tokens per second with the
   framework's sampling; 38.6 at temperature 0), a prompt of 17,327 tokens in 210 s
   (83 tokens per second).
+  Since build a5d93e1 the passes of a prompt batch over rows that are in the cache run a
+  kernel made for that ([D69](decisions.md#d69)): such a message another 2.7% faster
+  (81 tokens per second), generation in those conversations 0.8% (36.0 tokens per second
+  with the framework's sampling; 39.1 at temperature 0), a prompt of 17,327 tokens in
+  199 s (87 tokens per second).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
