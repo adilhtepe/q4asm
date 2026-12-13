@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D78), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D79), and those
 files own the numbers.
 
 ## Where it stands
@@ -339,6 +339,15 @@ They are listed because the reasons are more useful than the attempts.
 | Other thresholds for the drafts, after drafts became cheaper, and again with the new draft block | within the spread | more drafts gain on one text and lose on another |
 | The routers' f32 matrices, whose values are all bf16 values, stored as bf16 | prompts 1.4% slower, plain decoding 1.2% faster | a prompt widens each row back to f32 once per batch token |
 | The new draft block in Q8_0 instead of Q5_K | no faster | its drafts are not accepted more often, and it reads 1.6 times the bytes |
+| The draft block's attention over the last 1,024 or 2,048 cells instead of the indexer's choice ([D79](decisions.md#d79)) | long conversations 3% slower with drafts at temperature 0, 0.7% with sampling | the scoring it saves is cheap; the drafts lose what the indexer finds far back |
+| A first draft only from 0.70 probability instead of 0.55, after the 4-bit draft head ([D79](decisions.md#d79)) | the standard workloads up to 1% faster, the server's requests and long conversations unchanged | as in D51: what a threshold gains on one text it loses on another |
+| Copies from any of the last eight places of the four tokens whose next token is the draft head's ([D79](decisions.md#d79)) | temperature 0 0.6% faster, the framework's sampling 1.6% slower | under sampling the older places are wrong more often |
+| A new copy only one draft longer than the last copy round accepted ([D79](decisions.md#d79)) | long conversations 4.6 to 4.8% slower | a short copy takes the place of the draft head's drafts and of a longer copy that would have been right |
+| Copies only after six matching tokens instead of four ([D79](decisions.md#d79)) | the server's requests and long conversations unchanged | the tokens before the four rarely decide |
+| The draft step's search for the most likely token as a vector search ([D79](decisions.md#d79)) | 0.17% | the search and the sum of the probabilities are 0.5% of generation together |
+| The scales of Q8_0 rows between their values instead of at the start of the row, in a test program ([D79](decisions.md#d79)) | the same 91 to 92 GB/s | the bus is the limit either way |
+| A faster form of the hyper-connection products ([D79](decisions.md#d79)) | not built | they read 1.58 MB per million cycles, faster per byte than the other Q8_0 products: their share is their size |
+| The delta rule of a prompt in chunks (the WY form), which changes the rounding ([D79](decisions.md#d79)) | not built, the owner's choice | the batch delta rule is 3.8 to 3.9% of a prompt and generation does not use it: at most about 2.6% of a prompt |
 
 ## Things worth knowing on this kind of machine
 
@@ -353,6 +362,10 @@ They are listed because the reasons are more useful than the attempts.
 - **Strides of 1024 bytes are bad for a 256 KB L2 with 512 sets.**
 - **Compare alternating runs only.** The speed of this server drifts by 2 to 3% over a
   night; two builds are compared by running them in turn, several times.
+- **Time all of what a change can move.** A first draft below its threshold turns a round
+  into a plain pass. Timers that covered only the drafted rounds missed those passes and
+  reported a change of the drafts as 4% faster where the whole of generation was not
+  ([D78](decisions.md#d78), [D79](decisions.md#d79)).
 
 ## Measuring
 
@@ -370,7 +383,9 @@ total, the time inside jobs and the time the main thread waited for the other th
 The second line is the part of every section that ran inside jobs; the difference is the
 work of the main thread alone. The `type` lines give cycles, megabytes read and calls per
 weight format, from which the bus speed of every kernel follows. `gen` also prints a
-checksum of the model state, which tells whether a change altered any result.
+checksum of the model state, which tells whether a change altered any result. The total
+counts the passes only, not the draft steps: a change on the side of the drafts is timed
+over every call of `gen_next` ([D78](decisions.md#d78)).
 
 | Command | Measures |
 |---|---|

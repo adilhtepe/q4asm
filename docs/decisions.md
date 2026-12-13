@@ -2361,3 +2361,49 @@ placed in the code section (the first write would have faulted; moved to `tabvar
 before any measurement) and that rows decoded from the file could wait on the disk for
 a prompt whose pages had left the page cache, about 1 ms a row; the final build decodes
 them from the copy in memory instead.
+
+<a id="d79"></a>**D79 - What was tried after D78 and not adopted (2026-12-13, the same goal).**
+Each was measured against the build of D78 in rounds in turn, the drafts' side over every
+call of `gen_next` and through the server's real workloads (the three benchmark requests;
+200 new tokens at the end of three conversations of 65,000 to 72,000 tokens at temperature
+0 and with the framework's sampling). The states were the same in every build, the answers
+under sampling too.
+
+- *The draft block's attention over the last 1,024 or 2,048 cells*, without the indexer's
+  query and scores. At a prompt of about 15,000 tokens the draft steps took 892 and 971
+  million cycles instead of 987, and generation was within the spread; at the end of the
+  long conversations generation with drafts at temperature 0 took 10,488 ms against
+  10,195 (+3%), with sampling 52.2 million cycles a token against 51.9 (+0.7%), with 1,402
+  of 1,647 drafts accepted against 1,408 of 1,677. The first measurement of this summed
+  only the timers of drafted rounds and is void.
+- *A first draft only from 0.70 probability* (`sp_min`, 0.55): the standard workloads,
+  four rounds, drafted code -1.0%, Turkish -0.8%, the model's own block +0.1%; the
+  benchmark requests the same (38.5 and 30.7 tokens/s), the long conversations +0.4% at
+  temperature 0 and unchanged with sampling. 0.85 was slower on every workload.
+- *Copies from any of the last eight places* of the four tokens whose next token is the
+  draft head's (a chain of earlier places by index, walked by `ng_find`): temperature 0
+  9,980 ms against 10,052 (-0.6%), sampling 52.2 against 51.4 million cycles a token
+  (+1.6%), 1,408 of 1,718 drafts accepted against 1,408 of 1,677.
+- *A new copy only one draft longer than the last copy round accepted*, at most four:
+  temperature 0 10,541 ms against 10,079 (+4.6%), sampling 53.8 against 51.5 (+4.6%),
+  1,383 drafts accepted against 1,408.
+- *Copies only after six matching tokens*: drafted code -0.8% (within D78's spread),
+  Turkish -0.7%; the long conversations and the benchmark requests unchanged.
+- *The draft step's search for the most likely token as a vector search* (`vmaxps`, then
+  the first equal place): 22 million cycles less of about 12,600 in drafted code, 6 of
+  18,200 on Turkish.
+- *The scales of Q8_0 rows between their values* (16 bytes of scales before every 256 of
+  values instead of all scales at the start of the row), in a test program that streams
+  rows with the kernel's step from node-local memory on 24 threads: 91.1 to 92.3 GB/s
+  against 91.4 to 92.2, the bus limit either way. Not built into the engine.
+- *The hyper-connection products* were timed on a prompt of 8,100 tokens: the down
+  product took 14,532 of 258,476 million cycles, 1.43 million a call for 2.26 MB, faster
+  per byte than the Q8_0 products as a whole (1.58 against 1.26 MB per million cycles).
+  Nothing to win there without changing the order of the sums.
+- *The delta rule of a prompt in chunks (the WY form).* It computes the same mathematics
+  in another order, so the results would differ in their rounding. The batch delta rule
+  takes 3,375 of 86,013 million cycles of a prompt of 2,700 tokens and 17,909 of 465,307
+  of one of about 15,000 (3.9 and 3.8%); generation does not use it, and a token with its
+  drafts has to keep the order of a single token. Even three times as fast it would save
+  about 2.6% of a prompt. With these numbers the owner chose not to build it.
+
