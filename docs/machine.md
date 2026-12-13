@@ -232,6 +232,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   0.8 to 1.0% faster, a prompt of 17,327 tokens in 174 s (99.5 tokens per second).
   Since build b871dac the kernel of a token and its drafts addresses them by the step
   ([D76](decisions.md#d76)): generation with drafts in those conversations 0.8% faster.
+  Since build 4f14105 a token with its drafts writes one version of the delta-rule
+  state and computes the accepted one when drafts are rejected ([D77](decisions.md#d77)):
+  drafted generation 2.2 to 2.5% faster.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
