@@ -2336,11 +2336,17 @@ every one of the 248,320 rows. The output layer itself, and so the text, is unto
 `model_localize` copies a head already in an N form as it is.
 
 Rounds in alternation, the order turned every round, against the build of D77, timing
-the whole of generation (draft steps included). The standard workloads, three rounds:
-drafted code 11,398 million cycles against 11,701 (-2.6%), with the model's own draft
-block 12,824 against 13,112 (-2.2%), drafted Turkish 13,571 against 14,200 (-4.4%), with
-137, 114 and 83 drafts accepted against 137, 113 and 85; plain decoding 24,417 against
-24,456 and the prompt of 2,700 tokens 84,279 against 84,241 (passes only). The states
+the whole of generation (every call of `gen_next`, draft steps included). The standard
+workloads, three rounds: drafted code 12,616 million cycles against 12,763 (-1.2%), with
+the model's own draft block 14,831 against 15,130 (-2.0%), drafted Turkish 18,212
+against 18,156 (+0.3%), with 137, 114 and 83 drafts accepted against 137, 113 and 85;
+plain decoding 24,417 against 24,456 and the prompt of 2,700 tokens 84,279 against 84,241
+(passes only). The first measurement of this change summed the timers of the drafted
+rounds only and missed the rounds a first draft below `sp_min` turns into a plain pass;
+with fewer drafts proposed (119 against 121 on Turkish) more rounds went untimed, and it
+reported -2.6%, -2.2% and -4.4%. The gain on Turkish was that error: the coarser rows
+cost it two accepted drafts, which take what the cheaper steps save. The numbers above
+replace those of the first version of this entry. The states
 the same. At the end of three conversations of 65,000 to 72,000 tokens, with the first
 build of this change (rows that follow the conversation decoded from the file; the
 drafts the same as the final build's): the new messages of 4,295 tokens, six rounds,

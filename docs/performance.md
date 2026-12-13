@@ -307,8 +307,9 @@ In the order they were made, each kept only after the same checks passed:
     read every draft step, about half of the step. The head's rows only choose drafts,
     and every draft is checked by a pass with the output layer as it is, so they are now
     stored with 4 bits a weight and an f16 scale for every 32 (76 MB). The drafts that
-    are accepted hardly change, the text not at all. Drafted generation 2.2 to 4.4%
-    faster.
+    are accepted hardly change, the text not at all. Drafted code 1.2% faster, with the
+    model's own draft block 2.0%; Turkish unchanged, where the coarser rows lose two of
+    85 accepted drafts.
 
 ## What did not help
 
