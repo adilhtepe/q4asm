@@ -22,18 +22,18 @@
 <text x="286" y="108" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">A file written again with one change</text>
 <rect x="300" y="78" width="199.71428571428572" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
 <text x="507.7142857142857" y="94" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">23.3</text>
-<rect x="300" y="104" width="576.8571428571429" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="884.8571428571429" y="120" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">67.3</text>
+<rect x="300" y="104" width="606.8571428571429" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="914.8571428571429" y="120" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">70.8</text>
 <text x="286" y="184" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">New code</text>
 <rect x="300" y="154" width="139.71428571428572" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
 <text x="447.7142857142857" y="170" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">16.3</text>
-<rect x="300" y="180" width="296.57142857142856" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="604.5714285714286" y="196" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">34.6</text>
+<rect x="300" y="180" width="330.0" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="638.0" y="196" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">38.5</text>
 <text x="286" y="260" font-size="13.5" fill="#1f2937" text-anchor="end" font-weight="normal">Turkish prose</text>
 <rect x="300" y="230" width="132.0" height="22" rx="3" fill="#94a3b8" stroke="none" stroke-width="1"/>
 <text x="440.0" y="246" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">15.4</text>
-<rect x="300" y="256" width="244.28571428571422" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
-<text x="552.2857142857142" y="272" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">28.5</text>
+<rect x="300" y="256" width="260.57142857142856" height="22" rx="3" fill="#2563eb" stroke="none" stroke-width="1"/>
+<text x="568.5714285714286" y="272" font-size="13" fill="#1f2937" text-anchor="start" font-weight="600">30.4</text>
 <line x1="651.4285714285714" y1="56" x2="651.4285714285714" y2="300" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
 <text x="643.4285714285714" y="66" font-size="12" fill="#dc2626" text-anchor="end" font-weight="normal">what the memory bus allows for new text: 41</text>
 <rect x="300" y="340" width="14" height="14" rx="2" fill="#94a3b8" stroke="none" stroke-width="1"/>

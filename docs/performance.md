@@ -11,13 +11,13 @@ files own the numbers.
 
 | | llama.cpp server | q4asm |
 |---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 67.3 |
-| New code | 16.3 | 34.6 |
-| Turkish prose | 15.4 | 28.5 |
+| A 430-token file written again with one name changed | 23.3 tokens/s | 70.8 |
+| New code | 16.3 | 38.5 |
+| Turkish prose | 15.4 | 30.4 |
 | A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
-| A request asked again | | 67 to 71 |
-| Prompt processing | 32 to 46 | 53 to 99 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D75](decisions.md#d75)) | | 174 s (99 tokens/s) |
+| A request asked again | | 74 to 79 |
+| Prompt processing | 32 to 46 | 70 to 104 |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D75](decisions.md#d75)) | | 173 s (100 tokens/s) |
 | Plain decoding, no drafts | | 22 passes/s |
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
