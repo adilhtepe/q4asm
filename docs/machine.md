@@ -115,7 +115,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
   reconfigure it, or change the model it serves. Only timings may be taken from it, never
   the content of its conversations.
 - **q4asm is the default model of the agent framework** (OpenClaw 2026.12.4, account
-  `agent`) since 2026-12-08, at the owner's word: provider `q4asm` in its
+  `agent`) since 2026-12-08, as decided: provider `q4asm` in its
   `openclaw.json`, `agents.defaults.model.primary` = `q4asm/qwen4-35b-a3b`, and the
   llama.cpp server (`dl360p-local/qwen4-35b-a3b`) as the fallback. The file as it was
   before is next to it (`openclaw.json.bak-20261208-q4asm`). The first hour of real use is
@@ -237,6 +237,9 @@ tokens it keeps (up to four), and uses no processor time between requests.
   drafted generation 2.2 to 2.5% faster.
   Since build fcb5f58 the draft head holds 4 bits a weight, 76 MB a draft step instead of
   110 ([D78](decisions.md#d78)): drafted code 1.2% faster, Turkish unchanged.
+- **The model file is checked as it is read** ([D80](decisions.md#d80)): the deployed files load
+  as before, and `make check` now starts with T-GGUF (29 damaged files, a few seconds;
+  one is sparse, 11.5 GB on paper, in `build/gguf-tmp`).
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
@@ -249,7 +252,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
 - **Find processes by exact name** (`pgrep -x q4asm`). A pattern search that matches the
   command line of the searching shell kills that shell.
 - **Commit every step that passes `make check` and push it** (`main`, then this branch
-  rebased onto it), without asking: the owner's word of 2026-12-08.
+  rebased onto it), without asking: decided on 2026-12-08.
 
 ## What was measured here
 
