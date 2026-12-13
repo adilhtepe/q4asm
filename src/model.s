@@ -256,7 +256,9 @@ WSF logits, VOCAB_MAX*4
 .equ PAD_QS, 8
 .equ PAD_SC, 91
 .equ PAD_V, 156
-.equ PAD_EMB, 134
+.equ PAD_EMB, 126
+.equ PAD_LP1, 211
+.equ PAD_DJB, 214
 .equ PAD_PLE, 21
 .macro TLOOP
     xor r12d, r12d
@@ -909,9 +911,11 @@ tab_local:
     push r12
     push qword ptr [rip+route]      # (the pass chooses its own experts)
     mov qword ptr [rip+route], 0
+    mov qword ptr [rip+djf_off], 1  # (every version of the delta-net state is written)
     lea rdi, [rip+tl_ids]           # first a pass of 16 tokens that leaves nothing behind:
     mov esi, 16                     # the state sets, workspaces and caches are touched by
     call fwd_batch                  # the threads that use them while their nodes still have
+    mov qword ptr [rip+djf_off], 0
     call model_reset                # free memory; later, and after the tables, they would
     pop qword ptr [rip+route]       # land where some is left
     cmp qword ptr [rip+tab_mem], 0
@@ -995,7 +999,7 @@ tl_job:
     cmp rsi, rdx
     jb 1b
     ret
-.skip 66, 0xcc                      # keeps the code after it a multiple of 128 bytes from where it was measured
+.skip 44, 0xcc                      # keeps the code after it a multiple of 128 bytes from where it was measured
 
 # The draft head as a tensor of its own: the rows mtp_ids[0 .. mtp_rows) of the output
 # layer, gathered, and appended to the tensor table, so that model_localize places half of
@@ -2196,7 +2200,9 @@ side_run:
     ret
 
 # Linear-attention half (SPEC.md 5) for every token, in order: xm -> bo.  Token t reads
-# the conv window and the delta-net state of state set t and writes those of set t + 1.
+# the conv window and the delta-net state of state set t and writes those of set t + 1
+# (a batch of one sequence and up to 16 tokens writes its last delta-net state only, and
+# fwd_commit makes the one it accepts: delta_fix).
 # Clobbers all caller-saved registers.
 lin_attn:
     push rbx
@@ -2268,10 +2274,18 @@ lin_attn:
     imul rax, rax, LSTATE
     add rax, CW_SIZE
     mov [rip+djb_off], rax
-    xor eax, eax
-    cmp qword ptr [rip+bt_big], 0
-    sete al
-    mov [rip+djb_all], rax
+    xor eax, eax                    # every version for two sequences; a batch of one
+    xor ecx, ecx                    # sequence (up to 16 tokens) writes its last, and
+    cmp qword ptr [rip+bt_big], 0   # fwd_commit makes the version it accepts (delta_fix);
+    jne 74f                         # the first pass touches every set (tab_local)
+    mov rdx, [rip+fb_two]
+    or rdx, [rip+djf_off]
+    setnz al
+    setz cl
+74: mov [rip+djb_all], rax
+    mov [rip+djf_pend], rcx
+    mov rax, [rip+bt]
+    mov [rip+djf_bt], rax
     lea rdi, [rip+delta_job_b]
     mov esi, 16*DJB_S
     mov edx, 16*DJB_S
@@ -2303,6 +2317,7 @@ lin_attn:
 # token, r12 = its index.  Clobber rbx and all caller-saved registers; in a batch they run
 # through tok_par, so they touch only the token's workspace.
 # Before: beta and decay of the 32 value heads, L2 norm of the q and k heads.
+.skip PAD_LP1, 0xcc                 # keeps the code after it a multiple of 256 bytes from where it was measured
 lin_p1:
     DUMPW d_qkvz, pz, HCD
     DUMPW d_ba, ba, 64
@@ -2734,10 +2749,19 @@ delta_job_b:
     lea rsi, [rdi+rax+O_cv+4096*4]  # v of the head
     lea rdx, [rsp+r8+DJB_V]
     call djb_cp
-    inc r11
+    cmp qword ptr [rip+djf_pend], 0 # and for delta_fix, once per head: its inputs
+    je 15f
+    cmp qword ptr [rsp+DJB_J0], 0
+    jne 15f
+    mov rcx, [rsp+DJB_G0]
+    add rcx, r11
+    call djf_save
+15: inc r11
     cmp r11, r10
     jb 13b
-    mov rbx, [rsp+DJB_J0]
+    jmp 19f
+    .skip PAD_DJB, 0xcc             # keeps the row loop a multiple of 256 bytes from where it was measured
+19: mov rbx, [rsp+DJB_J0]
 20: mov r13, [rsp+DJB_SRC]          # a row: first from the set, then from the stack
     xor r11d, r11d
 21: mov rax, r11
@@ -2867,7 +2891,7 @@ djb_cpr:
     cmp ecx, 512/DJB_S
     jb 1b
     ret
-    .fill 15, 1, 0x90               # (layout: the code after this keeps its place mod 128)
+    .fill 15, 1, 0x90               # (layout: the code after this keeps its place mod 256)
 
 # Rotate the first 64 dims of a vector with a cos / sin table (SPEC.md 10).
 # rsi = vector, rax = table (cos[32], sin[32]).  Clobbers rcx, xmm0-xmm5.
@@ -4592,6 +4616,7 @@ fwd_batch:
     mov [rip+ws_base], rax
     call lay_solo
 .Lfb_run:
+    mov qword ptr [rip+djf_pend], 0 # (delta_fix: set by lin_attn for this pass)
     mov qword ptr [rip+mv_jobno], 0 # the products are numbered from here (blas.s, mv_run)
     PROF_ON P_TOTAL
     SEC 6
@@ -5043,8 +5068,11 @@ model_reset:
 
 # Accept the first rdi tokens of the last batch (1 .. its count; all of them when the batch
 # had more than 16 tokens): their state becomes the committed state, the position advances.
-# Clobbers rax, rcx, rdx, r8.
+# Clobbers rax, rcx, rdx, r8, and the vector registers when delta_fix runs.
 fwd_commit:
+    cmp qword ptr [rip+djf_pend], 0
+    jne .Ldjf
+.Lfc:
     mov rax, rdi                    # the set that holds the accepted state (see lay_seg)
     cmp qword ptr [rip+bt], N_SETS-1
     jbe 1f
@@ -5069,3 +5097,238 @@ fwd_commit:
 .Lcommit:
     lea rsi, [rip+e_commit]
     jmp die
+
+# Deferred commit of the delta-rule state.  A batch of one sequence with up to 16 tokens (a
+# token and its drafts) writes only the last version of every row of the delta-net state,
+# not one per token: most of them would never be read.  It keeps the inputs of each
+# token's update (djf_save); when fewer tokens are accepted, fwd_commit computes the
+# accepted version from the first token's set with the same instructions in the same
+# order as delta_job_b, so it is the version delta_job_b would have written, bit for bit.
+.Ldjf:
+    mov qword ptr [rip+djf_pend], 0
+    test rdi, rdi
+    jz .Lfc
+    cmp rdi, [rip+djf_bt]
+    jae .Lfc                        # all accepted: the last version is the one
+    push rdi
+    push rsi
+    push r9
+    push r10
+    push r11
+    PROF_ON P_TOTAL
+    mov [rip+djf_m], rdi
+    lea rcx, [rip+sets]
+    mov rax, [rcx]
+    mov [rip+djf_src], rax
+    mov rax, [rcx+rdi*8]
+    mov [rip+djf_dst], rax
+    lea rdi, [rip+delta_fix]
+    mov esi, 16*DJB_S
+    mov edx, 16*DJB_S
+    mov ecx, 1
+    call pool_rows
+    PROF_OFF P_TOTAL
+    pop r11
+    pop r10
+    pop r9
+    pop rsi
+    pop rdi
+    jmp .Lfc
+
+.equ DJF_TOK, 32768                 # djf_buf: per linear block and token: v (32 heads),
+.equ DJF_K, 16384                   # k (16 heads), decay and beta (32 each)
+.equ DJF_DEC, 24576
+.equ DJF_BETA, 24576+128
+.equ DJF_BLK, 16*DJF_TOK
+
+# The inputs of token rcx's update for head r12 in the current linear block, from the
+# workspace rdi.  Clobbers rax, rcx, rdx, rsi, ymm0.
+djf_save:
+    shl rcx, 15
+    mov rax, [rip+cur_lidx]
+    shl rax, 19
+    add rcx, rax
+    lea rax, [rip+djf_buf]
+    add rax, rcx                    # the token's part of the buffer
+    vmovss xmm0, [rdi+O_dec+r12*4]
+    vmovss [rax+DJF_DEC+r12*4], xmm0
+    vmovss xmm0, [rdi+O_beta+r12*4]
+    vmovss [rax+DJF_BETA+r12*4], xmm0
+    mov rcx, r12
+    shl rcx, 9
+    lea rsi, [rdi+rcx+O_cv+4096*4]  # v of the head
+    lea rdx, [rax+rcx]
+    push rcx
+    call djb_cp
+    pop rcx
+    cmp r12, 16
+    jae 1f
+    lea rsi, [rdi+rcx+O_cv+D*4]     # k: of the heads of node 0, which cover all 16
+    lea rdx, [rax+rcx+DJF_K]
+    call djb_cp
+1:  ret
+
+# Row job: the version of the delta-net state after the first djf_m tokens of the last
+# batch, from the state of its first token (djf_src) into djf_dst, for every linear block.
+# Parts as in delta_job_b: rdi = node, rsi = first part, rdx = end part.
+.equ DJF_ROW, 0
+.equ DJF_SP, 512
+.equ DJF_U, 520
+.equ DJF_FRAME, 576
+delta_fix:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, rsp
+    sub rsp, DJF_FRAME+64
+    and rsp, -64
+    mov [rsp+DJF_SP], rax
+    shl rdi, 4+DJB_SL
+    add rsi, rdi
+    mov [rsp+DJF_U], rsi
+    lea rbp, [rdx+rdi]
+10: mov rax, [rsp+DJF_U]            # a part: head r12, rows rbx .. + 128 / DJB_S
+    mov r12, rax
+    shr r12, DJB_SL
+    and eax, DJB_S-1
+    shl eax, 7-DJB_SL
+    mov rbx, rax
+    xor r14d, r14d                  # linear block
+11: mov rax, r14
+    imul rax, rax, LSTATE
+    add rax, CW_SIZE
+    mov rdx, r12
+    shl rdx, 16
+    add rax, rdx
+    mov rdx, rbx
+    shl rdx, 9
+    add rax, rdx
+    mov r13, [rip+djf_src]
+    add r13, rax
+    mov r9, [rip+djf_dst]
+    add r9, rax
+    mov r8, r14
+    shl r8, 19
+    lea rax, [rip+djf_buf]
+    add r8, rax                     # the block's inputs
+    mov r10, rbx                    # rows of the part
+20: mov rsi, r13                    # the row in the first token's set, in the accepted one's
+    mov rdi, r9
+    xor r11d, r11d                  # token
+21: mov rax, r11
+    shl rax, 15
+    add rax, r8                     # its inputs
+    mov rcx, r12
+    and ecx, 15
+    shl ecx, 9
+    lea r15, [rax+rcx+DJF_K]
+    vbroadcastss ymm7, dword ptr [rax+DJF_DEC+r12*4]
+    vxorps ymm0, ymm0, ymm0
+    vxorps ymm1, ymm1, ymm1
+    xor ecx, ecx
+22: vmovups ymm2, [r13+rcx]
+    vmulps ymm2, ymm2, [r15+rcx]
+    vaddps ymm0, ymm0, ymm2
+    vmovups ymm3, [r13+rcx+32]
+    vmulps ymm3, ymm3, [r15+rcx+32]
+    vaddps ymm1, ymm1, ymm3
+    add ecx, 64
+    cmp ecx, 512
+    jb 22b
+    vaddps ymm0, ymm0, ymm1
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vmulss xmm0, xmm0, xmm7         # decay * dot(M_j, k)
+    mov rcx, r12
+    shl rcx, 9
+    add rcx, rax
+    vmovss xmm1, [rcx+r10*4]        # v of the head, row r10
+    vsubss xmm1, xmm1, xmm0
+    vmulss xmm1, xmm1, [rax+DJF_BETA+r12*4]
+    vshufps xmm1, xmm1, xmm1, 0
+    vinsertf128 ymm6, ymm1, xmm1, 1 # delta
+    lea rax, [r11+1]
+    cmp rax, [rip+djf_m]
+    je 25f
+    xor ecx, ecx                    # a version that is not kept: to the stack
+23: vmulps ymm2, ymm7, [r13+rcx]
+    vmulps ymm3, ymm6, [r15+rcx]
+    vaddps ymm2, ymm2, ymm3
+    vmovaps [rsp+rcx], ymm2
+    vmulps ymm4, ymm7, [r13+rcx+32]
+    vmulps ymm5, ymm6, [r15+rcx+32]
+    vaddps ymm4, ymm4, ymm5
+    vmovaps [rsp+rcx+32], ymm4
+    add ecx, 64
+    cmp ecx, 512
+    jb 23b
+    mov r13, rsp
+    inc r11
+    jmp 21b
+25: xor ecx, ecx                    # the accepted version: past the caches
+    test r9, 31
+    jnz 27f
+26: vmulps ymm2, ymm7, [r13+rcx]
+    vmulps ymm3, ymm6, [r15+rcx]
+    vaddps ymm2, ymm2, ymm3
+    vmovntps [r9+rcx], ymm2
+    vmulps ymm4, ymm7, [r13+rcx+32]
+    vmulps ymm5, ymm6, [r15+rcx+32]
+    vaddps ymm4, ymm4, ymm5
+    vmovntps [r9+rcx+32], ymm4
+    add ecx, 64
+    cmp ecx, 512
+    jb 26b
+    jmp 28f
+27: vmulps ymm2, ymm7, [r13+rcx]
+    vmulps ymm3, ymm6, [r15+rcx]
+    vaddps ymm2, ymm2, ymm3
+    vmovups [r9+rcx], ymm2
+    vmulps ymm4, ymm7, [r13+rcx+32]
+    vmulps ymm5, ymm6, [r15+rcx+32]
+    vaddps ymm4, ymm4, ymm5
+    vmovups [r9+rcx+32], ymm4
+    add ecx, 64
+    cmp ecx, 512
+    jb 27b
+28: mov r9, rdi
+    mov r13, rsi
+    add r13, 512                    # the next row
+    add r9, 512
+    inc r10
+    test r10d, 128/DJB_S-1
+    jnz 20b
+    inc r14
+    cmp r14, 30
+    jb 11b
+    mov rax, [rsp+DJF_U]
+    inc rax
+    mov [rsp+DJF_U], rax
+    cmp rax, rbp
+    jb 10b
+    sfence
+    vzeroupper
+    mov rsp, [rsp+DJF_SP]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.skip 128, 0xcc
+
+.section tabvars,"aw",@nobits
+djf_pend: .space 8                  # the last batch wrote only its last delta-net version
+djf_off:  .space 8                  # 1: every version is written (tab_local's pass)
+djf_bt:   .space 8                  # its tokens
+djf_m:    .space 8                  # delta_fix: tokens accepted
+djf_src:  .space 8                  # their first token's set, the accepted one's
+djf_dst:  .space 8
+djf_buf:  .space 30*DJF_BLK
+.text

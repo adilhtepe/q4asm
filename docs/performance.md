@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D76), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D77), and those
 files own the numbers.
 
 ## Where it stands
@@ -296,6 +296,12 @@ In the order they were made, each kept only after the same checks passed:
     pointer to its scales loaded every step: 365 instructions a step for four where
     there were 373. Drafted code 1.7% faster, generation with drafts in a long
     conversation 0.8%.
+46. **One version of the delta-rule state a pass of drafts** ([D77](decisions.md#d77)).
+    The pass of a token and its drafts wrote the state of every position, about 200 MB
+    a pass in drafted code, though only the accepted one is kept. It now writes the
+    last and keeps each token's inputs; when drafts are rejected, the accepted version
+    is computed from the first with the same arithmetic. Drafted generation 2.2 to 2.5%
+    faster.
 
 ## What did not help
 

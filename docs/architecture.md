@@ -277,7 +277,11 @@ the history of the n-gram embedding.
   of a block is one job for all tokens (`delta_job_b`): a row of the state (512 bytes) is
   read from the first token's set, goes through the tokens in order while it sits in the
   first-level cache, and each version that is kept is written to its set past the caches.
-  Batches of more than 16 tokens (prompts) keep only the last version. A unit of that job
+  Batches of more than 16 tokens (prompts) keep only the last version, and so does a
+  token with its drafts: its pass keeps the inputs of every token's update, and when not
+  all drafts are accepted, `fwd_commit` computes the accepted version from the first
+  token's set with the same instructions in the same order (`delta_fix`,
+  [D77](decisions.md#d77)). A unit of that job
   is a quarter of a head (32 rows), so the 16 heads of a socket are 64 units for its 12
   threads ([D43](decisions.md#d43)).
 - A checkpoint is a copy of one set with its position.

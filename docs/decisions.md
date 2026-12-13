@@ -2286,3 +2286,35 @@ rounds, 39,944 against 39,962, the answers the same; without drafts 16,405 again
 average (-0.6%). A prompt of 17,327 tokens through the server: 177.7 s (the run of
 the build before beside it, the first after a start, was disturbed: 197.3 s). `make
 check` passes. An independent review found no defect.
+
+<a id="d77"></a>**D77 - A token with its drafts keeps one version of the delta-rule state; the accepted one is computed when the drafts are judged (2026-12-13, the same goal).**
+The pass of a token and its drafts wrote every position's version of the delta-rule
+state of the 30 linear blocks (2 MB a block and version, past the caches), so that any
+number of accepted drafts found its state ready. With about 3.3 positions a pass in
+drafted code that is near 200 MB written a pass, most of it thrown away. Now a batch of
+one sequence with at most 16 tokens writes only the last version, as prompts did
+already, and saves the inputs of each token's update (v, k, the decay and beta; 15 MiB
+for all blocks). When `fwd_commit` is told that fewer tokens than the batch held were
+accepted, a row job (`delta_fix`) computes, for every linear block, the version after
+the accepted tokens from the first token's set into the set where the old code would
+have put it, with the same instructions in the same order as the pass. When all drafts
+are accepted nothing more is done. The versions are therefore the same bit for bit,
+and nothing that reads them (checkpoints, conversation copies, the next pass) changes.
+The warm-up pass at the start still writes every version, so each set is placed on its
+socket by first touch as before.
+
+Rounds in alternation, the order turned every round, against the build of D76. The
+standard workloads, three rounds: drafted code 11,843 million cycles against 12,148
+(-2.5%), with the model's own draft block 14,094 against 14,427 (-2.3%), drafted
+Turkish 17,570 against 17,967 (-2.2%), plain decoding 24,525 against 24,564, the prompt
+of 2,700 tokens 84,183 against 84,153; the states the same, Turkish with rejected drafts
+included. At the end of three conversations of 65,000 to 72,000 tokens (the server was
+disturbed in part of these rounds, so the times are bimodal): generation with drafts at
+temperature 0, six rounds, 7,921 ms against 8,060 on average (round by round 2.3% less
+in the median); with the framework's sampling, four rounds, 39,308 against 40,649
+(medians), the answers the same; without drafts 16,362 against 16,395; the new messages
+of 4,295 tokens, six rounds, unchanged within the disturbance (round by round 1.2% less
+in the median). A prompt of 17,327 tokens through the server: 173.3 s, 178.2 s for the
+build before beside it. `make check` passes. An independent review found no defect that
+changes a result; it found that the warm-up pass no longer touched every set first and
+that `fwd_commit(0)` would have run the job, both fixed before these measurements.
