@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D77), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D78), and those
 files own the numbers.
 
 ## Where it stands
@@ -301,6 +301,13 @@ In the order they were made, each kept only after the same checks passed:
     a pass in drafted code, though only the accepted one is kept. It now writes the
     last and keeps each token's inputs; when drafts are rejected, the accepted version
     is computed from the first with the same arithmetic. Drafted generation 2.2 to 2.5%
+    faster.
+47. **The draft head with 4 bits a weight** ([D78](decisions.md#d78)). The draft head
+    computes 65,536 rows of the output layer, which this model stores as Q6_K: 110 MB
+    read every draft step, about half of the step. The head's rows only choose drafts,
+    and every draft is checked by a pass with the output layer as it is, so they are now
+    stored with 4 bits a weight and an f16 scale for every 32 (76 MB). The drafts that
+    are accepted hardly change, the text not at all. Drafted generation 2.2 to 4.4%
     faster.
 
 ## What did not help

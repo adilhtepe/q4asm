@@ -2318,3 +2318,40 @@ in the median). A prompt of 17,327 tokens through the server: 173.3 s, 178.2 s f
 build before beside it. `make check` passes. An independent review found no defect that
 changes a result; it found that the warm-up pass no longer touched every set first and
 that `fwd_commit(0)` would have run the job, both fixed before these measurements.
+
+<a id="d78"></a>**D78 - The draft head is stored with 4 bits a weight when the output layer is Q6_K (2026-12-13, the same goal).**
+A draft step computes 65,536 rows of the output layer ([D40](#d40), [D41](#d41)). This
+model stores that layer as Q6_K, so every step read 110 MB: in drafted code about 520
+of the 974 million cycles the draft steps took. The rows only choose which tokens are proposed: every draft is
+then checked by a pass that computes the position with the output layer as it is, and
+under sampling the draft is drawn with the generator the checked token uses, so the text
+cannot depend on them. `mtp_head_init` now decodes each gathered Q6_K row and stores it
+again, in place, in the lossy form that `-q` already had (`GT_N4`: the f16 scales of the
+row's blocks of 32, then the weights in 4 bits, the scale max |x| / 7), and switches the
+head to that type: 76 MB a draft step, read by `kern_n4`. A row that follows the
+conversation ([D57](#d57)) is decoded from the output layer as `model_localize` keeps it
+(`GT_Q6KP`, the weights of every two sub-blocks woven) by `q6kp_f32`, which gives the
+same values as decoding the file's row, bit for bit: a check build compared the two for
+every one of the 248,320 rows. The output layer itself, and so the text, is untouched;
+`model_localize` copies a head already in an N form as it is.
+
+Rounds in alternation, the order turned every round, against the build of D77, timing
+the whole of generation (draft steps included). The standard workloads, three rounds:
+drafted code 11,398 million cycles against 11,701 (-2.6%), with the model's own draft
+block 12,824 against 13,112 (-2.2%), drafted Turkish 13,571 against 14,200 (-4.4%), with
+137, 114 and 83 drafts accepted against 137, 113 and 85; plain decoding 24,417 against
+24,456 and the prompt of 2,700 tokens 84,279 against 84,241 (passes only). The states
+the same. At the end of three conversations of 65,000 to 72,000 tokens, with the first
+build of this change (rows that follow the conversation decoded from the file; the
+drafts the same as the final build's): the new messages of 4,295 tokens, six rounds,
+119,512 million cycles against 120,064 (medians); generation with drafts at temperature
+0, six rounds, 7,425 ms against 7,451; with the framework's sampling, four rounds, 64.2
+million cycles a token against 63.9 (medians, within the spread of the rounds; two more
+rounds with the final build 63.7 against 63.6), the answers the same, 1,121 of 1,564
+drafts accepted against 1,122 of 1,559; without drafts 43,430 against 43,335. A prompt
+of 17,327 tokens through the server: 173.1 s, 173.7 s for the build before beside it.
+`make check` passes. An independent review of the first build found the new variables
+placed in the code section (the first write would have faulted; moved to `tabvars`
+before any measurement) and that rows decoded from the file could wait on the disk for
+a prompt whose pages had left the page cache, about 1 ms a row; the final build decodes
+them from the copy in memory instead.

@@ -143,7 +143,9 @@ slower and uses the other socket's channels, so:
 - A product over part of a matrix splits that part in half between the sockets, but its
   rows lie where the whole matrix put them. The draft head reads the first 65,536 rows of
   the output layer, all in socket 0's half, so it has a copy of its own, split like any
-  matrix ([D40](decisions.md#d40)): a draft step takes a quarter less time.
+  matrix ([D40](decisions.md#d40)): a draft step takes a quarter less time. With 4 bits
+  a weight in that copy instead of the file's 6.56 a draft step reads 76 MB instead of 110
+  ([D78](decisions.md#d78)).
 - Threads are pinned, one per core, 12 on each socket. A product is one job over the rows
   of a matrix; a thread takes rows of its own socket first.
 - What has to cross the sockets is kept small: the quantized activation (a few kilobytes,

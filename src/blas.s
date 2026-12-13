@@ -37,7 +37,7 @@ blk_elems:  .long 1, 1, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 256, 256, 256, 256, 256, 
 blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 144, 176, 210, 0, 0, 18
             .long 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 34, 26, 22, 18
 
-.equ PAD_FLG, 186
+.equ PAD_FLG, 174
 .text
 .globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run, warm_begin, warm_add, warm_publish
 
@@ -491,6 +491,9 @@ mv_run:
 62: mov [r9], rdx
 5:
     mov rbx, [rip+mv_type]
+    lea rax, [rbx-20]               # the lossy types 32 .. 34 are counted in the slots of the
+    cmp rbx, 32                     # file's K types, 12 .. 14, which model_localize leaves
+    cmovae rbx, rax                 # none of
     imul rbx, rbx, 24
     lea rax, [rip+prof2]
     add rbx, rax

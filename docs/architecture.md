@@ -310,7 +310,11 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   correctness. After every pass the block's attention cache takes the keys and values
   of the new tokens (`mtp_fill`), without computing the attention itself
   ([D62](decisions.md#d62)). Those rows are copied at load into a matrix of their own, half on each
-  socket ([D40](decisions.md#d40)). A second draft is chained only when the first is at least
+  socket ([D40](decisions.md#d40)). When the output layer is Q6_K, as in this model, the
+  copy holds 4 bits a weight with an f16 scale for every 32 (`GT_N4`, 76 MB instead of
+  110), and a row that follows the conversation is decoded from the output layer in
+  memory and stored the same way ([D78](decisions.md#d78)); the pass that checks the
+  drafts uses the output layer itself. A second draft is chained only when the first is at least
   0.95 probable ([D51](decisions.md#d51)), a third in the same way and only while at least
   80% of the rounds' first drafts were right lately ([D42](decisions.md#d42)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the

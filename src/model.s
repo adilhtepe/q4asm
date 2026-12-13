@@ -252,7 +252,7 @@ WSF logits, VOCAB_MAX*4
 .equ PAD_FILL, 51
 .equ PAD_FILL2, 234
 .equ PAD_PC, 83
-.equ PAD_FOL, 171
+.equ PAD_FOL, 145
 .equ PAD_QS, 8
 .equ PAD_SC, 91
 .equ PAD_V, 156
@@ -1113,6 +1113,7 @@ mtp_head_init:
     mov [rdi+T_DIMS+8], rax
     mov rax, [rip+mtp_tmp]
     mov [rdi+T_DATA], rax
+    call mtp_n4conv                 # Q6_K rows: stored with 4 bits (D78)
     pop r14
     pop r13
     pop r12
@@ -1148,6 +1149,7 @@ mtp_follow:
     mov r12, rax                    # bytes of a row
     mov r13, [rip+mtp_bits]
     xor r8d, r8d
+.Lmf_next:
 1:  cmp r8, r15
     jae 9f
     mov eax, [r14+r8*4]
@@ -1169,6 +1171,8 @@ mtp_follow:
     mov rdi, rdx
     imul rdi, r12
     add rdi, [rbx+T_DATA]
+    cmp qword ptr [rip+mtp_n4], 0
+    jne n4_follow                   # the row with 4 bits (D78)
     mov rsi, rax
     imul rsi, r12
     mov r9, [rip+g_tab+8]
@@ -1286,6 +1290,8 @@ loc_job:
     imul rdi, [rsp+24]
     add rdi, [rsp]
     mov eax, [rsp+32]
+    cmp dword ptr [rbx+T_TYPE], GT_N6
+    jae 79f                         # (the draft head, D78)
     cmp eax, GT_Q8R
     je 12f
     cmp eax, GT_N6
@@ -1293,7 +1299,7 @@ loc_job:
     lea ecx, [rax-GT_Q4KP]
     cmp ecx, GT_Q6KP-GT_Q4KP
     jbe 30f
-    imul rdx, [rsp+8]               # any other type: as it is
+79: imul rdx, [rsp+8]               # any other type: as it is
     mov rcx, rdx
     rep movsb
     jmp 6f
@@ -1418,6 +1424,8 @@ loc_job:
     pop rbp
     pop rbx
     ret
+
+.skip 250, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # rdi = tensor entry, rdx = scratch (f32) -> rax = the tensor as f32: its own data when it
 # is stored as f32, else the scratch, filled.  Clobbers what tensor_f32 clobbers.
@@ -5323,6 +5331,252 @@ delta_fix:
     ret
 .skip 128, 0xcc
 
+# The draft head with 4 bits a weight (D78).  Its rows only choose drafts, and the pass
+# that checks a draft computes every position with the output layer as it is in the file,
+# so the text does not depend on them.  When the output layer is Q6_K (6.56 bits a
+# weight), mtp_head_init calls this on the gathered rows: each row is decoded and stored
+# again as GT_N4 (an f16 scale for every 32 weights, then the weights in 4 bits), in place,
+# and the head's entry is switched to that type: a draft step reads 76 MB of head instead
+# of 110.  rbx = the output layer's entry, r12 = the bytes of one of its rows,
+# mtp_tens = the head's entry.  Clobbers rax, rcx, rdx, rsi, rdi, r8-r11, xmm0-xmm15.
+mtp_n4conv:
+    cmp dword ptr [rbx+T_TYPE], GT_Q6_K
+    jne 9f
+    test qword ptr [rbx+T_DIMS], 255 # (so that model_localize keeps it as GT_Q6KP)
+    jnz 9f
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15, [rbx+T_DIMS]
+    mov rbx, r15
+    shr rbx, 5
+    imul rbx, rbx, 18               # bytes of a GT_N4 row
+    xor r14d, r14d
+    mov r13, [rip+mtp_tmp]
+1:  mov rsi, r14                    # row r14 is read before anything is written over it:
+    imul rsi, r12                   # the rows get shorter
+    add rsi, r13
+    mov edi, GT_Q6_K
+    lea rdx, [rip+n4_f]
+    mov rcx, r15
+    call dequant
+    mov rdi, r14
+    imul rdi, rbx
+    add rdi, r13
+    lea rsi, [rip+n4_f]
+    mov rcx, r15
+    call n4_quant
+    inc r14
+    cmp r14, [rip+mtp_rows]
+    jb 1b
+    mov rax, [rip+mtp_tens]
+    mov dword ptr [rax+T_TYPE], GT_N4
+    mov qword ptr [rip+mtp_n4], 1
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+9:  ret
+
+# mtp_follow's row for token rax, with 4 bits, from the output layer as model_localize
+# keeps it (GT_Q6KP): rdi = where it goes, rbx = the head's entry; r8 is kept.  Back to
+# the loop of mtp_follow.
+n4_follow:
+    push r8
+    push rdi
+    mov rdx, [rip+g_tab+8]
+    push rax
+    push rdx
+    mov edi, [rdx+T_TYPE]
+    mov rsi, [rdx+T_DIMS]
+    call type_row_bytes
+    pop rdx
+    pop rsi
+    imul rsi, rax
+    add rsi, [rdx+T_DATA]
+    mov edi, [rdx+T_TYPE]
+    lea rdx, [rip+n4_f]
+    mov rcx, [rbx+T_DIMS]
+    cmp edi, GT_Q6KP
+    jne 1f
+    call q6kp_f32
+    jmp 2f
+1:  call dequant                    # (not localized: as in the file)
+2:
+    pop rdi
+    lea rsi, [rip+n4_f]
+    mov rcx, [rbx+T_DIMS]
+    call n4_quant
+    pop r8
+    jmp .Lmf_next
+
+# The values of a GT_Q6KP row (k_perm: the weights of sub-blocks 2g and 2g+1 woven word by
+# word, K_WEAVE).  Each block is decoded by dequant with every scale 1 and d 1, which gives
+# the woven integers, and the weave is undone with the real scales.  The same products as
+# dequant of the file's block, so the same values.
+# rsi = row, rdx = values (f32), rcx = their number (a multiple of 256).
+# Clobbers rax, rcx, rdx, rsi, rdi, r8-r11, xmm0-xmm7.
+q6kp_f32:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 1288                   # one block's values, then the block
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    shr r14, 8
+1:  lea rdi, [rsp+1024]
+    mov rsi, r12
+    mov ecx, 192                    # ql and qh as they are
+    rep movsb
+    mov rax, 0x0101010101010101
+    mov [rdi], rax                  # scales 1
+    mov [rdi+8], rax
+    mov word ptr [rdi+16], 0x3c00   # d 1.0
+    mov edi, GT_Q6_K
+    lea rsi, [rsp+1024]
+    mov rdx, rsp
+    mov ecx, 256
+    call dequant
+    movzx eax, word ptr [r12+208]
+    vmovd xmm6, eax
+    vcvtph2ps xmm6, xmm6            # d
+    mov r10, rsp
+    xor ebx, ebx                    # place in the block
+2:  mov eax, ebx
+    shr eax, 4                      # sub-block s
+    mov ecx, ebx
+    and ecx, 15                     # j
+    mov edx, eax
+    and edx, -2
+    shl edx, 4                      # 16 (s & ~1): where the pair begins
+    mov r8d, ecx
+    and r8d, 3
+    test eax, 1
+    jnz 4f
+    lea r9d, [rdx+rcx]              # s even: j mod 4 < 2 from the first half, at j,
+    cmp r8d, 2
+    jb 5f
+    lea r9d, [rdx+rcx+14]           # else from the second, at j - 2
+    jmp 5f
+4:  lea r9d, [rdx+rcx+2]            # s odd: from the first half at j + 2,
+    cmp r8d, 2
+    jb 5f
+    lea r9d, [rdx+rcx+16]           # or from the second at j
+5:  movsx r11d, byte ptr [r12+192+rax]
+    vcvtsi2ss xmm1, xmm1, r11d
+    vmulss xmm1, xmm1, xmm6         # d * scale, as dequant computes it
+    vmovss xmm0, [r10+r9*4]
+    vmulss xmm0, xmm0, xmm1
+    vmovss [r13+rbx*4], xmm0
+    inc ebx
+    cmp ebx, 256
+    jb 2b
+    add r12, 210
+    add r13, 1024
+    dec r14
+    jnz 1b
+    add rsp, 1288
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# rdi = a GT_N4 row, rsi = its values (f32), rcx = their number (a multiple of 32).
+# Per block of 32: scale d = max |x| / 7, value round(x / d) + 8 (1 .. 15).
+# Clobbers rax, r8-r10, xmm0-xmm15.
+n4_quant:
+    mov r8, rcx
+    shr r8, 5
+    lea r9, [rdi+r8*2]              # the values, after the scales
+    xor r10d, r10d
+    vmovups xmm5, [rip+n4_abs]
+1:  vmovups xmm0, [rsi]
+    vmovups xmm1, [rsi+16]
+    vmovups xmm2, [rsi+32]
+    vmovups xmm3, [rsi+48]
+    vmovups xmm8, [rsi+64]
+    vmovups xmm9, [rsi+80]
+    vmovups xmm10, [rsi+96]
+    vmovups xmm11, [rsi+112]
+    vandps xmm12, xmm0, xmm5
+    vandps xmm13, xmm1, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm2, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm3, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm8, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm9, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm10, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vandps xmm13, xmm11, xmm5
+    vmaxps xmm12, xmm12, xmm13
+    vshufps xmm13, xmm12, xmm12, 0x4e
+    vmaxps xmm12, xmm12, xmm13
+    vshufps xmm13, xmm12, xmm12, 0xb1
+    vmaxps xmm12, xmm12, xmm13      # max |x| in every lane
+    vdivps xmm13, xmm12, [rip+n4_seven]
+    vcvtps2ph xmm14, xmm13, 0
+    vpextrw eax, xmm14, 0
+    mov [rdi+r10*2], ax
+    vxorps xmm14, xmm14, xmm14
+    vcmpneqps xmm15, xmm12, xmm14
+    vmovups xmm13, [rip+n4_seven]
+    vdivps xmm13, xmm13, xmm12
+    vandps xmm13, xmm13, xmm15      # 7 / max, or 0 for a block of zeros
+    vmovdqu xmm14, [rip+n4_eight]
+    vmulps xmm0, xmm0, xmm13
+    vmulps xmm1, xmm1, xmm13
+    vmulps xmm2, xmm2, xmm13
+    vmulps xmm3, xmm3, xmm13
+    vmulps xmm8, xmm8, xmm13
+    vmulps xmm9, xmm9, xmm13
+    vmulps xmm10, xmm10, xmm13
+    vmulps xmm11, xmm11, xmm13
+    vcvtps2dq xmm0, xmm0
+    vcvtps2dq xmm1, xmm1
+    vcvtps2dq xmm2, xmm2
+    vcvtps2dq xmm3, xmm3
+    vcvtps2dq xmm8, xmm8
+    vcvtps2dq xmm9, xmm9
+    vcvtps2dq xmm10, xmm10
+    vcvtps2dq xmm11, xmm11
+    vpaddd xmm0, xmm0, xmm14
+    vpaddd xmm1, xmm1, xmm14
+    vpaddd xmm2, xmm2, xmm14
+    vpaddd xmm3, xmm3, xmm14
+    vpaddd xmm8, xmm8, xmm14
+    vpaddd xmm9, xmm9, xmm14
+    vpaddd xmm10, xmm10, xmm14
+    vpaddd xmm11, xmm11, xmm14
+    vpackssdw xmm0, xmm0, xmm1
+    vpackssdw xmm2, xmm2, xmm3
+    vpackuswb xmm0, xmm0, xmm2      # values 0 .. 15 of the block
+    vpackssdw xmm8, xmm8, xmm9
+    vpackssdw xmm10, xmm10, xmm11
+    vpackuswb xmm8, xmm8, xmm10     # values 16 .. 31
+    vpsllw xmm8, xmm8, 4
+    vpor xmm0, xmm0, xmm8           # value j in the low nibble, value j + 16 in the high
+    vmovdqu [r9], xmm0
+    add r9, 16
+    add rsi, 128
+    inc r10
+    cmp r10, r8
+    jb 1b
+    ret
+n4_abs:   .long 0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff
+n4_seven: .float 7.0, 7.0, 7.0, 7.0
+n4_eight: .long 8, 8, 8, 8
+.skip 64, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
+
 .section tabvars,"aw",@nobits
 djf_pend: .space 8                  # the last batch wrote only its last delta-net version
 djf_off:  .space 8                  # 1: every version is written (tab_local's pass)
@@ -5331,4 +5585,6 @@ djf_m:    .space 8                  # delta_fix: tokens accepted
 djf_src:  .space 8                  # their first token's set, the accepted one's
 djf_dst:  .space 8
 djf_buf:  .space 30*DJF_BLK
+mtp_n4:   .space 8                  # 1: the draft head is GT_N4
+n4_f:     .space 8192               # one row's values as f32
 .text
