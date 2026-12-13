@@ -159,6 +159,69 @@ __kernel void q8p2(__global const int *w, __global const int *aq, __global const
 // is loaded once for NR rows.  The loads of the activations are what bounds these products
 // (leaving them out made the kernel 45% faster, leaving the dot products out did nothing).
 // The sums are formed as in q8p, so the results are the same.
+// The same product with Intel's sub-group matrix multiply-accumulate (the XMX/DPAS instruction of
+// Arrow Lake's Xe-LPG+; cl_intel_subgroup_matrix_multiply_accumulate, sub-groups of 8 on this device).
+// A sub-group is the 8 rows of a weight group (a lane a row); a work item handles 8 * XNA tokens.  One
+// call is 8 tokens x 8 rows x a block of 32: a = the 8 tokens (components), 4 bytes a lane; b = the
+// lane's row, 32 bytes.  The sums and their order are those of q8pn.  Work item (row, token group).
+#ifdef XNA
+#pragma OPENCL EXTENSION cl_intel_subgroups : enable
+__attribute__((intel_reqd_sub_group_size(8))) __attribute__((reqd_work_group_size(8, 1, 1)))
+__kernel void q8x(__global const int *w, __global const int *aq, __global const float *ad,
+                  __global float *y, int ybase, int yts, int n, int T, int rows, int rb, int tg) {
+  int i1 = get_global_id(1), r = get_global_id(0) + (i1 / tg) * rb, t0 = (i1 % tg) * 8 * XNA, nb = n >> 5, nw = n >> 2, lane = r & 7;
+  if ((r & ~7) >= rows) return;                                              // every lane of the sub-group takes the same path
+  const __global int *grw = w + (long) (r >> 3) * (4 * nb + 2 * n), *wr = grw + 4 * nb + (long) lane * nw;
+  long to[XNA][8];
+  float8 acc[XNA];
+  for (int i = 0; i < XNA; i++) { acc[i] = (float8) 0.0f; for (int g = 0; g < 8; g++) to[i][g] = (long) min(t0 + i * 8 + g, T - 1) * nw + lane; }
+  for (int b = 0; b < nb; b++) {
+    int8 bv = vload8(b, wr);
+    float sw = vload_half(b * 8 + lane, (const __global half *) grw);
+    for (int i = 0; i < XNA; i++) {
+      int8 af = (int8) (aq[to[i][0] + b * 8], aq[to[i][1] + b * 8], aq[to[i][2] + b * 8], aq[to[i][3] + b * 8],
+                        aq[to[i][4] + b * 8], aq[to[i][5] + b * 8], aq[to[i][6] + b * 8], aq[to[i][7] + b * 8]);
+      float8 dv = vload8(0, ad + b * TS + t0 + i * 8);
+      acc[i] += convert_float8(intel_sub_group_i8_i8_matrix_mad_k32(af, bv, (int8) 0)) * (sw * dv);
+    }
+  }
+  if (r >= rows) return;
+  for (int i = 0; i < XNA; i++) { float v[8]; vstore8(acc[i], 0, v);
+    for (int g = 0; g < 8; g++) if (t0 + i * 8 + g < T) y[(long) (t0 + i * 8 + g) * yts + ybase + r] = v[g]; }
+}
+#endif
+
+// q8x with every load and store one contiguous block for the sub-group (Q4G_XL: the weights of a group of
+// 8 rows are stored [block][row] float scales, then [block][word][row] values, so a block's 8 x 8 words, a
+// token's 32 bytes and the 8 results of a token are each one read or write).  Work item (row, token group).
+#ifdef XNA
+__attribute__((intel_reqd_sub_group_size(8))) __attribute__((reqd_work_group_size(8, 1, 1)))
+__kernel void q8xb(__global const uint *w, __global const uint *aq, __global const float *ad,
+                   __global float *y, int ybase, int yts, int n, int T, int rows, int rb, int tg) {
+  int i1 = get_global_id(1), r = (get_global_id(0) + (i1 / tg) * rb) & ~7, t0 = (i1 % tg) * 8 * XNA, nb = n >> 5, nw = n >> 2;
+  if (r >= rows) return;
+  const __global uint *grw = w + (long) (r >> 3) * (nb * 72), *wq = grw + nb * 8;
+  float8 acc[XNA];
+  for (int i = 0; i < XNA; i++) acc[i] = (float8) 0.0f;
+  for (int b = 0; b < nb; b++) {
+    int8 bv = as_int8(intel_sub_group_block_read8(wq + b * 64));
+    float sw = as_float(intel_sub_group_block_read(grw + b * 8));
+    for (int i = 0; i < XNA; i++) {
+      int tb = t0 + i * 8;
+      int8 af;
+#define XLD(g, c) af.c = (int) intel_sub_group_block_read(aq + (long) min(tb + g, T - 1) * nw + b * 8);
+      XLD(0, s0) XLD(1, s1) XLD(2, s2) XLD(3, s3) XLD(4, s4) XLD(5, s5) XLD(6, s6) XLD(7, s7)
+      float8 dv = vload8(0, ad + b * TS + tb);
+      acc[i] += convert_float8(intel_sub_group_i8_i8_matrix_mad_k32(af, bv, (int8) 0)) * (sw * dv);
+    }
+  }
+  // (no block writes: they gave rare wrong results, see kqx)
+  int lane = get_sub_group_local_id();
+  if (r + lane < rows) for (int i = 0; i < XNA; i++) { float v[8]; vstore8(acc[i], 0, v);
+    for (int g = 0; g < 8; g++) if (t0 + i * 8 + g < T) y[(long) (t0 + i * 8 + g) * yts + ybase + r + lane] = v[g]; }
+}
+#endif
+
 #ifndef NR
 #define NR 4
 #endif
@@ -295,6 +358,77 @@ __kernel void f32n(__global const float *w, __global const float *x, int xbase, 
 #else
 #define BS 144
 #endif
+// kq with Intel's sub-group matrix multiply-accumulate (XMX): a sub-group is 8 rows of the expert (a lane a
+// row), one call is the group's 4 tokens x 8 rows x a sub-block of 32.  The weights are stored for it
+// (w_kx in q4g.c): per group of 8 rows and block of 256, words [word][row] in the order of the files block (d and dmin, the three
+// words of scale codes, (FIVE: the 8 words of fifth bits,) the 32 words of nibbles.  The sums
+// are those of kq.  Work item (row, group).  GE must be 4.
+#if defined(XE) && (GE == 4 || GE == 8)   // built in programs of their own (-DXE): in the main program these kernels made the others slower
+#pragma OPENCL EXTENSION cl_intel_subgroups : enable
+#if GE == 8
+#define XIT int8
+#define XVST vstore8
+#define XEACH(M) M(0, s0) M(1, s1) M(2, s2) M(3, s3) M(4, s4) M(5, s5) M(6, s6) M(7, s7)
+#else
+#define XIT int4
+#define XVST vstore4
+#define XEACH(M) M(0, s0) M(1, s1) M(2, s2) M(3, s3)
+#endif
+#pragma OPENCL EXTENSION cl_khr_fp16 : enable
+#ifdef FIVE
+#define XW 44
+#else
+#define XW 36
+#endif
+__attribute__((intel_reqd_sub_group_size(8))) __attribute__((reqd_work_group_size(8, 1, 1)))
+__kernel void kqx(__global const uint *w, __global const uint *aq, __global const float *ad, __global const short *bs,
+                  __global const int *grp, __global float *y, int n, int rows, int byslot) {
+  int r = get_global_id(0) & ~7;
+  const __global int *gp = grp + get_global_id(1) * (GE + 3);
+  int e = gp[0], cnt = gp[1], slot = gp[2], nk = n >> 8, nw = n >> 2;
+  if (cnt == 0) return;
+  const __global uint *p = w + ((ulong) e * (ulong) (rows >> 3) + (ulong) (r >> 3)) * (ulong) (nk * XW * 8);
+  int tk[GE];
+  float acc[GE];
+  for (int g = 0; g < GE; g++) { tk[g] = byslot ? slot + min(g, cnt - 1) : gp[3 + g]; acc[g] = 0.0f; }
+  for (int blk = 0; blk < nk; blk++, p += XW * 8) {
+    uint4 h = intel_sub_group_block_read4(p);
+    float d = (float) as_half((ushort) (h.s0 & 0xFFFFU)), dmin = (float) as_half((ushort) (h.s0 >> 16));
+    uchar4 qa = as_uchar4(h.s1), qb = as_uchar4(h.s2), qc = as_uchar4(h.s3);
+    int4 scl = convert_int4(qa & (uchar) 63), mnl = convert_int4(qb & (uchar) 63);
+    int4 sch = convert_int4(qc & (uchar) 15) | (convert_int4(qa >> (uchar) 6) << 4), mnh = convert_int4(qc >> (uchar) 4) | (convert_int4(qb >> (uchar) 6) << 4);
+    int sc[8] = { scl.s0, scl.s1, scl.s2, scl.s3, sch.s0, sch.s1, sch.s2, sch.s3 };
+#ifdef FIVE
+    uint8 hv = intel_sub_group_block_read8(p + 32);
+    const __global uint *qs = p + 96;
+#else
+    const __global uint *qs = p + 32;
+#endif
+    XIT si = (XIT) 0;
+    for (int j = 0; j < 4; j++) {
+      uint8 qv = intel_sub_group_block_read8(qs + j * 64);
+      uint8 lo = qv & 0x0F0F0F0FU, hi = (qv >> 4) & 0x0F0F0F0FU;
+#ifdef FIVE
+      lo |= ((hv >> (uint) (2 * j)) & 0x01010101U) << 4; hi |= ((hv >> (uint) (2 * j + 1)) & 0x01010101U) << 4;
+#endif
+      XIT a0, a1;
+#define XA(g, c) { const __global uint *a = aq + (long) tk[g] * nw + blk * 64 + 16 * j; a0.c = (int) intel_sub_group_block_read(a); a1.c = (int) intel_sub_group_block_read(a + 8); }
+      XEACH(XA)
+      si += sc[2 * j] * intel_sub_group_i8_u8_matrix_mad_k32(a0, lo, (XIT) 0) + sc[2 * j + 1] * intel_sub_group_i8_u8_matrix_mad_k32(a1, hi, (XIT) 0);
+    }
+    int sv[GE]; XVST(si, 0, sv);
+    for (int g = 0; g < GE; g++) {
+      short16 b = vload16(0, bs + (long) tk[g] * (n >> 4) + blk * 16);
+      int8 b2 = convert_int8(b.even) + convert_int8(b.odd);             // sums per 32
+      int4 m = mnl * b2.lo + mnh * b2.hi;
+      acc[g] += ad[(long) tk[g] * nk + blk] * (d * (float) sv[g] - dmin * (float) (m.s0 + m.s1 + m.s2 + m.s3));
+    }
+  }
+  // plain stores a lane: with intel_sub_group_block_write here 3 of 100 passes gave a wrong result (2026-12-12), with these none of 100
+  { int ln = get_sub_group_local_id(); for (int g = 0; g < cnt; g++) y[(long) (slot + g) * rows + r + ln] = acc[g]; }
+}
+#endif
+
 __kernel void kq(__global const int *w, __global const int *aq, __global const float *ad, __global const short *bs,
                  __global const int *grp, __global float *y, int n, int rows, int byslot) {
   int r = get_global_id(0);
@@ -734,6 +868,113 @@ __kernel void delta_p(__global float *st, __global const float *ba, __global con
   }
 }
 
+// The delta rule in chunks of CH tokens (the chunk form of flash-linear-attention's gated delta rule, without
+// an explicit inverse): with G the running sum of log(decay) inside a chunk and S0 the state entering it,
+//   d_i = beta_i v_i - beta_i e^G_i S0^T k_i - sum_{u<i} A[i][u] d_u,   A[i][u] = beta_i e^(G_i - G_u) k_i.k_u
+//   o_i = e^G_i S0^T q_i + sum_{u<=i} QK[i][u] d_u,                    QK[i][u] = e^(G_i - G_u) q_i.k_u
+//   S   = e^G_last S0 + sum_u e^(G_last - G_u) k_u d_u^T
+// The same sums as the token loop in exact arithmetic, in another order.  dchp: the per-head tables of a chunk;
+// work item (row i, chunk, head).  delta_c: a column over 4 lanes as delta_l, 32 columns a work group; the
+// dot products of a chunk with S0 are independent, so their reductions do not wait on each other.
+#ifdef DCH
+#pragma OPENCL EXTENSION cl_khr_subgroup_clustered_reduce : enable
+#define CH DCH
+#define DPS (2 * CH * CH + 3 * CH)            /* floats per (head, chunk): A, QK, e^G, e^(Glast - G), beta */
+__kernel void dchp(__global const float *ba, __global const float *qk, __global float *dp, int T, int nch) {
+  int i = get_global_id(0), c = get_global_id(1), hv = get_global_id(2), hk = hv & 15, t0 = c * CH, nt = min(CH, T - t0);
+  __global float *P = dp + ((long) hv * nch + c) * DPS;
+  float Gi = 0.0f, Gl = 0.0f, Gc[CH];   /* (G is the group size macro) */
+  for (int u = 0; u < CH; u++) { if (u < nt) Gl += fmax(log(ba[(t0 + u) * 64 + 32 + hv]), -60.0f);   /* a decay of 0 would give -inf - -inf */ Gc[u] = Gl; }
+  Gi = i < nt ? Gc[i] : 0.0f;
+  float bi = i < nt ? ba[(t0 + i) * 64 + hv] : 0.0f;
+  const __global float *qi = qk + (long) (t0 + min(i, nt - 1)) * 4096 + hk * 128, *ki = qi + 2048;
+  for (int u = 0; u < CH; u++) {
+    float a = 0.0f, b = 0.0f;
+    if (i < nt && u <= i) {
+      const __global float *ku = qk + (long) (t0 + u) * 4096 + 2048 + hk * 128;
+      float16 sa = (float16) 0.0f, sb = (float16) 0.0f;
+      for (int m = 0; m < 8; m++) { float16 kv = vload16(m, ku); sa += vload16(m, ki) * kv; sb += vload16(m, qi) * kv; }
+      float e = exp(Gi - Gc[u]);
+      if (u < i) a = bi * e * sum16(sa);
+      b = e * sum16(sb);
+    }
+    P[i * CH + u] = a; P[CH * CH + i * CH + u] = b;
+  }
+  P[2 * CH * CH + i] = i < nt ? exp(Gi) : 0.0f;
+  P[2 * CH * CH + CH + i] = i < nt ? exp(Gl - Gi) : 0.0f;
+  P[2 * CH * CH + 2 * CH + i] = bi;
+}
+__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(128, 1, 1)))
+__kernel void delta_c(__global float *st, __global const float *dp, __global const float *qk, __global const float *cv,
+                      __global float *out, int T, int nch) {
+  int g0 = get_global_id(0), j = g0 >> 2, l = g0 & 3, hv = get_global_id(1), hk = hv & 15, lid = get_local_id(0);
+  __local float P[DPS];
+  __global float *sp = st + ((long) hv * 128 + j) * 128 + l * 32;
+  float16 s0 = vload16(0, sp), s1 = vload16(1, sp);
+  for (int c = 0; c < nch; c++) {
+    int t0 = c * CH, nt = min(CH, T - t0);
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int x = lid; x < DPS; x += 128) P[x] = dp[((long) hv * nch + c) * DPS + x];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    float pk[CH], pq[CH], d[CH];
+    for (int r = 0; r < CH; r++) {
+      const __global float *q = qk + (long) (t0 + min(r, nt - 1)) * 4096 + hk * 128 + l * 32, *k = q + 2048;
+      pk[r] = sum16(s0 * vload16(0, k) + s1 * vload16(1, k));
+      pq[r] = sum16(s0 * vload16(0, q) + s1 * vload16(1, q));
+    }
+    for (int r = 0; r < CH; r++) { pk[r] = sub_group_clustered_reduce_add(pk[r], 4); pq[r] = sub_group_clustered_reduce_add(pq[r], 4); }
+    for (int r = 0; r < CH; r++) {
+      float y = r < nt ? P[2 * CH * CH + 2 * CH + r] * (cv[(long) (t0 + r) * 8192 + 4096 + hv * 128 + j] - P[2 * CH * CH + r] * pk[r]) : 0.0f;
+      for (int u = 0; u < r; u++) y -= P[r * CH + u] * d[u];
+      d[r] = y;
+    }
+    if (l == 0) for (int r = 0; r < nt; r++) {
+      float o = P[2 * CH * CH + r] * pq[r];
+      for (int u = 0; u <= r; u++) o += P[CH * CH + r * CH + u] * d[u];
+      out[(long) (t0 + r) * 4096 + hv * 128 + j] = o * 0.08838834764831845f;
+    }
+    float eG_last = nt > 0 ? P[2 * CH * CH + nt - 1] : 1.0f;
+    s0 *= eG_last; s1 *= eG_last;
+    for (int r = 0; r < nt; r++) {
+      const __global float *k = qk + (long) (t0 + r) * 4096 + 2048 + hk * 128 + l * 32;
+      float w = P[2 * CH * CH + CH + r] * d[r];
+      s0 += vload16(0, k) * w; s1 += vload16(1, k) * w;
+    }
+  }
+  vstore16(s0, 0, sp); vstore16(s1, 1, sp);
+}
+#endif
+
+// As delta_r with a column of the state split over DL lanes of a sub-group (DL = 4: 32 floats a lane, DL = 8: 16),
+// the two dot products reduced across them: 128 * DL work items a head instead of 128, so the GPU is full.
+// The sums are added in another order than in delta_r (not the same bits).  Work item (column * DL + lane, head).
+#ifdef DL
+#pragma OPENCL EXTENSION cl_khr_subgroup_clustered_reduce : enable
+#define DR (128 / DL)
+#define DV (DR / 16)
+__attribute__((intel_reqd_sub_group_size(16)))
+__kernel void delta_l(__global float *st, __global const float *ba, __global const float *qk, __global const float *cv,
+                      __global float *out, int T) {
+  int g0 = get_global_id(0), j = g0 / DL, l = g0 % DL, hv = get_global_id(1), hk = hv & 15;
+  __global float *sp = st + ((long) hv * 128 + j) * 128 + l * DR;
+  float16 s[DV];
+  for (int m = 0; m < DV; m++) s[m] = vload16(m, sp);
+  for (int t = 0; t < T; t++) {
+    float beta = ba[t * 64 + hv], dec = ba[t * 64 + 32 + hv];
+    const __global float *q = qk + (long) t * 4096 + hk * 128 + l * DR, *k = q + 2048;
+    float16 kv[DV], acc = (float16) 0.0f;
+    for (int m = 0; m < DV; m++) { kv[m] = vload16(m, k); acc += s[m] * kv[m]; }
+    float sk = sub_group_clustered_reduce_add(sum16(acc), DL);
+    float dl = (cv[(long) t * 8192 + 4096 + hv * 128 + j] - dec * sk) * beta;
+    acc = (float16) 0.0f;
+    for (int m = 0; m < DV; m++) { s[m] = s[m] * dec + kv[m] * dl; acc += s[m] * vload16(m, q); }
+    float o = sub_group_clustered_reduce_add(sum16(acc), DL);
+    if (l == 0) out[(long) t * 4096 + hv * 128 + j] = o * 0.08838834764831845f;
+  }
+  for (int m = 0; m < DV; m++) vstore16(s[m], m, sp);
+}
+#endif
+
 // As delta_p with the column in the work item's registers for the whole batch (128 floats:
 // the host builds this kernel with 256 registers a thread).
 __kernel void delta_r(__global float *st, __global const float *ba, __global const float *qk, __global const float *cv,
@@ -1150,6 +1391,54 @@ __kernel void kq6(__global const int *w, __global const int *aq, __global const 
   }
   for (int g = 0; g < cnt; g++) y[(long) (slot + g) * rows + r] = acc[g];
 }
+
+// kq6 with the matrix multiply-accumulate, as kqx: a sub-group is 8 rows, the weights are stored per group of 8
+// rows and block as the block's 53 words [word][row] (w_k6x).  Q6_K has a scale per 16 weights and the instruction
+// sums 32, so each 32 is multiplied twice, once with its upper half zero and once with its lower half zero.
+#if defined(XE) && (GE == 4 || GE == 8)   // built in programs of their own (-DXE): in the main program these kernels made the others slower
+__attribute__((intel_reqd_sub_group_size(8))) __attribute__((reqd_work_group_size(8, 1, 1)))
+__kernel void kq6x(__global const uint *w, __global const uint *aq, __global const float *ad, __global const short *bs,
+                   __global const int *grp, __global float *y, int n, int rows, int byslot) {
+  int r = get_global_id(0) & ~7;
+  const __global int *gp = grp + get_global_id(1) * (GE + 3);
+  int e = gp[0], cnt = gp[1], slot = gp[2], nk = n >> 8, nw = n >> 2;
+  if (cnt == 0) return;
+  const __global uint *p = w + ((ulong) e * (ulong) (rows >> 3) + (ulong) (r >> 3)) * (ulong) (nk * 53 * 8);
+  int tk[GE];
+  float acc[GE];
+  for (int g = 0; g < GE; g++) { tk[g] = byslot ? slot + min(g, cnt - 1) : gp[3 + g]; acc[g] = 0.0f; }
+  for (int blk = 0; blk < nk; blk++, p += 53 * 8) {
+    char16 scc = as_char16(intel_sub_group_block_read4(p + 48 * 8));
+    float d = (float) as_half((ushort) (intel_sub_group_block_read(p + 52 * 8) & 0xFFFFU));
+    int sc[16];
+    vstore16(convert_int16(scc), 0, sc);
+    XIT si = (XIT) 0;
+    for (int ip = 0; ip < 2; ip++) {
+      uint8 L0 = intel_sub_group_block_read8(p + 16 * ip * 8), L1 = intel_sub_group_block_read8(p + (16 * ip + 8) * 8), H = intel_sub_group_block_read8(p + (32 + 8 * ip) * 8);
+      uint8 q1 = (L0 & 0x0F0F0F0FU) | ((H & 0x03030303U) << 4), q2 = (L1 & 0x0F0F0F0FU) | (((H >> 2) & 0x03030303U) << 4);
+      uint8 q3 = ((L0 >> 4) & 0x0F0F0F0FU) | (((H >> 4) & 0x03030303U) << 4), q4 = ((L1 >> 4) & 0x0F0F0F0FU) | (((H >> 6) & 0x03030303U) << 4);
+      int is = ip * 8;
+      XIT a0, a1, a2, a3;
+#define X6A(g, c) { const __global uint *a = aq + (long) tk[g] * nw + blk * 64 + ip * 32; a0.c = (int) intel_sub_group_block_read(a); a1.c = (int) intel_sub_group_block_read(a + 8); \
+                    a2.c = (int) intel_sub_group_block_read(a + 16); a3.c = (int) intel_sub_group_block_read(a + 24); }
+      XEACH(X6A)
+#define X6L(q) ((uint8) ((q).lo, (uint4) 0))
+#define X6H(q) ((uint8) ((uint4) 0, (q).hi))
+#define X6M(a, q) intel_sub_group_i8_u8_matrix_mad_k32(a, q, (XIT) 0)
+      si += sc[is] * X6M(a0, X6L(q1)) + sc[is + 1] * X6M(a0, X6H(q1)) + sc[is + 2] * X6M(a1, X6L(q2)) + sc[is + 3] * X6M(a1, X6H(q2))
+          + sc[is + 4] * X6M(a2, X6L(q3)) + sc[is + 5] * X6M(a2, X6H(q3)) + sc[is + 6] * X6M(a3, X6L(q4)) + sc[is + 7] * X6M(a3, X6H(q4));
+    }
+    int sv[GE]; XVST(si, 0, sv);
+    for (int g = 0; g < GE; g++) {
+      short16 b = vload16(0, bs + (long) tk[g] * (n >> 4) + blk * 16);
+      acc[g] += d * ad[(long) tk[g] * nk + blk] * (float) (sv[g] - 32 * isum16(convert_int16(scc) * convert_int16(b)));
+    }
+  }
+  // plain stores a lane: with intel_sub_group_block_write here 3 of 100 passes gave a wrong result (2026-12-12), with these none of 100
+  { int ln = get_sub_group_local_id(); for (int g = 0; g < cnt; g++) y[(long) (slot + g) * rows + r + ln] = acc[g]; }
+}
+#endif
+
 
 // Development (Q4G_BW): the rate at which the GPU reads memory.  Work item: 4096 bytes.
 __kernel void msum(__global const int *w, __global int *out) {

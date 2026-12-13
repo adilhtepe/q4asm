@@ -46,6 +46,7 @@ cl_kernel clCreateKernel(cl_program, const char *, cl_int *);
 cl_int clSetKernelArg(cl_kernel, cl_uint, size_t, const void *);
 cl_int clEnqueueNDRangeKernel(cl_command_queue, cl_kernel, cl_uint, const size_t *, const size_t *, const size_t *, cl_uint, void *, void *);
 cl_int clEnqueueReadBuffer(cl_command_queue, cl_mem, cl_uint, size_t, size_t, void *, cl_uint, void *, void *);
+cl_int clGetDeviceInfo(cl_device_id, cl_uint, size_t, void *, size_t *);
 cl_int clEnqueueCopyBuffer(cl_command_queue, cl_mem, cl_mem, size_t, size_t, size_t, cl_uint, void *, void *);
 void *clEnqueueMapBuffer(cl_command_queue, cl_mem, cl_uint, cl_ulong, size_t, size_t, cl_uint, void *, void *, cl_int *);
 cl_int clEnqueueUnmapMemObject(cl_command_queue, cl_mem, void *, cl_uint, void *, void *);
@@ -69,7 +70,10 @@ static double opt_wmin = 0; static int wstat; static long wst[2];   // Q4G_WMIN 
 static int opt_xm = 0; static int opt_extra = 0, opt_xq = 0;   // opt_xq: development, every Q8_0 quantisation outside the mixer runs twice (its cost = the most that fusing it into the kernel before it could save)
 static int opt_gp = 1; static cl_kernel k_group2;
 static int opt_en = 3, NRE = 4; static cl_kernel k_kqn4, k_kqn5;       // opt_en: kqn (NRE rows a work item) for 1 the Q5_K down product, 2 Q5_K gate and up, 4 Q4_K gate and up
-static int opt_dp = 3; static cl_kernel k_dprep, k_delta_p[4];
+static int opt_dc = 0, dc0 = 16; static cl_kernel k_dchp, k_delta_c; static cl_mem bDP;   // opt_dc: the delta rule in chunks of opt_dc tokens (Q4G_DC)
+static int opt_dp = 3, opt_dl = 4, dl0 = 4; static cl_kernel k_dprep, k_delta_p[4], k_delta_l;   // opt_dl: delta_l with a column over opt_dl lanes (Q4G_DL; 0 = delta_r).
+// 4 lanes built with 256 registers: 512 tokens 1.585 -> 1.35 s (2026-12-13; with 128 registers 15% slower than delta_r); perplexity 11.35 / 7.31
+// against q4asm 11.31 / 7.36, inside the error; 8 lanes 1.45 s, 2 lanes 1.81 s
 // opt_fuse: gate and up of an expert in one kernel: 1 for Q4_K stacks only (the fused Q5_K kernel runs out of registers
 // and takes 315 ms for 16 blocks instead of 223), 2 for both
 static int opt_fuse = 1, opt_d4 = 0, opt_g4 = 0, opt_att = 2, opt_mx = 1;      // development switches (Q4G_FUSE, Q4G_D4, Q4G_G4 = 0 turns one off)
@@ -138,9 +142,15 @@ static cl_mem rwbuf(size_t n) {              // zeroed
 // Q8_0 [n, rows] -> groups of 8 rows, word-aligned: per block of 32 the 8 rows' half scales
 // (so that a kernel loads the scales of 8 rows at once), then the 8 rows of n int8.  The last
 // group is filled up with rows of zeros.
+static int opt_xl;
 static cl_mem w_q8(tens *x) {
     if (x->type != Q8_0 || x->nd != 2 || x->d[0] % 64) die("%s: not a Q8_0 matrix this engine can repack", x->name);
-    size_t n = x->d[0], rows = x->d[1], nb = n / 32, gb = 16 * nb + 8 * n, ng = (rows + 7) / 8; uint8_t *dst = amap(ng * gb); const uint8_t *s = x->data;
+    size_t n = x->d[0], rows = x->d[1], nb = n / 32, gb = opt_xl ? 9 * n : 16 * nb + 8 * n, ng = (rows + 7) / 8; uint8_t *dst = amap(ng * gb); const uint8_t *s = x->data;
+    if (opt_xl) {                        // Q4G_XL: for q8xb, a group is [block][row] float scales, then [block][word][row] values
+        for (size_t r = 0; r < rows; r++) { uint8_t *g = dst + r / 8 * gb; size_t ri = r % 8;
+            for (size_t b = 0; b < nb; b++, s += 34) { _Float16 h; memcpy(&h, s, 2); float f = (float) h; memcpy(g + (b * 8 + ri) * 4, &f, 4);
+                for (size_t j = 0; j < 8; j++) memcpy(g + 32 * nb + (b * 64 + j * 8 + ri) * 4, s + 2 + 4 * j, 4); } }
+        return hostbuf(dst, ng * gb); }
     for (size_t r = 0; r < rows; r++) { uint8_t *g = dst + r / 8 * gb; size_t ri = r % 8;
         for (size_t b = 0; b < nb; b++, s += 34) { memcpy(g + (b * 8 + ri) * 2, s, 2); memcpy(g + 16 * nb + ri * n + 32 * b, s + 2, 32); } }
     return hostbuf(dst, ng * gb);
@@ -151,6 +161,25 @@ static void drop(tens *x) { uintptr_t a = ((uintptr_t) x->data + 4095) & ~(uintp
 static cl_mem w_k6(tens *x) { size_t nb = x->size / 210; uint8_t *dst = amap(nb * 212);
     for (size_t i = 0; i < nb; i++) memcpy(dst + i * 212, x->data + i * 210, 210);
     drop(x); return hostbuf(dst, nb * 212); }
+// Q4G_XE: a Q4_K or Q5_K expert stack in the layout of kqx: per expert, group of 8 rows and block of 256 weights,
+// the block's words [word][row] (the same size as in the file: 1152 or 1408 bytes for 8 rows, whole cache lines).
+static int opt_xe;
+static cl_mem w_kx(tens *x) { int five = x->type != Q4_K; size_t bsz = five ? 176 : 144, xw = five ? 44 : 36, n = x->d[0], rows = x->d[1], ne = x->d[2], nk = n / 256;
+    if (x->nd != 3 || rows % 8 || x->size != ne * rows * nk * bsz) die("%s: not an expert stack this engine can lay out for kqx", x->name);
+    uint32_t *dst = amap(ne * rows * nk * xw * 4);
+    for (size_t e = 0; e < ne; e++) for (size_t r = 0; r < rows; r++) for (size_t b = 0; b < nk; b++) {
+        const uint8_t *s = x->data + ((e * rows + r) * nk + b) * bsz; uint32_t *g = dst + ((e * (rows / 8) + r / 8) * nk + b) * xw * 8 + r % 8;
+        for (size_t c = 0; c < xw; c++) memcpy(&g[c * 8], s + 4 * c, 4); }
+    drop(x); return hostbuf(dst, ne * rows * nk * xw * 4); }
+// Q4G_XE & 4: a Q6_K stack for kq6x: per expert, group of 8 rows and block, the block's 53 words (low nibbles, high bit pairs, scales, d) [word][row].
+static cl_mem w_k6x(tens *x) { size_t n = x->d[0], rows = x->d[1], ne = x->d[2], nk = n / 256;
+    if (x->nd != 3 || rows % 8 || x->size != ne * rows * nk * 210) die("%s: not an expert stack this engine can lay out for kq6x", x->name);
+    uint32_t *dst = amap(ne * rows * nk * 212);
+    for (size_t e = 0; e < ne; e++) for (size_t r = 0; r < rows; r++) for (size_t b = 0; b < nk; b++) {
+        const uint8_t *s = x->data + ((e * rows + r) * nk + b) * 210; uint32_t *g = dst + ((e * (rows / 8) + r / 8) * nk + b) * 53 * 8 + r % 8;
+        for (size_t c = 0; c < 52; c++) memcpy(&g[c * 8], s + 4 * c, 4);
+        uint16_t h; memcpy(&h, s + 208, 2); g[52 * 8] = h; }
+    drop(x); return hostbuf(dst, ne * rows * nk * 212); }
 static cl_mem w_raw(tens *x) { void *dst = amap(x->size); memcpy(dst, x->data, x->size); drop(x); return hostbuf(dst, x->size); }
 static float *t_f32(tens *x, size_t *count) {
     size_t n = 1; for (uint32_t j = 0; j < x->nd; j++) n *= x->d[j];
@@ -176,9 +205,9 @@ static cl_mem w_conv(tens *x) { size_t n; float *f = t_f32(x, &n), *g = malloc(n
     for (int c = 0; c < 8192; c++) for (int k = 0; k < 4; k++) g[k * 8192 + c] = f[k + 4 * c];
     cl_mem m = fbuf(g, n); free(f); free(g); return m; }
 
-static cl_kernel k_kq4, k_kq5, k_kq6, k_kq24, k_kq25;
+static cl_kernel k_kq4, k_kq5, k_kq6, k_kq24, k_kq25, k_kqx4, k_kqx5, k_kq6x;
 typedef struct {
-    int lin;
+    int lin, xg, xd;                                             // xg, xd: the gate/up and the down stacks are in the layout of kqx (Q4G_XE)
     cl_mem an, adi, aup, fn, fdi, fup, router, eg, eu, ed, sg, su, sd;
     cl_kernel kg, kd, kg2;                                       // the expert kernels for this block's formats
     cl_mem qkvg, ba, conv, dtb, ssa, snorm, sout, S, CW;      // linear attention
@@ -222,8 +251,10 @@ static void load_block(int il) {
     tens *g = W("ffn_gate_exps"), *u = W("ffn_up_exps"), *d = W("ffn_down_exps");
     if (g->type != u->type || (g->type != Q4_K && g->type != Q5_K) || (d->type != Q5_K && d->type != Q6_K)) die("block %d: expert formats this engine has no kernel for", il);
     if (getenv("Q4G_TYPES")) fprintf(stderr, "block %d: gate/up %s, down %s\n", il + blk0, g->type == Q4_K ? "Q4_K" : "Q5_K", d->type == Q6_K ? "Q6_K" : "Q5_K");
-    b->eg = w_raw(g); b->eu = w_raw(u); b->ed = d->type == Q6_K ? w_k6(d) : w_raw(d);
+    b->xg = opt_xe & 1; b->xd = d->type == Q6_K ? (opt_xe & 4) != 0 : (opt_xe & 2) != 0;
+    b->eg = b->xg ? w_kx(g) : w_raw(g); b->eu = b->xg ? w_kx(u) : w_raw(u); b->ed = d->type == Q6_K ? (b->xd ? w_k6x(d) : w_k6(d)) : b->xd ? w_kx(d) : w_raw(d);
     b->kg = g->type == Q4_K ? k_kq4 : k_kq5; b->kg2 = g->type == Q4_K ? k_kq24 : k_kq25; b->kd = d->type == Q6_K ? k_kq6 : k_kq5;
+    if (b->xg) b->kg = g->type == Q4_K ? k_kqx4 : k_kqx5; if (b->xd) b->kd = d->type == Q6_K ? k_kq6x : k_kqx5;
     b->sg = w_q8(W("ffn_gate_shexp")); b->su = w_q8(W("ffn_up_shexp")); b->sd = w_q8(W("ffn_down_shexp"));
     if (b->lin) {
         b->qkvg = w_q8(W("attn_qkv_gate")); b->ba = w_q8(W("ssm_beta_alpha")); b->conv = w_conv(W("ssm_conv1d"));
@@ -247,7 +278,9 @@ static void load_block(int il) {
 // ---- kernels -------------------------------------------------------------------------------
 static cl_kernel k_q80, k_q8k, k_q8p, k_f32p, k_kq4, k_kq5, k_kq6, k_q6k, k_rmsn, k_hc_mix, k_hc_comb, k_conv4, k_win_upd, k_delta,
                  k_rope, k_st16, k_att_sc, k_att_sm, k_att_out, k_ipool, k_iscore, k_isel, k_kq24, k_kq25, k_q8p4, k_delta4, k_att_sc2, k_rss, k_q80n, k_hc_mix2, k_route, k_group, k_ffn_sum, k_ple_gate, k_ple_gv;
-static cl_program build(const char *src, const char *opt) {
+// Q4G_IFPALL=1 (development): -cl-no-subgroup-ifp for every program (no gain measured, see NOIFP in main).
+static cl_program build(const char *src, const char *opt0) {
+    static char opt[1024]; snprintf(opt, sizeof opt, "%s%s", opt0, getenv("Q4G_IFPALL") && atoi(getenv("Q4G_IFPALL")) ? " -cl-no-subgroup-ifp" : "");
     cl_int e; cl_program p = clCreateProgramWithSource(ctx, 1, &src, 0, &e);
     if (clBuildProgram(p, 1, &dev, opt, 0, 0)) { static char log[1 << 18]; clGetProgramBuildInfo(p, dev, 0x1183, sizeof log, log, 0); fputs(log, stderr); die("the kernels did not compile"); }
     return p;
@@ -308,16 +341,17 @@ static cl_mem bR, bXn, bLi, bAq, bAd, bGate, bX, bPz, bCv, bQk, bBa, bDo, bOn, b
 
 // A Q8 product bAq, bAd -> y with one of the kernels: 0 q8p (a row, 16 tokens), 1 q8p with 4
 // tokens, 2 q8pn (NR rows, G2 tokens), 3 q8pn of a second shape (NRm rows, G2m tokens), 4 q8p2.
-static int NRm = 2, G2m = 8, opt_dnk = -1, opt_upk = -1; static cl_kernel k_q8pm, k_q8p1;
+static int NRm = 2, G2m = 8, opt_dnk = -1, opt_upk = -1; static cl_kernel k_q8pm, k_q8p1, k_q8x; static cl_kernel k_q8xb; static int opt_x8 = 0, XNA = 4, x8t = 97, x8n = 2048, x8r = 0;   // opt_x8: Q8 products of passes of x8t tokens or more with the XMX kernel q8x (8 * XNA tokens a work item)
 static void q8prod(int kind, cl_mem w, cl_mem y, int yts, int n, int rows) {
-    cl_kernel k = kind == 5 ? k_q8p1 : kind == 0 ? k_q8p : kind == 1 ? k_q8p4 : kind == 2 ? k_q8pn : kind == 3 ? k_q8pm : k_q8p2;
-    int nr = kind == 2 ? NR : kind == 3 ? NRm : kind == 4 ? 2 : 1, g = kind == 5 ? 1 : kind == 0 ? G : kind == 1 ? 4 : kind == 3 ? G2m : G2;
-    args(k, "mmmmiiiii", w, bAq, bAd, y, 0, yts, n, T, rows); runk(k, (rows + nr - 1) / nr, (T + g - 1) / g, (size_t) nr * n * 17 / 16, opt_rb, 9);
+    if (opt_xl) kind = 7; if (kind == 6 && (n < x8n || rows < x8r)) kind = 2;      // the XMX kernel only for wide products (measured)
+    cl_kernel k = kind == 7 ? k_q8xb : kind == 6 ? k_q8x : kind == 5 ? k_q8p1 : kind == 0 ? k_q8p : kind == 1 ? k_q8p4 : kind == 2 ? k_q8pn : kind == 3 ? k_q8pm : k_q8p2;
+    int nr = kind == 2 ? NR : kind == 3 ? NRm : kind == 4 ? 2 : 1, g = kind >= 6 ? 8 * XNA : kind == 5 ? 1 : kind == 0 ? G : kind == 1 ? 4 : kind == 3 ? G2m : G2;
+    args(k, "mmmmiiiii", w, bAq, bAd, y, 0, yts, n, T, rows); runk(k, kind >= 6 ? (size_t) ((rows + 7) & ~7) : (size_t) (rows + nr - 1) / nr, (T + g - 1) / g, (size_t) nr * n * (opt_xl ? 18 : 17) / 16, opt_rb, 9);
 }
 static int sgk = 1;                // development (Q4G_SGK): the kernel of small passes, 1 a row and 4 tokens, 3 the second shape of q8pn (Q4G_NRM, Q4G_G2M)
 static int sgt2 = 96;               // passes of sgt + 1 to sgt2 tokens: q8pn with 2 rows and 8 tokens (NRm, G2m); 5.7% and 7.0% faster at 64 and 96 tokens, 5.5% slower at 128
 static int sgt = 48, sg1 = 0;     // measured 2026-12-12: 30% faster at 1-8 tokens, 13-20% at 12-24, 6% at 32, 2.5% at 48, 8% slower at 64; the one-token kernel (sg1) is no faster
-static int q8kind(void) { return opt_sg && T == 1 && sg1 ? 5 : opt_sg && T <= sgt ? sgk : opt_sg && T <= sgt2 ? 3 : opt_r2 == 2 ? 2 : opt_r2 == 1 ? 4 : opt_g4 ? 1 : 0; }
+static int q8kind(void) { return opt_x8 && k_q8x && T >= x8t ? 6 : opt_sg && T == 1 && sg1 ? 5 : opt_sg && T <= sgt ? sgk : opt_sg && T <= sgt2 ? 3 : opt_r2 == 2 ? 2 : opt_r2 == 1 ? 4 : opt_g4 ? 1 : 0; }
 
 // 3.1: bR -> out (2048 per token) and bLi (the raw sums of the 260 rows).
 static void mix(cl_mem norm, cl_mem di, cl_mem up, cl_mem out, int head) {
@@ -598,7 +632,11 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
             dump("conv_silu", il, 0, bCv, 0, 8192, 8192); dump("qk_l2", il, 0, bQk, 0, 4096, 4096);
             stage("linear: delta rule");
             if (opt_dp) { args(k_dprep, "mmm", bBa, b->dtb, b->ssa); run(k_dprep, 32, T);
-                if (opt_cd) cpu_delta(b->S, bBa, bQk, bCv, bDo, T); else { cl_kernel k = k_delta_p[opt_dp - 1]; args(k, "mmmmmi", b->S, bBa, bQk, bCv, bDo, T); run(k, 128, 32); } } else
+                if (opt_cd) cpu_delta(b->S, bBa, bQk, bCv, bDo, T); else { if (opt_dc) { int nch = (T + opt_dc - 1) / opt_dc; size_t g3[3] = { opt_dc, nch, 32 }, g2[2] = { 512, 32 }, l2[2] = { 128, 1 };
+                        args(k_dchp, "mmmii", bBa, bQk, bDP, T, nch); if (clEnqueueNDRangeKernel(q, k_dchp, 3, 0, g3, 0, 0, 0, 0)) die("enqueue dchp");
+                        args(k_delta_c, "mmmmmii", b->S, bDP, bQk, bCv, bDo, T, nch); if (clEnqueueNDRangeKernel(q, k_delta_c, 2, 0, g2, l2, 0, 0, 0)) die("enqueue delta_c"); }
+                    else if (opt_dl) { args(k_delta_l, "mmmmmi", b->S, bBa, bQk, bCv, bDo, T); run(k_delta_l, 128 * opt_dl, 32); }
+                    else { cl_kernel k = k_delta_p[opt_dp - 1]; args(k, "mmmmmi", b->S, bBa, bQk, bCv, bDo, T); run(k, 128, 32); } } } else
             if (opt_d4) { args(k_delta4, "mmmmmmmi", b->S, bBa, b->dtb, b->ssa, bQk, bCv, bDo, T); run(k_delta4, 32, 32); }
             else { args(k_delta, "mmmmmmmi", b->S, bBa, b->dtb, b->ssa, bQk, bCv, bDo, T); run(k_delta, 128, 32); }
             dump("delta_out", il, 0, bDo, 0, 4096, 4096);
@@ -670,6 +708,8 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
         stage("ffn: quantize");
         args(k_q8k, "miimiiiimmm", bX, 0, 2048, bX, 0, 0, 0, 2048, bAq2, bAd2, bBs2); run(k_q8k, 8, T);
         stage("ffn: experts");
+        if (b->xg) { args(b->kg, "mmmmmmiii", b->eg, bAq2, bAd2, bBs2, bGrp, bGt, 2048, 512, 0); run(b->kg, 512, NG);
+            args(b->kg, "mmmmmmiii", b->eu, bAq2, bAd2, bBs2, bGrp, bUp, 2048, 512, 0); run(b->kg, 512, NG); } else
         if (opt_en & (b->kg == k_kq4 ? 4 : 2)) { cl_kernel k = b->kg == k_kq4 ? k_kqn4 : k_kqn5;
             args(k, "mmmmmmiii", b->eg, bAq2, bAd2, bBs2, bGrp, bGt, 2048, 512, 0); run(k, 512 / NRE, NG);
             args(k, "mmmmmmiii", b->eu, bAq2, bAd2, bBs2, bGrp, bUp, 2048, 512, 0); run(k, 512 / NRE, NG); } else
@@ -683,6 +723,7 @@ static void pass(const int32_t *tok, int64_t *prev1, int64_t *prev2, float *logi
         stage("ffn: quantize");
         args(k_q8k, "miimiiiimmm", bGt, 0, 512, bUp, 0, 512, 2, 512, bAq3, bAd3, bBs3); run(k_q8k, 2, T * 8);
         stage("ffn: experts down");
+        if (b->xd) { args(b->kd, "mmmmmmiii", b->ed, bAq3, bAd3, bBs3, bGrp, bEx, 512, 2048, 1); run(b->kd, 2048, NG); } else
         if ((opt_en & 1) && b->kd == k_kq5) { args(k_kqn5, "mmmmmmiii", b->ed, bAq3, bAd3, bBs3, bGrp, bEx, 512, 2048, 1); run(k_kqn5, 2048 / NRE, NG); } else
         { cl_kernel k = b->kd == k_kq6 && opt_k6 ? (opt_k6 == 2 ? k_kq6n : k_kq6a) : b->kd == k_kq5 && opt_k5 ? k_kq5a : b->kd; args(k, "mmmmmmiii", b->ed, bAq3, bAd3, bBs3, bGrp, bEx, 512, 2048, 1); run(k, k == k_kq6n ? 1024 : 2048, NG); }
         stage("ffn: shared expert");
@@ -836,7 +877,7 @@ static void generate(int32_t *ids, int nid, int gen, int batch, int64_t gp1, int
     }
 
 int main(int c, char **v) {
-    int batch = 128, reps = 1, a = 1, gen = 0; int64_t gp1 = -1, gp2 = -1; const char *dumpname = 0, *keepname = 0, *mfile = 0;
+    int batch = 128, reps = 1, a = 1, gen = 0; int64_t gp1 = -1, gp2 = -1; opt_xl = getenv("Q4G_XL") && atoi(getenv("Q4G_XL")); opt_xe = -1;   /* development: the Q8 weights in the layout of q8xb (the XMX kernel with block reads) and that kernel for every Q8 product */ const char *dumpname = 0, *keepname = 0, *mfile = 0;
     for (; a < c && v[a][0] == '-' && v[a][1] && !(v[a][1] >= '0' && v[a][1] <= '9'); a++) {
         if (!strcmp(v[a], "-p")) prof = 1;
         else if (!strcmp(v[a], "-S")) serve = 1;
@@ -867,6 +908,11 @@ int main(int c, char **v) {
       if (ds) setenv("NEOReadDebugKeys", "1", 0);
       if (ds == 1) setenv("CsrDispatchMode", "2", 0); else if (ds == 2) setenv("EnableDirectSubmission", "1", 0); }
     if (clGetPlatformIDs(1, &pl, 0) || clGetDeviceIDs(pl, 1 << 2, 1, &dev, 0)) die("no OpenCL GPU");
+    // The expert products use Intel's matrix multiply-accumulate (XMX) where the device has it, with sub-groups of 8 (Arrow Lake's
+    // Xe-LPG+): 5-6% faster at 512 tokens, the same sums.  Q4G_XE: 1 gate and up, 2 Q5_K down, 4 Q6_K down; 0 = none.
+    { static char ext[16384]; size_t sg[8] = { 0 }, sgn = 0; int has = !clGetDeviceInfo(dev, 0x1030, sizeof ext - 1, ext, 0) && strstr(ext, "cl_intel_subgroup_matrix_multiply_accumulate");
+        if (has && (clGetDeviceInfo(dev, 0x4108, sizeof sg, sg, &sgn) || sgn < sizeof sg[0] || sg[0] != 8)) has = 0;        // CL_DEVICE_SUB_GROUP_SIZES_INTEL: the smallest must be 8
+        opt_xe = getenv("Q4G_XE") ? atoi(getenv("Q4G_XE")) : has ? 7 : 0; if (opt_xe && !has) die("Q4G_XE: this device has no matrix multiply-accumulate with sub-groups of 8"); }
     ctx = clCreateContext(0, 1, &dev, 0, 0, &e); q = clCreateCommandQueue(ctx, dev, 0, &e);
     char path[4096]; ssize_t pl_ = readlink("/proc/self/exe", path, sizeof path - 32); if (pl_ < 0) die("readlink");
     path[pl_] = 0; strcpy(strrchr(path, '/'), "/../gpu/q4g.cl");
@@ -889,7 +935,10 @@ int main(int c, char **v) {
     if (getenv("Q4G_NR")) NR = atoi(getenv("Q4G_NR"));
     if (getenv("Q4G_R2")) opt_r2 = atoi(getenv("Q4G_R2"));
     int r20 = opt_r2 ? opt_r2 : 2; cl_kernel kna[2] = { 0, 0 }, kao[2] = { 0, 0 };     // Q4G_AB=nalt: q8pn built with the options in Q4G_NALT added (on) against the usual one
-    const char *xo = getenv("Q4G_CLOPT") ? getenv("Q4G_CLOPT") : "";
+    // -cl-no-subgroup-ifp (threads scheduled by age instead of round robin) measured 2026-12-13: no difference
+    // (1.56-1.59 s with it on the main programs, the XMX programs, both or neither); not used
+#define NOIFP ""
+    const char *xo = getenv("Q4G_CLOPT") ? getenv("Q4G_CLOPT") : NOIFP;
     if (GE < 1 || GE > GEMAX || FG < 1 || FG > 8) die("Q4G_GE is 1 to 16, Q4G_FG 1 to 8");
     sprintf(opt, "-cl-std=CL3.0 %s -DG=%d -DGE=%d -DFG=%d -DG2=%d -DTS=%d -DADT=%d -DNR=%d", xo, G, GE, FG, G2, TMAX, adt, NR); cl_program p = build(src, opt);
     prog0 = p;
@@ -897,9 +946,15 @@ int main(int c, char **v) {
 #define K(n) k_##n = kern(p, #n)
     K(q80); K(q8k); K(q8p); K(f32p); K(q6k); K(rmsn); K(hc_mix); K(hc_comb); K(conv4); K(win_upd); K(delta); K(rope); K(st16); K(att_sc); K(att_sm); K(att_out); K(ipool); K(iscore); K(isel);
     K(route); K(group); K(ffn_sum); K(ple_gate); K(ple_gv); K(f32w); K(f32h); K(f32x); K(q8p2); K(q8pn); K(group2); K(hc_comb2); K(rss2);
+    if (opt_xe) { if (GE != 4 && GE != 8) die("Q4G_XE needs groups of 4 or 8 tokens"); char ox[700];
+        sprintf(ox, "-cl-std=CL3.0 %s -DXE -DG=%d -DGE=%d -DFG=%d -DG2=%d -DTS=%d -DADT=%d -DNR=%d", getenv("Q4G_XEOPT") ? getenv("Q4G_XEOPT") : NOIFP, G, GE, FG, G2, TMAX, adt, NR);
+        cl_program px = build(src, ox); k_kqx4 = kern(px, "kqx"); k_kq6x = kern(px, "kq6x"); strcat(ox, " -DFIVE"); k_kqx5 = kern(build(src, ox), "kqx"); }
     k_kq4 = kern(p, "kq"); k_kq5 = kern(p5, "kq"); k_kq6 = kern(p, "kq6"); k_kq24 = kern(p, "kq2"); k_kq25 = kern(p5, "kq2"); k_delta4 = kern(p, "delta4"); k_att_sc2 = kern(p, "att_sc2"); k_rss = kern(p, "rss"); k_q80n = kern(p, "q80n"); k_hc_mix2 = kern(p, "hc_mix2");
     sprintf(opt, "-cl-std=CL3.0 -DG=4 -DGE=%d -DFG=%d -DTS=%d -DADT=%d", GE, FG, TMAX, adt); k_q8p4 = kern(build(src, opt), "q8p");
     sprintf(opt, "-cl-std=CL3.0 -DG=1 -DGE=%d -DFG=%d -DTS=%d -DADT=%d", GE, FG, TMAX, adt); k_q8p1 = kern(build(src, opt), "q8p");     // a pass of one token
+    if (getenv("Q4G_X8")) opt_x8 = atoi(getenv("Q4G_X8")); if (getenv("Q4G_XNA")) XNA = atoi(getenv("Q4G_XNA")); if (getenv("Q4G_X8T")) x8t = atoi(getenv("Q4G_X8T")); if (getenv("Q4G_X8N")) x8n = atoi(getenv("Q4G_X8N")); if (getenv("Q4G_X8R")) x8r = atoi(getenv("Q4G_X8R"));
+    if (adt && (opt_x8 || getenv("Q4G_AB"))) { sprintf(opt, "-cl-std=CL3.0 %s -DG=%d -DGE=%d -DFG=%d -DTS=%d -DADT=1 -DXNA=%d", getenv("Q4G_XOPT") ? getenv("Q4G_XOPT") : "-cl-intel-256-GRF-per-thread", G, GE, FG, TMAX, XNA); k_q8x = kern(build(src, opt), "q8x"); }
+    if (opt_xl) { sprintf(opt, "-cl-std=CL3.0 %s -DG=%d -DGE=%d -DFG=%d -DTS=%d -DADT=1 -DXNA=%d", getenv("Q4G_XOPT") ? getenv("Q4G_XOPT") : "", G, GE, FG, TMAX, XNA); k_q8xb = kern(build(src, opt), "q8xb"); }
     if (getenv("Q4G_SGT")) sgt = atoi(getenv("Q4G_SGT")); if (getenv("Q4G_SGT2")) sgt2 = atoi(getenv("Q4G_SGT2")); if (getenv("Q4G_SGK")) sgk = atoi(getenv("Q4G_SGK")); if (getenv("Q4G_SG1")) sg1 = atoi(getenv("Q4G_SG1"));     // few rows: smaller groups, more work items
     { char o2[600]; sprintf(o2, "-cl-std=CL3.0 %s -DG=%d -DGE=%d -DFG=%d -DG2=%d -DTS=%d -DADT=%d -DNR=%d", getenv("Q4G_NOPT") ? getenv("Q4G_NOPT") : "-cl-intel-256-GRF-per-thread", G, GE, FG, G2, TMAX, adt, NR); k_q8pn = kern(build(src, o2), "q8pn"); kna[1] = k_q8pn;
         if (getenv("Q4G_NALT")) { strcat(o2, " "); strcat(o2, getenv("Q4G_NALT")); kna[0] = kern(build(src, o2), "q8pn"); } }
@@ -926,7 +981,14 @@ int main(int c, char **v) {
     int k60 = opt_k6 ? opt_k6 : 2;
     if (getenv("Q4G_K5")) opt_k5 = atoi(getenv("Q4G_K5"));
     k_dprep = kern(p, "dprep"); k_delta_p[0] = kern(p, "delta_p"); { char o2[600]; sprintf(o2, "%s -DUSEMAD", opt); k_delta_p[1] = kern(build(src, o2), "delta_p");
-        sprintf(o2, "%s -cl-intel-256-GRF-per-thread", opt); k_delta_p[2] = kern(build(src, o2), "delta_r"); k_delta_p[3] = kern(p, "delta_r"); }
+        sprintf(o2, "%s -cl-intel-256-GRF-per-thread", opt); k_delta_p[2] = kern(build(src, o2), "delta_r"); k_delta_p[3] = kern(p, "delta_r");
+        if (getenv("Q4G_DL")) opt_dl = atoi(getenv("Q4G_DL"));
+        if (getenv("Q4G_DC")) opt_dc = atoi(getenv("Q4G_DC"));
+        if (opt_dc || (getenv("Q4G_AB") && !strcmp(getenv("Q4G_AB"), "dc"))) { int c0 = opt_dc ? opt_dc : 16; char o3[700];
+            sprintf(o3, "-cl-std=CL3.0 -DDCH=%d %s -DG=%d -DGE=%d -DFG=%d -DG2=%d -DTS=%d -DADT=%d -DNR=%d", c0, getenv("Q4G_DCOPT") ? getenv("Q4G_DCOPT") : "-cl-intel-256-GRF-per-thread", G, GE, FG, G2, TMAX, adt, NR);
+            cl_program pc = build(src, o3); k_dchp = kern(pc, "dchp"); k_delta_c = kern(pc, "delta_c"); dc0 = c0;
+            bDP = rwbuf((size_t) 32 * ((TMAX + c0 - 1) / c0) * (2 * c0 * c0 + 3 * c0) * 4); }
+        if (opt_dl || (getenv("Q4G_AB") && !strcmp(getenv("Q4G_AB"), "dl"))) { int dlb = opt_dl ? opt_dl : 4; sprintf(o2, "-cl-std=CL3.0 -DDL=%d %s -DG=%d -DGE=%d -DFG=%d -DG2=%d -DTS=%d -DADT=%d -DNR=%d", dlb, getenv("Q4G_DLOPT") ? getenv("Q4G_DLOPT") : "-cl-intel-256-GRF-per-thread", G, GE, FG, G2, TMAX, adt, NR);   /* its own options: the string opt holds whichever program was built last */ k_delta_l = kern(build(src, o2), "delta_l"); dl0 = dlb; } }
     if (getenv("Q4G_DP")) opt_dp = atoi(getenv("Q4G_DP"));
     int dp0 = opt_dp, dpoff = getenv("Q4G_DPOFF") ? atoi(getenv("Q4G_DPOFF")) : 0;
     if (getenv("Q4G_WMIN")) opt_wmin = atof(getenv("Q4G_WMIN")); wstat = getenv("Q4G_WSTAT") != 0; double wmin0 = opt_wmin;
@@ -1004,7 +1066,7 @@ int main(int c, char **v) {
         if (rep) reset_state();
         const char *ab = getenv("Q4G_AB");                          // development: one switch on in even runs, off in odd runs
         if (ab) { int on = !(rep & 1);
-            if (!strcmp(ab, "wm")) opt_wmin = on ? wmin0 : 0; else if (!strcmp(ab, "mg")) k_hc_mix2 = kmg[on]; else if (!strcmp(ab, "xq")) opt_xq = on; else if (!strcmp(ab, "xm")) opt_xm = on * (getenv("Q4G_XMM") ? atoi(getenv("Q4G_XMM")) : 15); else if (!strcmp(ab, "sg")) opt_sg = on; else if (!strcmp(ab, "fuse")) opt_fuse = on; else if (!strcmp(ab, "d4")) opt_d4 = on; else if (!strcmp(ab, "g4")) opt_g4 = on; else if (!strcmp(ab, "att")) opt_att = on; else if (!strcmp(ab, "attn")) opt_att = on * 2; else if (!strcmp(ab, "mx")) opt_mx = on; else if (!strcmp(ab, "rt")) opt_rt = on; else if (!strcmp(ab, "ple1")) opt_ple = on; else if (!strcmp(ab, "ple2")) opt_ple = on * 2; else if (!strcmp(ab, "r2")) opt_r2 = on * r20; else if (!strcmp(ab, "adt")) { k_q80 = kad[on][0]; k_q80n = kad[on][1]; k_q8p = kad[on][2]; k_q8pn = kad[on][3]; } else if (!strcmp(ab, "dp")) opt_dp = on ? dp0 : dpoff; else if (!strcmp(ab, "gp")) opt_gp = on; else if (!strcmp(ab, "ss")) opt_ss = on; else if (!strcmp(ab, "cd")) { opt_cd = on * cd0; cd_fast = opt_cd == 2; } else if (!strcmp(ab, "ao")) k_att_out = kao[on]; else if (!strcmp(ab, "k6")) opt_k6 = on * k60; else if (!strcmp(ab, "k5")) opt_k5 = on; else if (!strcmp(ab, "plen")) opt_ple = on ? 4 : ple0 == 4 ? 1 : ple0; else if (!strcmp(ab, "rtn")) opt_rt = on ? 2 : rt0 == 2 ? 0 : rt0; else if (!strcmp(ab, "dnk")) opt_dnk = on ? dnk0 : -1; else if (!strcmp(ab, "upk")) opt_upk = on ? upk0 : -1; else if (!strcmp(ab, "extra")) opt_extra = on * 20; else if (!strcmp(ab, "nalt")) k_q8pn = kna[!on]; else if (!strcmp(ab, "en")) opt_en = on ? en0 : enoff; else if (!strcmp(ab, "rb")) { opt_rb = on ? rb0 : 0; opt_rbf = on ? rbf0 : 0; }
+            if (!strcmp(ab, "dc")) opt_dc = on * dc0; else if (!strcmp(ab, "dl")) opt_dl = on * dl0; else if (!strcmp(ab, "x8")) opt_x8 = on; else if (!strcmp(ab, "wm")) opt_wmin = on ? wmin0 : 0; else if (!strcmp(ab, "mg")) k_hc_mix2 = kmg[on]; else if (!strcmp(ab, "xq")) opt_xq = on; else if (!strcmp(ab, "xm")) opt_xm = on * (getenv("Q4G_XMM") ? atoi(getenv("Q4G_XMM")) : 15); else if (!strcmp(ab, "sg")) opt_sg = on; else if (!strcmp(ab, "fuse")) opt_fuse = on; else if (!strcmp(ab, "d4")) opt_d4 = on; else if (!strcmp(ab, "g4")) opt_g4 = on; else if (!strcmp(ab, "att")) opt_att = on; else if (!strcmp(ab, "attn")) opt_att = on * 2; else if (!strcmp(ab, "mx")) opt_mx = on; else if (!strcmp(ab, "rt")) opt_rt = on; else if (!strcmp(ab, "ple1")) opt_ple = on; else if (!strcmp(ab, "ple2")) opt_ple = on * 2; else if (!strcmp(ab, "r2")) opt_r2 = on * r20; else if (!strcmp(ab, "adt")) { k_q80 = kad[on][0]; k_q80n = kad[on][1]; k_q8p = kad[on][2]; k_q8pn = kad[on][3]; } else if (!strcmp(ab, "dp")) opt_dp = on ? dp0 : dpoff; else if (!strcmp(ab, "gp")) opt_gp = on; else if (!strcmp(ab, "ss")) opt_ss = on; else if (!strcmp(ab, "cd")) { opt_cd = on * cd0; cd_fast = opt_cd == 2; } else if (!strcmp(ab, "ao")) k_att_out = kao[on]; else if (!strcmp(ab, "k6")) opt_k6 = on * k60; else if (!strcmp(ab, "k5")) opt_k5 = on; else if (!strcmp(ab, "plen")) opt_ple = on ? 4 : ple0 == 4 ? 1 : ple0; else if (!strcmp(ab, "rtn")) opt_rt = on ? 2 : rt0 == 2 ? 0 : rt0; else if (!strcmp(ab, "dnk")) opt_dnk = on ? dnk0 : -1; else if (!strcmp(ab, "upk")) opt_upk = on ? upk0 : -1; else if (!strcmp(ab, "extra")) opt_extra = on * 20; else if (!strcmp(ab, "nalt")) k_q8pn = kna[!on]; else if (!strcmp(ab, "en")) opt_en = on ? en0 : enoff; else if (!strcmp(ab, "rb")) { opt_rb = on ? rb0 : 0; opt_rbf = on ? rbf0 : 0; }
             else if (!strcmp(ab, "b2")) batch = on ? batch0 * 2 : batch0; else die("Q4G_AB is fuse, d4, g4 or b2"); }
         if (prof) { for (int i = 0; i < nst; i++) st[i].s = 0; cur = -1; }    // the profile shows the last run
         int64_t prev1 = -1, prev2 = -1; double tr = now(), tfirst = 0;
