@@ -50,7 +50,7 @@ So the forward pass is compared with tolerances that were fixed before the first
 comparison: every intermediate vector within 5% in relative norm, the same eight experts
 chosen in every block, the same most likely token at every position. Where a criterion
 could only be met up to a near tie, the deviation is written down with its cause
-([plan.md](plan.md)), and the owner accepted it.
+([plan.md](plan.md)), and it was accepted.
 
 The second line of evidence is statistical: on a 2600-token text the perplexity of q4asm
 lies inside or next to the range of llama.cpp's own two results, and the two programs

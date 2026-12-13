@@ -1,6 +1,6 @@
 # Engineering rules
 
-Accepted by the owner on 2026-12-07. Scope: everything under `src/`. IDs are stable; do not
+Accepted on 2026-12-07. Scope: everything under `src/`. IDs are stable; do not
 renumber. Known deviations at the time of adoption are listed in [plan.md](plan.md).
 
 <a id="r1"></a>**R1 - Pure assembly engine.** The engine is x86-64 assembly for GNU as in

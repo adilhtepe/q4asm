@@ -7,13 +7,13 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
 | M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; these two checkers not saved |
-| M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, which the owner accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
+| M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
-| M7 | Speed (owner's wish: about 40 tokens/s; production llama.cpp: above 20) | Measured back to back against llama.cpp | 21 tokens/s plain, 22-27 with speculative decoding; 46 on text that repeats its context; prompt 65 tokens/s; back to back 1.4-2.0 times the production llama.cpp server; the ceiling of the memory bus for new text is about 41. See "Speed", [D12](decisions.md#d12)-[D14](decisions.md#d14), [D20](decisions.md#d20) |
+| M7 | Speed (goal: about 40 tokens/s; production llama.cpp: above 20) | Measured back to back against llama.cpp | 21 tokens/s plain, 22-27 with speculative decoding; 46 on text that repeats its context; prompt 65 tokens/s; back to back 1.4-2.0 times the production llama.cpp server; the ceiling of the memory bus for new text is about 41. See "Speed", [D12](decisions.md#d12)-[D14](decisions.md#d14), [D20](decisions.md#d20) |
 | M8 | Long context | Prompts beyond 2051 tokens use the block-sparse selection | Implemented (indexer, 98304 tokens); checked to 2600 tokens |
 
-Owner's goal: [D7](decisions.md#d7).
+Goal: [D7](decisions.md#d7).
 
 ## Speed (2026-12-07, 24 threads, production idle unless noted)
 
@@ -108,7 +108,7 @@ Perplexity of a 2600-token text (`tests/nll_check.py`; llama.cpp with batches of
 2.839 and 2.823; 2051-2599: 1.560, 1.559 and 1.529. q4asm lies inside or next to the range
 of llama.cpp's own two results in every part.
 
-Where the owner's wish of about 40 tokens/s stands: passed on text that repeats its
+Where the goal of about 40 tokens/s stands: passed on text that repeats its
 context (edits, files written again, quotations: 44.7), where up to 16 tokens are verified
 in one pass; on new text 22-27, where one pass reads 3 GB of weights and the memory bus sets
 the limit ([D12](decisions.md#d12)). With the arithmetic costing nothing that limit is
@@ -184,7 +184,7 @@ Result (2026-12-07, `make check-fwd`):
 | T-FWD5, five tokens, experts forced to the reference | AC3 holds at all five positions; logits within 3.0%, residual streams within 2.9%; 4 of 4255 nodes are above 5% (worst 8.0%, `attn_v` block 23 position 1) |
 | T-FWD5F, five tokens, free expert choice | Same argmax at 4 of 5 positions; position 1 gives 3177 where llama.cpp gives 314, the two are 0.063 apart in the reference logits |
 
-Deviation from the acceptance as fixed above (accepted by the owner on 2026-12-08):
+Deviation from the acceptance as fixed above (accepted on 2026-12-08):
 
 - AC2 is met only up to near ties, AC1 over several tokens only with the experts forced,
   AC3 over several tokens only up to a near tie. Reason, measured: llama.cpp does not
@@ -201,7 +201,7 @@ Deviation from the acceptance as fixed above (accepted by the owner on 2026-12-0
 Limits of M4: context up to 2048 tokens (dense causal attention, SPEC.md 9.3; the indexer
 keys are not stored, so longer contexts stop with an error); block 40 (MTP) is not run.
 
-## M9: two sequences in one pass (2026-12-09, the owner's request; done, [D34](decisions.md#d34) and [D35](decisions.md#d35))
+## M9: two sequences in one pass (2026-12-09, on request; done, [D34](decisions.md#d34) and [D35](decisions.md#d35))
 
 Goal: two requests are computed together. A pass for one token costs about 126 Mcycles
 and a further token of the same pass 37 to 40, so two conversations that generate at the

@@ -12,7 +12,7 @@ machine, and work here must not stop, restart or reconfigure other services of t
 The rules and the layout of the development server are on the branch `dl360p`
 (`docs/machine.md`).
 
-Goal, in order (owner's decision, 2026-12-07): first produce the same tokens as llama.cpp;
+Goal, in order (decided 2026-12-07): first produce the same tokens as llama.cpp;
 after that, reach the speed of llama.cpp on the same model and machine.
 
 Status and next steps: [plan.md](plan.md).
@@ -120,16 +120,14 @@ forward pass is in [plan.md](plan.md).
 - Requirements owner: SPEC.md for mathematics, plan.md for milestones. No hosted tracker.
 - Version control: this directory is its own git repository, `build/` excluded
   ([D4](decisions.md#d4)), branch `main`, published on GitHub since 2026-12-08
-  ([D23](decisions.md#d23)). Commit every step that passes `make check` (owner's decision,
-  2026-12-08) and push it, `main` and the rebased `dl360p`, without asking (the owner's
-  word the same day); no pull requests. Commit trailers and documents
+  ([D23](decisions.md#d23)). Commit every step that passes `make check` (decided 2026-12-08) and push it, `main` and the rebased `dl360p`, without asking (decided the same day); no pull requests. Commit trailers and documents
   name the tool as "Claude Code" only.
 - Before an edit made by a script, run `tools/snap.sh <label>`: it packs the sources into
   `snapshots/`, so that work since the last commit survives a script that goes wrong.
 
 ## Workflow routing
 
-Default for matching development tasks (owner's choice, 2026-12-07):
+Default for matching development tasks (chosen 2026-12-07):
 
 | Requested outcome | Skill |
 |---|---|
@@ -147,16 +145,16 @@ production change.
 
 ## Adoption record
 
-Approach: Adopt our recommended baseline (selected by the owner, 2026-12-07).
-Workflow selection: Default for matching tasks (selected by the owner, 2026-12-07).
+Approach: Adopt our recommended baseline (selected 2026-12-07).
+Workflow selection: Default for matching tasks (selected 2026-12-07).
 
 | Practice | Disposition | Source or decision | Scope and rationale |
 |---|---|---|---|
-| Engineering rules R1-R6 | Accepted | [standards.md](standards.md) | All of `src/`; owner accepted all six |
+| Engineering rules R1-R6 | Accepted | [standards.md](standards.md) | All of `src/`; all six accepted |
 | Independent-oracle verification | Established | Shared workflow contract; [R5](standards.md#r5) | Every kernel and layer |
-| Stable test IDs (T-*) | Accepted | This guide, Verification | All checks; owner accepted with `make check` |
+| Stable test IDs (T-*) | Accepted | This guide, Verification | All checks; accepted with `make check` |
 | `make check` as the single check command | Accepted | This guide, Verification | Requirement accepted; the target is not written |
-| Requirements owners (SPEC.md, plan.md) | Accepted | Owner's answer | Mathematics and milestones |
+| Requirements owners (SPEC.md, plan.md) | Accepted | Answer at setup | Mathematics and milestones |
 | Decision record | Accepted | [decisions.md](decisions.md) | Significant trade-offs only |
 | Own git repository | Accepted | [D4](decisions.md#d4), [D23](decisions.md#d23) | Created 2026-12-07; on GitHub since 2026-12-08 |
 | Goal order: correctness, then llama.cpp speed | Accepted | [D3](decisions.md#d3) | Whole program |

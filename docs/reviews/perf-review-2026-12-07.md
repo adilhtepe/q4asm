@@ -30,9 +30,9 @@ measurement of q4asm at all.
 
 | Unknown | Decision it changes | How to resolve it |
 |:--|:--|:--|
-| Whether q4asm has a speed target, or is a correctness demonstration only | Severity of PERF-001/002/003; with no target they drop to Low | Owner's answer |
+| Whether q4asm has a speed target, or is a correctness demonstration only | Severity of PERF-001/002/003; with no target they drop to Low | An answer at review |
 | Actual time per token of q4asm | Confidence of every finding (none can be `Confirmed`) | The timing command of PERF-004, once a token loop exists |
-| Whether q4asm will run next to the production server | PERF-003: page placement and page-cache sharing | Owner's answer |
+| Whether q4asm will run next to the production server | PERF-003: page placement and page-cache sharing | An answer at review |
 
 ### Validation commands
 
@@ -100,7 +100,7 @@ file (page cache shared with every other process that maps it).
 
 **Known**
 
-- The machine has AVX and F16C but no AVX2 or FMA — source: a note of the owner about the server.
+- The machine has AVX and F16C but no AVX2 or FMA — source: a note about the server.
 - q4asm is single-process, single-threaded, one command per run — source: `src/main.s:23-48`.
 - The model has 41 blocks and 912 tensors; the dense per-layer tensors are Q8_0 — source: `q4asm list` output checked against gguf-py.
 
@@ -454,7 +454,7 @@ check against the end of the mapping; `r14` is saved for that purpose but never 
 comparison against the mapped size anywhere in the file.
 
 **Impact** Low: a truncated or damaged file ends in a segmentation fault or a silently wrong
-tensor table instead of an error message. The input is a local file the owner chose.
+tensor table instead of an error message. The input is a local file chosen by hand.
 
 **Recommendation** Keep the end of the mapping and compare the cursor after each advance.
 

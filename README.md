@@ -13,9 +13,10 @@ produces text of the same quality.
 
 ## Why it exists
 
-The owner of the server wanted an engine written for exactly this model and exactly this
-hardware, in assembly from the first instruction to the last, fast above all, with an
-endpoint that an agent framework can connect to, and without giving up quality
+As the owner of an HPE ProLiant DL360p Gen8 server, I wanted an engine written for exactly
+this model and exactly this hardware, in assembly from the first instruction to the last,
+fast above all, with an endpoint that an agent framework can connect to, and without giving
+up quality
 ([D7](docs/decisions.md#d7)). A general engine has to serve every model on every
 processor. This one may assume everything: the shapes of the matrices, the number of
 cores, which half of which matrix lies on which socket, how wide a cache line pair is.
@@ -49,7 +50,7 @@ against plain decoding by the test suite.
 **The ceiling.** One pass of the model reads 2.9 GB of weights, and the memory of this
 server delivers 91.5 GB/s. That allows 31 passes a second and, with drafts, about 41
 tokens per second of new text if the arithmetic cost nothing. The 40 tokens per second
-the owner asked for are reached and passed where text repeats its context (edits, files
+I asked for are reached and passed where text repeats its context (edits, files
 written again) or what the server generated before, not on text that is new in both
 senses. [docs/performance.md](docs/performance.md) tells that
 story with its measurements.
@@ -130,10 +131,11 @@ Commands, options, limits and the provider entry for an agent framework are in
 | Branch | What it is |
 |---|---|
 | [`main`](https://github.com/adilhtepe/q4asm/tree/main) | The engine with documentation that does not depend on where it runs. Paths, accounts and services of the development server are left out: the two paths the checks need go into `local.mk`, the systemd unit is a template. |
-| [`dl360p`](https://github.com/adilhtepe/q4asm/tree/dl360p) | `main` plus the complete record of the one machine the engine was written and measured on (an HP ProLiant DL360p Gen8): its hardware as the system reports it, memory modules and cache geometry, kernel settings, tool versions, where the model and the reference build are, the services and the rules for working next to them, and a table of every constant in the source that was chosen by a measurement there. Start at [`docs/machine.md`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md). |
+| [`dl360p`](https://github.com/adilhtepe/q4asm/tree/dl360p) | `main` plus the complete record of the machine the engine was written and measured on (an HP ProLiant DL360p Gen8): its hardware as the system reports it, memory modules and cache geometry, kernel settings, tool versions, where the model and the reference build are, the services and the rules for working next to them, and a table of every constant in the source that was chosen by a measurement there. Start at [`docs/machine.md`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md). |
+| [`laptop`](https://github.com/adilhtepe/q4asm/tree/laptop) | A port to one laptop (Intel Core Ultra 5 225H, 32 GB, Arc 130T integrated GPU), branched from `main` at `fa0f1f3` (2026-12-10) and not rebased since. The CPU engine has AVX2 and VNNI (`vpdpbusd`) kernels, leaves the expert weights in the mapped file (their 23 GiB copy does not fit beside a desktop in 32 GB) and pins its threads to the P and E cores by a table. The branch also holds `gpu/q4g`, a C host with OpenCL kernels (not assembly) that runs all 40 blocks of a prompt batch on the integrated GPU as one chain of kernels: 512 tokens in 1.40 s (365 tokens/s), the perplexity of the CPU engine within one standard error. Generation stays on the CPU: one token a pass on the GPU is about 5 tokens/s. A first design, the GPU taking a share of the rows of each product, was 30% slower and is kept, switched off, as a record. |
 
-The source code is the same on both branches. The engine itself stays specific to its
-processor on `main` too: what that means, and what another machine would need, is in
+The source code of `main` and `dl360p` is the same; `laptop` has its own kernels and the
+GPU program. The engine itself stays specific to its processor on `main` too: what that means, and what another machine would need, is in
 [docs/hardware.md](docs/hardware.md).
 
 ## Repository layout
@@ -191,7 +193,7 @@ machine, two requests at a time, on the loopback interface. Not implemented: `n`
 ## How it was built
 
 The engine was written with [Claude Code](https://claude.com/claude-code), working with
-the owner of the server over two days: first a specification read from llama.cpp's
+me over two days: first a specification read from llama.cpp's
 implementation of the architecture, then each layer checked against llama.cpp's own
 intermediate results, then the speed work, one measured step at a time. The decisions
 along the way, including the ones that were measured and rejected, are in

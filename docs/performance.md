@@ -35,7 +35,7 @@ threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 - 31 passes a second is the bound for plain decoding. The engine makes 22.
 - With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
   tokens per second. The engine makes 28 to 35.
-- The owner's wish of 40 tokens per second is therefore the ceiling of this server for
+- The goal of 40 tokens per second is therefore the ceiling of this server for
   new text with these weights, not a reachable speed; it is passed where text repeats its
   context.
 
@@ -347,7 +347,7 @@ They are listed because the reasons are more useful than the attempts.
 | The draft step's search for the most likely token as a vector search ([D79](decisions.md#d79)) | 0.17% | the search and the sum of the probabilities are 0.5% of generation together |
 | The scales of Q8_0 rows between their values instead of at the start of the row, in a test program ([D79](decisions.md#d79)) | the same 91 to 92 GB/s | the bus is the limit either way |
 | A faster form of the hyper-connection products ([D79](decisions.md#d79)) | not built | they read 1.58 MB per million cycles, faster per byte than the other Q8_0 products: their share is their size |
-| The delta rule of a prompt in chunks (the WY form), which changes the rounding ([D79](decisions.md#d79)) | not built, the owner's choice | the batch delta rule is 3.8 to 3.9% of a prompt and generation does not use it: at most about 2.6% of a prompt |
+| The delta rule of a prompt in chunks (the WY form), which changes the rounding ([D79](decisions.md#d79)) | not built: it was decided against | the batch delta rule is 3.8 to 3.9% of a prompt and generation does not use it: at most about 2.6% of a prompt |
 
 ## Things worth knowing on this kind of machine
 

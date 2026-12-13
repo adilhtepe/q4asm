@@ -3,24 +3,22 @@
 Only decisions that were actually taken, with their trade-offs. Add an entry when a later
 change would otherwise have to rediscover why.
 
-<a id="d1"></a>**D1 - GNU as, Intel syntax, no libc (2026-12-07).** The owner asked for an
-engine built from scratch in raw assembly. GNU as and ld were the assemblers already on the
+<a id="d1"></a>**D1 - GNU as, Intel syntax, no libc (2026-12-07).** The request was an engine built from scratch in raw assembly. GNU as and ld were the assemblers already on the
 machine. Cost: file access, memory, output and later threads are written on system calls
 directly.
 
 <a id="d2"></a>**D2 - Standalone program; production stays on llama.cpp (2026-12-07).**
-Chosen by the owner over also moving the production server (HTTP API, chat template and tool
+Chosen over also moving the production server (HTTP API, chat template and tool
 calls in assembly) and over replacing only the hot kernels inside llama.cpp. Cost: the
 engine does not serve any client.
 
-<a id="d3"></a>**D3 - Correctness first, then the speed of llama.cpp (2026-12-07).** Chosen
-by the owner over "correctness only" and over "faster than llama.cpp". Consequence: the
+<a id="d3"></a>**D3 - Correctness first, then the speed of llama.cpp (2026-12-07).** Chosen over "correctness only" and over "faster than llama.cpp". Consequence: the
 dequantize-then-dot path in `linear_at` stays as the reference that faster kernels are
 tested against; speed work starts after the forward pass matches. Measurements of llama.cpp
 on this model show a memory-bandwidth bound, so there is no evidence that exceeding its
 speed is reachable.
 
-<a id="d4"></a>**D4 - Own local git repository (2026-12-07).** Chosen by the owner over
+<a id="d4"></a>**D4 - Own local git repository (2026-12-07).** Chosen over
 moving the code into the fork repository and over leaving it untracked. `build/` is
 excluded. No remote. Created on 2026-12-07, branch `main`.
 
@@ -44,12 +42,12 @@ arithmetic (activation quantization to Q8_K / Q8_0 and integer dot products), wh
 the fast kernel of M7. Until then, equality is tested with the experts forced to llama.cpp's
 choice (`q4asm fwd-route`, a test hook).
 
-<a id="d7"></a>**D7 - Goal widened by the owner (2026-12-07).** Entirely in assembly, written
+<a id="d7"></a>**D7 - Goal widened (2026-12-07).** Entirely in assembly, written
 for this model and this server, fast above all, with an endpoint OpenClaw can connect to,
-ideally without loss of quality. The owner's reference points: production llama.cpp gives
+ideally without loss of quality. The reference points: production llama.cpp gives
 more than 20 tokens per second here; the wish is to approach or pass 40. This replaces the
 "standalone tool, correctness first" scope of [D2](#d2) and [D3](#d3); the production
-server itself still stays untouched until the owner switches.
+server itself still stays untouched until it is switched over.
 
 <a id="d8"></a>**D8 - Arithmetic of the products (2026-12-07).** Activations are quantized
 to int8 per product (one scale per 32 values for Q8_0 weights, per 256 for the K-quants)
@@ -110,7 +108,7 @@ kernels read 55-75 GB/s on 24 cores; 12 cores give nearly the same, and all eigh
 channels are populated, so the memory bus is the limit: about 25 tokens per second if the
 arithmetic were free. Beyond that the weights read per token must shrink (several tokens
 per pass through speculative decoding, a cheaper output layer) or the Q8_0 tensors must be
-stored with fewer bits, which is lossy and is the owner's decision.
+stored with fewer bits, which is lossy and needs a decision of its own.
 Measured again 2026-12-07 with a program that only reads memory (24 threads pinned as the
 engine pins them, each over its own 768 MB): 59-84 GB/s in four runs, so at most 20-28
 passes of 3 GB a second if the arithmetic cost nothing; the engine makes 20. New text
@@ -144,8 +142,7 @@ token), as llama.cpp's driver builds it.
 token fell by only 4%, 9% and 16%: the other weights and the arithmetic take over. Its
 effect on quality was not measured, the gain does not justify a loss, and the option is
 off by default. Together with [D12](#d12): on this server the engine reaches about 20
-tokens/s plain and 21-26 with speculative decoding without changing the output; the
-owner's wish of 40 is out of reach for this model here without giving up quality.
+tokens/s plain and 21-26 with speculative decoding without changing the output; the goal of 40 is out of reach for this model here without giving up quality.
 Measured 2026-12-08 on the build of [D20](#d20), quality on the 2600-token text of T-PPL
 (perplexity of positions 0-1000, 1000-2051, 2051-2599; share of positions with the same
 most likely token as llama.cpp with batches of 8), speed as the time inside jobs of 300
@@ -161,7 +158,7 @@ greedy tokens of new text, plain and with drafts, against the lossless engine:
 (llama.cpp's own two runs agree with each other at 95.8%.) So the option buys at most
 11% with drafts, at 4 bits, for a perplexity 4 to 13% higher and a different most likely
 token at one position in eight; with 6 or 5 bits generation with drafts is slower than
-lossless. It stays off, and it is no way to the owner's 40 tokens/s. A defect seen in
+lossless. It stays off, and it is no way to the goal of 40 tokens/s. A defect seen in
 these runs: with `-q` the section timers of the timer line are wrong (the totals of some
 sections are far too large); the per-type lines and `in-jobs` are consistent.
 
@@ -264,13 +261,11 @@ bound of the memory bus for its 2.9 GB is 31 ms. A round of speculative decoding
 pass, on average one draft position (0.6 GB of experts) and the MTP block, and yields
 about 1.7 tokens; at the bound of the bus, with the arithmetic costing nothing, that is
 about 41 ms, 41 tokens/s. The engine runs at about two thirds of that bound (26.5
-tokens/s), the kernels alone on one large tensor at 82-88% of it. So the owner's 40
-tokens/s on new text is the theoretical ceiling of this server for these weights, not a
+tokens/s), the kernels alone on one large tensor at 82-88% of it. So the goal of 40 tokens/s on new text is the theoretical ceiling of this server for these weights, not a
 reachable speed; beyond the few percent listed under Next in [plan.md](plan.md), more
 needs fewer bytes per token, that is, other weights.
 
-<a id="d21"></a>**D21 - Second round of small measures (2026-12-08, the owner chose to go
-on with them).** Adopted: four chunks a thread already for products from 512 KB (two from
+<a id="d21"></a>**D21 - Second round of small measures (2026-12-08, it was decided to go on with them).** Adopted: four chunks a thread already for products from 512 KB (two from
 256 KB; before: from 8 MB and 2 MB). The wait of the main thread for the last chunk falls
 by 12%, generation with drafts gains 1% (two alternating runs), plain passes are
 unchanged. And products of the same input run as one job (`prod_multi` in `model.s`): the
@@ -291,7 +286,7 @@ long one, with the state checksums unchanged. Measured and not adopted:
   0.45 instead of 0.55, three drafts instead of two, or both: no gain or slower.
   Acceptance of the drafts in these runs: essay 81%, Turkish 59%, code 87%.
 
-Third round, the four items the owner asked to have tried (2026-12-08):
+Third round, the four items that were asked to be tried (2026-12-08):
 - Adopted, the rule for the second draft: it is made after a first draft of probability
   0.90 (before: 0.99) and kept only if its own probability is at least 0.45 (`sp_chain`,
   `sp_min2` in `gen.s`; before, a second draft was always kept). Against the old rule,
@@ -320,8 +315,7 @@ Third round, the four items the owner asked to have tried (2026-12-08):
   placement: one more 8-byte variable in `blas.s` made a 1 MB product 3.5 times slower.
 
 <a id="d22"></a>**D22 - What idle threads and the layout of shared words are worth
-(2026-12-08, ideas without a measurement behind them, which the owner asked to have
-tried).**
+(2026-12-08, ideas without a measurement behind them, which were asked to be tried).**
 - The words of the thread pool by pairs of cache lines. The processor fetches the other
   line of a 128-byte pair along with a line it reads. With the words a job is described
   by (read by all threads) and the words the threads write (job sequence, claims, count of
@@ -426,12 +420,10 @@ tried).**
 - Tried once more and dropped: the words of the pool laid out by which thread reads them
   together (0.1 to 0.2%, inside the spread).
 
-<a id="d23"></a>**D23 - Published on GitHub (2026-12-08, the owner's request).** The
-repository is `github.com/adilhtepe/q4asm`, public since the same day at the owner's word,
+<a id="d23"></a>**D23 - Published on GitHub (2026-12-08, on request).** The repository is `github.com/adilhtepe/q4asm`, public since the same day,
 after a check of every file version in its history for things that do not belong in
 public (found and removed: one path of a private notes file in the first performance
-review; the commits carry the account's GitHub no-reply address). This replaces the "no remote" of [D4](#d4). At first a push needed the owner's
-word each time; the same evening the owner said not to wait for it: a step that passes
+review; the commits carry the account's GitHub no-reply address). This replaces the "no remote" of [D4](#d4). At first a push needed an approval each time; the same evening it was decided not to wait for one: a step that passes
 `make check` is committed and pushed. The repository is in English. Attribution of AI work reads "Claude Code"
 only, without model names: the trailers of the commits made before the first push were
 rewritten to say so, which changed their hashes (nothing referred to them). Added for
@@ -638,8 +630,7 @@ results. The 39,000-token prompt with 300 tokens after it: attention 299,689 to 
 million cycles (10%), which is 2% of the whole; at 3,874 tokens attention gains 2% and the
 whole is unchanged within the spread.
 
-<a id="d27"></a>**D27 - Drafts for the frame of a tool call (2026-12-08, the owner's
-choice among what was left).** The model writes a tool call as
+<a id="d27"></a>**D27 - Drafts for the frame of a tool call (2026-12-08, chosen among what was left).** The model writes a tool call as
 `<tool_call>`, `<function=NAME>`, `<parameter=KEY>`, the value, `</parameter>`, ...,
 `</function>`, `</tool_call>`. Everything but the values follows from the tool list of
 the request. `tool_expect` in `chat.s` writes, for the call as far as it is written, the
@@ -653,8 +644,7 @@ pass; the text is that of plain decoding. The call of the T-SRV request (26 toke
 gain is small because the copy drafts and the draft head already found most of the frame
 (17 of 19 drafts accepted before, 18 of 20 and 19 of 20 with it).
 
-<a id="d28"></a>**D28 - A second connection while a request runs (2026-12-08, the owner's
-request).** The server computed one request and looked at no other connection until it
+<a id="d28"></a>**D28 - A second connection while a request runs (2026-12-08, on request).** The server computed one request and looked at no other connection until it
 was done: a health check timed out during a long prompt, and a question of one line
 waited ten minutes behind a prompt of 40,000 tokens. The model still holds one sequence
 at a time, so two requests are not computed together (that would need a state per
@@ -678,8 +668,7 @@ T-SRV: during a prompt of 6,476 tokens `/health` answers in 0.16 s; a one-line r
 sent three seconds into it is answered after the quantum, the long one afterwards with
 the answer it gives alone.
 
-<a id="d29"></a>**D29 - `stop` and `tool_choice` (2026-12-08, the owner's request).** Two
-fields of the chat API that clients send and the server ignored.
+<a id="d29"></a>**D29 - `stop` and `tool_choice` (2026-12-08, on request).** Two fields of the chat API that clients send and the server ignored.
 
 - `stop`: a string or an array of strings; the first four that are not empty and shorter
   than 256 bytes are used (`req_stop` in `chat.s`). The answer ends before the first
@@ -705,8 +694,7 @@ T-SRV: a stop string ends the answer before it, streamed and not streamed with t
 text; `none` gives no call where `auto` gives one; `required` and a named function give
 a call to it.
 
-<a id="d30"></a>**D30 - The kept conversations after a crash (2026-12-09, the owner's
-request).** The file of `-k` ([D25](#d25)) was written only when the server was told to
+<a id="d30"></a>**D30 - The kept conversations after a crash (2026-12-09, on request).** The file of `-k` ([D25](#d25)) was written only when the server was told to
 end. After a kill, a crash or a power cut it was the file of the last orderly stop, or
 none, and every conversation processed its prompt again (277 s for the 17,700 tokens of
 an OpenClaw session).
@@ -758,7 +746,7 @@ when the next bytes show that it will not be completed.
 T-SRV: that request, streamed and not, is valid UTF-8 and the same text.
 
 <a id="d32"></a>**D32 - What vLLM does, and copy drafts from earlier answers
-(2026-12-09, the owner's request: read vLLM, try what it has).** vLLM
+(2026-12-09, on request: read vLLM, try what it has).** vLLM
 (`vllm-project/vllm`, read on that day) was gone through for what could make this engine
 faster or more capable under its rule that the text stays that of plain decoding.
 
@@ -796,10 +784,9 @@ did: a task repeated in a new session, an answer asked for again, code like code
 wrote before. Text unlike anything generated before is not slower (the two runs of the
 Turkish text differ by the noise of the machine). The list is not written to the file of
 `-k`: a server that starts has none. On a server for several users the list would let
-one learn from timing what another was answered; this one serves a single owner.
+one learn from timing what another was answered; this one serves a single user.
 
-<a id="d33"></a>**D33 - `response_format`: the answer is a JSON object (2026-12-09, the
-owner's request).** With `{"type": "json_object"}` the sampler only gives tokens that
+<a id="d33"></a>**D33 - `response_format`: the answer is a JSON object (2026-12-09, on request).** With `{"type": "json_object"}` the sampler only gives tokens that
 continue one JSON object, and the answer ends when the object is closed.
 
 - A reader of JSON (`jc_step` in `gen.s`: a table of 21 states, the open containers as
@@ -828,8 +815,7 @@ tokens/s against 31 (the constraint costs little; fewer drafts are right).
 T-SRV: an object at temperatures 0, 1 and 1.5; streamed the same text; with tools an
 object and no call.
 
-<a id="d34"></a>**D34 - Two sequences in one pass: the model (2026-12-09, the owner's
-request; M9 of [plan.md](plan.md), steps 1 and 2).** A pass can carry the tokens of two
+<a id="d34"></a>**D34 - Two sequences in one pass: the model (2026-12-09, on request; M9 of [plan.md](plan.md), steps 1 and 2).** A pass can carry the tokens of two
 sequences. Each is computed exactly as alone: the ids and the checksum of the state are
 those of a pass per sequence, and the ids are those of `gen` (test T-TWO).
 
@@ -860,7 +846,7 @@ the 64-byte lines: `model.s` grew, the code of `qdot.s` moved 18 bytes, and a pa
 
 The server uses it since [D35](#d35).
 
-<a id="d35"></a>**D35 - Two requests at a time (2026-12-09, the owner's request; M9,
+<a id="d35"></a>**D35 - Two requests at a time (2026-12-09, on request; M9,
 steps 3 and 4).** The server runs two requests at once and computes their tokens in one
 pass when both generate. Each gets the text it gets alone.
 
@@ -940,7 +926,7 @@ Tried and dropped, every result the same as before:
   of 8, 16 and 32: 193, 139 and 119 thousand million cycles (same state checksum). The
   step from 16 to 32 came mostly from linear attention, whose batches above 16 keep no
   state versions; 32 to 64 would bring the experts' shared reads only, an estimated 3% from
-  the same timers. Done afterwards at the owner's word, [D38](#d38): 3.8%.
+  the same timers. Done afterwards, as decided, [D38](#d38): 3.8%.
 
 So the speed of a pass is not where it can be won cheaply any more: the gaps are many
 small serial pieces, each a percent or less of a pass.
@@ -989,7 +975,7 @@ asks the reader only about the tokens that change something (the end, `<tool_cal
 waives, and `parallel_tool_calls` false.
 
 <a id="d38"></a>**D38 - Prompt batches of 64, and the norms of the stream mixer (2026-12-09,
-the owner's choice from the list of small gains after D36).** Two changes, every result
+chosen from the list of small gains after D36).** Two changes, every result
 bit for bit the same (state checksums of all suites; T-BATCH now also compares a batch of
 48 tokens with batches of 1, 5 and 16):
 
@@ -1020,8 +1006,7 @@ time, the build before and this one: prompts of 980, 45 and 44 tokens 13.4, 0.90
 generation 55.2 to 56.0 tokens/s on the rewrite, 31.0 to 31.2 on new code, 25.2 to 25.3
 on Turkish.
 
-<a id="d39"></a>**D39 - The draft block from a separate file (2026-12-09, the owner's approval to
-try Qwen's updated draft block as a file of its own, without touching the model file).**
+<a id="d39"></a>**D39 - The draft block from a separate file (2026-12-09, approved: try Qwen's updated draft block as a file of its own, without touching the model file).**
 Qwen published a new draft block (`nextn`, block 40) for Qwen4-35B-A3B on 2026-12-07; the
 model file in use carries the block of before. `-M <file>` loads a second GGUF file after
 the model and, for every tensor of the model whose name begins with `blk.40.`, takes type
@@ -1051,7 +1036,7 @@ draft from 0.80 or 0.70 instead of 0.90; a further draft down to 0.30 instead of
 stays. The development server runs with the Q5_K file since this day.
 
 <a id="d40"></a>**D40 - The draft head as a matrix of its own, half on each socket (2026-12-10,
-from the owner's list of at least twenty tries).** The draft head scores the first 65,536
+from the list of at least twenty tries).** The draft head scores the first 65,536
 rows of the output layer ([D13](#d13)). It read them in place, and the output layer's first
 half (124,160 rows) is in the memory of socket 0 ([D9](#d9)): both sockets' threads read
 the draft head's rows from socket 0, so a draft step ran at one socket's memory bandwidth,
@@ -1076,9 +1061,9 @@ change. With the model file's own draft block the draft step is as much shorter 
 runs each); that block is not in use, and the difference stays unexplained.
 
 <a id="d41"></a>**D41 - The draft head on the tokens of a list, Turkish among them (2026-12-10,
-from the owner's list of at least twenty tries; the idea came from FR-Spec, Zhao et al.
+from the list of at least twenty tries; the idea came from FR-Spec, Zhao et al.
 2025, "Accelerating Large-Vocabulary Language Models via Frequency-Ranked Speculative
-Sampling", which a second session doing research for the owner pointed out).** The draft
+Sampling", which a second research session pointed out).** The draft
 head scores 65,536 of the 248,320 tokens, so far the first 65,536 ids. They hold nearly
 all tokens of English and code (a 198-token Python answer: 3 above them), but about 40%
 of the tokens of Turkish prose lie above them, up to the end of the vocabulary: on those
@@ -1115,8 +1100,7 @@ runs: an essay on tea in the Black Sea region, drafts accepted 57 of 101 without
 list and 65 of 100 with it, 5.3% fewer cycles; a letter of complaint to a mayor, 36 of 73
 and 54 of 82, 10.8% fewer cycles.
 
-<a id="d42"></a>**D42 - A third draft while first drafts are mostly right (2026-12-10, from the
-owner's list of at least twenty tries; the counters of the research session).** The rule of
+<a id="d42"></a>**D42 - A third draft while first drafts are mostly right (2026-12-10, from the list of at least twenty tries; the counters of the research session).** The rule of
 [D13](#d13) made at most two drafts a round, the second only after a first draft at least
 0.90 probable. It was tuned on the old draft block, whose later drafts were right far less
 often than its first. The research session counted, with every gate off and the block of
@@ -1161,8 +1145,7 @@ essay added): 32,768 rows lost 1.8% on new code and 2.9% on the close request, 1
 rows, 193 in 32,768 and 185 in 16,384, and a token the head cannot propose breaks a chain
 of three drafts.
 
-<a id="d43"></a>**D43 - The delta rule of a batch in quarters of heads (2026-12-10, from the
-owner's request to close the gaps of a pass).** The batch job of the delta rule
+<a id="d43"></a>**D43 - The delta rule of a batch in quarters of heads (2026-12-10, from the request to close the gaps of a pass).** The batch job of the delta rule
 (`delta_job_b`, [D24](#d24)) had one unit per head: 16 heads for the 12 threads of a
 socket, so four threads walked two heads, eight walked one, and the job lasted as long as
 two heads. Row j of a head reads only row j of the state and the head's query, key, value,
@@ -1202,8 +1185,7 @@ with the main thread also helping its socket, at once or after 5,000 cycles, bot
 (1.2 to 2.8%). In a batch's product a thread often finishes late, and helping at once is
 what balances it; the cost of the empty job hides inside real ones.
 
-<a id="d44"></a>**D44 - The feed-forward half's own work beside its products (2026-12-10, from
-the owner's request to close the gaps of a pass).** Between the products of the
+<a id="d44"></a>**D44 - The feed-forward half's own work beside its products (2026-12-10, from the request to close the gaps of a pass).** Between the products of the
 feed-forward half the main thread worked alone twice: silu(gate) times up of the 8 chosen
 experts (8 x 512 values) before their down product, and the weighted sum of their outputs
 (8 x 2048) before the output of the half. Neither is read by the shared expert's
@@ -1295,7 +1277,7 @@ pay only where the job removed costs more than the tail it adds; no other pair q
 (q, k and v, and the two indexer products, already share a job; the rest wait for each
 other or differ in format).
 
-<a id="d48"></a>**D48 - Prompt batches of 128 (2026-12-10, the owner's choice: long prompts).**
+<a id="d48"></a>**D48 - Prompt batches of 128 (2026-12-10, chosen: long prompts).**
 A prompt went 64 tokens a batch ([D38](#d38)). The expectation was that the experts read
 their weights for about two tokens each in such a batch and would gain most from a larger
 one. The count says otherwise: the tokens of a prompt choose alike, and in a batch of 128
@@ -1327,8 +1309,7 @@ several percent: the same slots placed last, after all other static data, made t
 plain decoding 5% slower. They stay where they were. And the experts of a prompt are not
 where its time could be won by reading less: all its products are bound by arithmetic.
 
-<a id="d49"></a>**D49 - Checkpoints spread over the whole sequence (2026-12-10, the owner's
-choice: long prompts).** The server's own timings (durations and token counts, no
+<a id="d49"></a>**D49 - Checkpoints spread over the whole sequence (2026-12-10, chosen: long prompts).** The server's own timings (durations and token counts, no
 content) of the agent framework's sessions on 2026-12-08: new sessions of 40,000 to 48,000
 tokens took 600 to 740 s each, and found 0 or 3,072 tokens in the cache. A prompt that
 shares only a part of a sequence goes back to a state checkpoint inside the common part;
@@ -1356,8 +1337,7 @@ id near its start would not) is not known yet; the log line will tell. The code 
 `chat.s` keeps its place modulo 256 bytes (100 bytes of padding at the end of that file):
 a shift of the code had moved speeds by about 1% before ([D43](#d43)).
 
-<a id="d50"></a>**D50 - A pinned checkpoint where new conversations part (2026-12-10, after the
-owner looked at the log line of [D49](#d49)).** On the afternoon of 2026-12-10 four new
+<a id="d50"></a>**D50 - A pinned checkpoint where new conversations part (2026-12-10, after a look at the log line of [D49](#d49)).** On the afternoon of 2026-12-10 four new
 sessions of the agent framework shared 16,346, 16,409, 16,361 and 16,367 tokens with the
 session before (its system prompt and tools; the few tokens after them differ, as a date
 or an id would), but went back to positions 9,984, 9,984, 9,984 and 13,568: the sessions
@@ -1389,8 +1369,7 @@ same state as in one (T-BATCH compares such splits byte by byte), and going back
 path of such a prompt. The server now saves every request with `-L`
 ([usage](usage.md)), so the framework's prompts show where they part.
 
-<a id="d51"></a>**D51 - A further draft only after one at least 0.95 probable (2026-12-10, the
-owner's "try everything").** The draft head chains a second and a third draft only after
+<a id="d51"></a>**D51 - A further draft only after one at least 0.95 probable (2026-12-10, under "try everything").** The draft head chains a second and a third draft only after
 a draft of at least `sp_chain`, which was 0.90 since [D21](#d21). The values of the draft
 rule were tried again with the updated block and the list of `-F`, through the server
 (new code, a rewrite, a request close to an earlier answer, Turkish, English), two rounds:
@@ -1435,8 +1414,7 @@ that the other has not, at token 12,232; after it 3,016 tokens are again the sam
 comes after such a line cannot come from the cache. The new session of the evening took
 533 s for 45,463 tokens, 9,984 of them from the cache.
 
-<a id="d53"></a>**D53 - The checkpoint a parting request went back to is pinned (2026-12-11, the
-owner's "devam et").** The journal of 2026-12-10 had the framework's prompts at 50,000 to
+<a id="d53"></a>**D53 - The checkpoint a parting request went back to is pinned (2026-12-11, continuing).** The journal of 2026-12-10 had the framework's prompts at 50,000 to
 70,000 tokens of context processed at 39 to 46 tokens a second, against 77 below 10,000.
 Measured on a server of its own, with ~1,750 tokens appended to a context in the cache,
 prompt speed hardly depends on the context: 69 and 74 tokens/s after 2,000 tokens, 68.5
@@ -1457,7 +1435,7 @@ size the checkpoint stayed under the rule before as well, so the case guards the
 the run above shows the gain). Results are the same bit for bit.
 
 <a id="d54"></a>**D54 - The lookup tables without the disk; the state placed at start (2026-12-11,
-the owner's goal: go on until nothing is left to try).** A profile of a prompt showed 3,000
+the goal: go on until nothing is left to try).** A profile of a prompt showed 3,000
 of 111,000 million cycles in the n-gram section outside every job, though the work of
 that section is small. A token reads 16 rows of 66 bytes from `per_layer_token_embd`
 (10.6 GB, the second split file) and a row of `token_embd`, chosen by a hash of the last
@@ -1512,8 +1490,7 @@ Also measured on the way and dropped (E43): the absolute values of a Q8_0 step c
 once for the activations of `kern_q8r_m` gave nothing (prompt -0.07%, drafted code
 +1.5%); that kernel is bound by its two multiplies per 16 values.
 
-<a id="d55"></a>**D55 - Float rows once for all their activations (2026-12-11, the owner's goal:
-until nothing is left to try).** `kern_float`, the kernel of the tensors without one of
+<a id="d55"></a>**D55 - Float rows once for all their activations (2026-12-11, the goal: until nothing is left to try).** `kern_float`, the kernel of the tensors without one of
 their own (f32, f16, bf16: the hyper-connection mixers and the routers), unpacks a row
 onto the stack and takes its dot product with one activation. In a batch the product
 runner called it for every activation, so a row of 8,192 values was unpacked 128 times
@@ -1534,8 +1511,7 @@ first (prompt -2.0%, drafted code -0.8%, plain decoding -0.1%, against -2.0%, -0
 -0.1% without it: the copy of a row that is in the first-level cache costs nothing that
 can be told apart here).
 
-<a id="d56"></a>**D56 - The 512 best pools in two passes over the scores (2026-12-11, the owner's goal:
-until no improvement is left).** Measured for the first time where the agent framework
+<a id="d56"></a>**D56 - The 512 best pools in two passes over the scores (2026-12-11, the goal: until no improvement is left).** Measured for the first time where the agent framework
 works: three of its requests, saved with `-L`, with contexts of 64,816, 65,048 and 71,764
 tokens. Their state was computed once and kept in a file (`-k`); a test server reads the
 file and generates the next 200 tokens of each (the framework stops after 51, 190 and 83),
@@ -1571,7 +1547,7 @@ differed by -0.9% with step timers in the build and +0.3% without, and prefetch 
 spreading alone gave -0.3% and +0.5%: inside what the runs differ by among themselves on
 a bus shared with another server.
 
-<a id="d57"></a>**D57 - The draft head follows the conversation (2026-12-11, the owner's goal: until no
+<a id="d57"></a>**D57 - The draft head follows the conversation (2026-12-11, the goal: until no
 improvement is left).** The draft head computes 65,536 rows of the output layer
 ([D40](#d40)): the tokens of a list, then the lowest ids ([D41](#d41)). A token without a
 row is never drafted, and every such token ends a chain of drafts. Counted on the requests
@@ -1599,13 +1575,12 @@ the old, 22,544 to 22,686), 8.92 s against 9.15 s; plain decoding 43,894 against
 short prompts bring almost no token the head lacks, three rounds: 28.1, 33.3, 57.8, 38.4
 and 29.3 tokens per second against 28.1, 33.3, 57.9, 38.5 and 29.4.
 
-For comparison, a longer list instead (not adopted; a list made from the owner's
-conversations is also not something to put into the repository): the list with every
+For comparison, a longer list instead (not adopted; a list made from the server's own conversations is also not something to put into the repository): the list with every
 token of the saved answers added gave -2.7% in the same test, but made only from the other
 conversations than the one tested it gave -1.2% on the request with 190 new tokens and
 nothing on the two short ones. What an answer needs is in its own conversation.
 
-<a id="d58"></a>**D58 - A conversation switch copied on all threads (2026-12-11, the owner's goal: until no
+<a id="d58"></a>**D58 - A conversation switch copied on all threads (2026-12-11, the goal: until no
 improvement is left).** The agent framework works in several conversations at once: of
 its 41 requests of an evening, 17 continued another conversation than the request before
 (the journal's "went back to a kept sequence"). Each such request keeps the current
@@ -1631,7 +1606,7 @@ With this commit `gen` on the command line gives its prompt to `mtp_follow`
 ([D57](#d57)), so that T-SPEC compares drafts of a head that has taken up rows with plain
 decoding.
 
-<a id="d59"></a>**D59 - Float rows in groups (2026-12-11, the owner's goal: until no improvement is
+<a id="d59"></a>**D59 - Float rows in groups (2026-12-11, the goal: until no improvement is
 left).** Three quarters of the time the agent framework waits is the processing of new
 prompt tokens (the journal of an evening: 1,979 s for 88,981 tokens, 527 s of generation),
 so the prompt was looked at once more, by weight type. The float matrices (the router of
@@ -1664,7 +1639,7 @@ treating denormal numbers as zero as a test (no change, the same state: there ar
 million cycles for the router): its activations lie side by side, those of a prompt lie
 in the workspaces of their tokens. The prompt decides.
 
-<a id="d60"></a>**D60 - Smaller chunks at the end of a job (2026-12-11, the owner's goal: until no
+<a id="d60"></a>**D60 - Smaller chunks at the end of a job (2026-12-11, the goal: until no
 improvement is left).** The main thread waits 6% of a prompt for the last thread of a row
 job (6,139 of 107,269 million cycles on the 2,700-token prompt), and every other thread
 waits its share. For a single token that wait costs nothing: the products run at the speed
@@ -1689,8 +1664,7 @@ rounds, order turning, against [D59](#d59)'s build: the prompt 106,239 against 1
 (-1.1%; 105,778 to 106,325 against 107,204 to 107,451), with 100 tokens after it -1.2%,
 drafted code and plain decoding 0.0%.
 
-<a id="d61"></a>**D61 - Small matrices of a batch in one piece a thread (2026-12-11, the owner's goal:
-until no improvement is left).** [D59](#d59) gave the float matrices of a prompt batch out
+<a id="d61"></a>**D61 - Small matrices of a batch in one piece a thread (2026-12-11, the goal: until no improvement is left).** [D59](#d59) gave the float matrices of a prompt batch out
 as one chunk a thread, because a part of a fixed share was one or two rows and each part
 went through all activations of the batch. The same holds for every matrix below 4 MB
 (`mv_static`): the keys and values of attention, the shared expert, the stream mixers'
@@ -1719,8 +1693,7 @@ or more, the experts' job too (which has about 11 activations a segment and so f
 outside the rule): 106,045 and 103,233 against 104,181 and 105,226 in alternation,
 nothing that shows.
 
-<a id="d62"></a>**D62 - The draft block's caches without its attention (2026-12-11, the owner's goal: try
-everything that may gain speed).** After every pass `mtp_fill` writes the keys and values
+<a id="d62"></a>**D62 - The draft block's caches without its attention (2026-12-11, the goal: try everything that may gain speed).** After every pass `mtp_fill` writes the keys and values
 of the pass's tokens into the attention cache of the draft block (block 40), so that later
 drafts attend to them. It did so by running the block's whole attention half
 (`full_attn`): the products for q, k and v, the indexer's key and query, the scores of the
