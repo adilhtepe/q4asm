@@ -236,7 +236,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
   state and computes the accepted one when drafts are rejected ([D77](decisions.md#d77)):
   drafted generation 2.2 to 2.5% faster.
   Since build fcb5f58 the draft head holds 4 bits a weight, 76 MB a draft step instead of
-  110 ([D78](decisions.md#d78)): drafted generation 2.2 to 4.4% faster.
+  110 ([D78](decisions.md#d78)): drafted code 1.2% faster, Turkish unchanged.
 - **One q4asm at a time.** Two do not fit the memory of node 0 next to the page cache of
   the model file, and both get slower. Stop the unit before `make check` and before every
   measurement (`systemctl --user stop q4asm`), start it again afterwards.
