@@ -550,6 +550,11 @@ model_init:
     jz .Lmissing
     lea rcx, [rip+g_tab]
     mov [rcx+r12*8], rax
+    mov rsi, r12
+    shl rsi, 5
+    lea rcx, [rip+gn_dims]
+    add rsi, rcx
+    call dims_ok
     inc r12
     cmp r12, 6
     jb 1b
@@ -564,6 +569,11 @@ model_init:
     jne .Lshape
     cmp rax, VOCAB_MAX
     ja .Lshape
+    cmp qword ptr [rip+tok_n], 0    # with a tokenizer: a piece for every id of the output
+    je .Lvoc_ok
+    cmp rax, [rip+tok_n]
+    ja .Lshape
+.Lvoc_ok:
     mov [rip+n_vocab], rax
     mov qword ptr [rip+prev1], -1
     mov qword ptr [rip+prev2], -1
@@ -618,7 +628,13 @@ model_init:
     jnz 8f
     bt rbx, r13
     jc .Lmissing
-8:  mov rcx, r12
+    jmp 81f
+8:  mov rsi, r13
+    shl rsi, 5
+    lea rcx, [rip+sfx_dims]
+    add rsi, rcx
+    call dims_ok
+81: mov rcx, r12
     shl rcx, LT_SHIFT
     lea rdx, [rip+ltab]
     add rdx, rcx
@@ -735,6 +751,19 @@ model_init:
 .Lshape:
     lea rsi, [rip+e_shape]
     jmp die
+.Ldims:                             # r14 = the name
+    xor edx, edx
+1:  cmp byte ptr [r14+rdx], 0
+    je 2f
+    inc rdx
+    jmp 1b
+2:  mov eax, SYS_write
+    mov edi, 2
+    mov rsi, r14
+    syscall
+    lea rsi, [rip+e_dims]
+    jmp die
+.skip 146, 0xcc                       # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Copy the weights the products read into private memory, placed like the row jobs use
 # them: thread t of a node copies its share of that node's half of every matrix, so the
@@ -5588,3 +5617,72 @@ djf_buf:  .space 30*DJF_BLK
 mtp_n4:   .space 8                  # 1: the draft head is GT_N4
 n4_f:     .space 8192               # one row's values as f32
 .text
+
+# Stop, naming the tensor r14, unless the tensor rax has the dimensions at rsi (4 quads,
+# 0 = any).  Clobbers rcx, rdx.
+dims_ok:
+    xor ecx, ecx
+1:  mov rdx, [rsi+rcx*8]
+    test rdx, rdx
+    jz 2f
+    cmp rdx, [rax+T_DIMS+rcx*8]
+    jne .Ldims
+2:  inc ecx
+    cmp ecx, 4
+    jb 1b
+    ret
+e_dims:     .asciz ": q4asm: the tensor does not have the shape this engine is built for\n"
+# dimensions of the tensors this engine is built for (0: checked elsewhere), in the order of
+# gn_tab and sfx_tab; read by dims_ok (not aligned: aligning would move the code of this file)
+gn_dims:
+    .quad 2048, 0, 1, 1                # token_embd.weight
+    .quad 2048, 0, 1, 1                # output.weight
+    .quad 8192, 1, 1, 1                # output_hc_norm.weight
+    .quad 8192, 256, 1, 1              # output_hc_down.weight
+    .quad 256, 8192, 1, 1              # output_hc_up.weight
+    .quad 128, 160003584, 1, 1         # per_layer_token_embd.weight
+sfx_dims:
+    .quad 8192, 1, 1, 1                # hc_attn_norm.weight
+    .quad 8192, 260, 1, 1              # hc_attn_down_inject.weight
+    .quad 256, 8192, 1, 1              # hc_attn_up.weight
+    .quad 8192, 1, 1, 1                # hc_ffn_norm.weight
+    .quad 8192, 260, 1, 1              # hc_ffn_down_inject.weight
+    .quad 256, 8192, 1, 1              # hc_ffn_up.weight
+    .quad 2048, 256, 1, 1              # ffn_gate_inp.weight
+    .quad 2048, 1, 1, 1                # ffn_gate_inp_shexp.weight
+    .quad 2048, 512, 256, 1            # ffn_gate_exps.weight
+    .quad 2048, 512, 256, 1            # ffn_up_exps.weight
+    .quad 512, 2048, 256, 1            # ffn_down_exps.weight
+    .quad 2048, 512, 1, 1              # ffn_gate_shexp.weight
+    .quad 2048, 512, 1, 1              # ffn_up_shexp.weight
+    .quad 512, 2048, 1, 1              # ffn_down_shexp.weight
+    .quad 2048, 12288, 1, 1            # attn_qkv_gate.weight
+    .quad 4, 8192, 1, 1                # ssm_conv1d.weight
+    .quad 32, 1, 1, 1                  # ssm_dt.bias
+    .quad 32, 1, 1, 1                  # ssm_a
+    .quad 2048, 64, 1, 1               # ssm_beta_alpha.weight
+    .quad 128, 1, 1, 1                 # ssm_norm.weight
+    .quad 4096, 2048, 1, 1             # ssm_out.weight
+    .quad 2048, 8192, 1, 1             # attn_q.weight
+    .quad 2048, 512, 1, 1              # attn_k.weight
+    .quad 2048, 512, 1, 1              # attn_v.weight
+    .quad 4096, 2048, 1, 1             # attn_output.weight
+    .quad 256, 1, 1, 1                 # attn_q_norm.weight
+    .quad 256, 1, 1, 1                 # attn_k_norm.weight
+    .quad 2048, 8192, 1, 1             # ple_key.weight
+    .quad 2048, 2048, 1, 1             # ple_value.weight
+    .quad 8192, 1, 1, 1                # ple_norm_key.weight
+    .quad 8192, 1, 1, 1                # ple_norm_query.weight
+    .quad 8192, 1, 1, 1                # ple_norm_conv.weight
+    .quad 4, 8192, 1, 1                # ple_conv1d.weight
+    .quad 2048, 512, 1, 1              # indexer.q_proj.weight
+    .quad 2048, 128, 1, 1              # indexer.k_proj.weight
+    .quad 128, 1, 1, 1                 # indexer.q_norm.weight
+    .quad 128, 1, 1, 1                 # indexer.k_norm.weight
+    .quad 4096, 2048, 1, 1             # nextn.eh_proj.weight
+    .quad 2048, 1, 1, 1                # nextn.enorm.weight
+    .quad 8192, 1, 1, 1                # nextn.hnorm.weight
+    .quad 8192, 1, 1, 1                # nextn.hc_head_norm.weight
+    .quad 8192, 256, 1, 1              # nextn.hc_head_down.weight
+    .quad 256, 8192, 1, 1              # nextn.hc_head_up.weight
+.skip 88, 0xcc                       # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

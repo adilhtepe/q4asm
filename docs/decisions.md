@@ -2405,5 +2405,39 @@ under sampling too.
   takes 3,375 of 86,013 million cycles of a prompt of 2,700 tokens and 17,909 of 465,307
   of one of about 15,000 (3.9 and 3.8%); generation does not use it, and a token with its
   drafts has to keep the order of a single token. Even three times as fast it would save
-  about 2.6% of a prompt. With these numbers the owner chose not to build it.
+  about 2.6% of a prompt. With these numbers it was decided not to build it.
 
+<a id="d80"></a>**D80 - The model file is checked as it is read (2026-12-13).** A report of GGUF
+files on Hugging Face that carried malware led to a reading of the loader as if the file
+were hostile. Three faults could write past memory that was asked for, with bytes from the
+file: the strings of the vocabulary and the merges went into a byte pool of 64 MB without a
+check of its end; the number of tokens or merges, times 16, could overflow into a small
+table; and more than 2^20 of them made the open-addressing tables loop for ever. Lengths,
+counts and offsets were used to move through the file without a look at its end (COR-001 of
+the review of 2026-12-07), a tensor's data was not compared with the end of the file,
+`general.alignment` of 0 divided by zero, and of the tensors of the blocks only their
+presence was checked, not their shape. The engine runs no template of the file, so there
+was no path to running code of the file's choosing; but where other accounts of a machine
+can write the model files, any of them could put such a file in their place. Now:
+- `gguf_load` stops with a message when a length, count or offset reaches past the end of
+  the file (sums that would wrap included), when `general.alignment` is not a u32 power of
+  two, when a tensor's type is not one a file may hold (0, 1, 8, 12, 13, 14, 20 and 30;
+  the engine's own forms 15 to 17 and 31 to 34 are refused), and when a tensor's data is
+  not whole blocks in a row, does not start aligned or ends past the file.
+- `tok_init` refuses more than 2^19 tokens or merges (the tables stay at most half full)
+  and stops before a string would pass the end of the byte pool.
+- `model_init` compares the dimensions of every tensor it takes with a table of the shapes
+  it is built for (`gn_dims`, `sfx_dims`; the vocabulary is free and checked as before) and
+  wants a piece of text for every id of the output layer when a tokenizer is loaded.
+
+The checks run once, while loading; no product, output or state changes, and the code
+after each change sits a multiple of 256 bytes from where it was measured (pads in
+`gguf.s`, `model.s` and `tok.s`; the `.balign` the shape table first had made the linker
+move `model.o` by 5 bytes and was dropped). A new test, T-GGUF (`make check-gguf`,
+`tests/gguf_check.py`), writes 29 small files (one sparse, 11.5 GB on paper) with one fault
+each, and expects the message and exit status 1, never a signal. The build before fails 27
+of them: three segmentation faults, a division by zero, a file of 2^19 + 1 equal merges it
+was still reading after two minutes, and files it took without a word (among them 65 MB of
+token strings, written past the end of the 64 MB pool without a fault). What is left: a file
+made to collide in the hash tables can still make the loading slow; it cannot make the
+program write outside the memory it asked for.

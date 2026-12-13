@@ -142,6 +142,8 @@ tok_init:
     cmp dword ptr [r12], 8
     jne .Lmeta
     mov r13, [r12+4]
+    cmp r13, 1 << (HBITS - 1)       # the hash tables stay at most half full
+    ja .Ltoklim
     mov [rip+tok_n], r13
     add r12, 12
     mov rdi, r13
@@ -157,10 +159,16 @@ tok_init:
     mov rdi, 64 << 20               # raw bytes of all tokens and merges
     call alloc
     mov r14, rax                    # write cursor in the byte pool
+    add rax, 64 << 20
+    sub rsp, 16
+    mov [rsp], rax                  # [rsp] = end of the byte pool
     xor ebx, ebx
 1:  cmp rbx, r13
     jae 2f
     mov rdx, [r12]
+    lea rax, [r14+rdx]              # a string is never longer once unmapped
+    cmp rax, [rsp]
+    ja .Ltoklim
     lea rsi, [r12+8]
     lea r12, [r12+rdx+8]
     mov rdi, r14
@@ -205,6 +213,8 @@ tok_init:
     cmp dword ptr [r12], 8
     jne .Lmeta
     mov r13, [r12+4]                # number of merges
+    cmp r13, 1 << (HBITS - 1)
+    ja .Ltoklim
     add r12, 12
     mov rdi, r13
     shl rdi, 4
@@ -214,6 +224,9 @@ tok_init:
 6:  cmp rbx, r13
     jae 9f
     mov rdx, [r12]                  # "left right"
+    lea rax, [r14+rdx]
+    cmp rax, [rsp]
+    ja .Ltoklim
     lea rsi, [r12+8]
     lea r12, [r12+rdx+8]
     xor ecx, ecx
@@ -264,7 +277,8 @@ tok_init:
     mov [rcx+rax*4], edx
 8:  inc rbx
     jmp 6b
-9:  pop r15
+9:  add rsp, 16
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -274,6 +288,11 @@ tok_init:
 .Lmeta:
     lea rsi, [rip+e_tokmeta]
     jmp die
+.Ltoklim:
+    lea rsi, [rip+e_toklim]
+    jmp die
+e_toklim:   .asciz "q4asm: the tokenizer of the model file is larger than the tables of this engine\n"
+.skip 91, 0xcc                       # keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Hash slot of a pair.  rsi = left, rdx = its length, rdi = right, rcx = its length.
 # Returns eax = slot.  Clobbers rcx, rdx, rsi, r8, r9, r10, r11.

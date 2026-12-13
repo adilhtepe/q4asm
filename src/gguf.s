@@ -24,6 +24,10 @@ e_type:         .asciz "q4asm: unsupported metadata value type\n"
 .text
 .globl gguf_load
 
+# Every length, count and offset read from the file is checked against its end before
+# it is used, so a damaged or hostile file stops the program with a message.
+.equ FILE_TYPES, 0x40107103         # ggml types a file may hold: 0, 1, 8, 12, 13, 14, 20, 30
+
 # rdi = path (zero-terminated). One call per file of a split model.
 gguf_load:
     push rbx
@@ -51,6 +55,8 @@ gguf_load:
     xor rax, [rip+statbuf+88]       # st_mtime
     mov [rip+gguf_id], rax
     mov rsi, [rip+statbuf+48]       # st_size
+    cmp rsi, 24                     # magic, version and the two counts
+    jb .Lerr_trunc
     mov eax, SYS_mmap
     xor edi, edi
     mov edx, 1                      # PROT_READ
@@ -61,6 +67,8 @@ gguf_load:
     cmp rax, -4096
     ja .Lerr_open
     mov r13, rax                    # r13 = start of the mapped file
+    mov r14, rax
+    add r14, [rip+statbuf+48]       # r14 = its end
     cmp dword ptr [r13], 0x46554747 # "GGUF"
     jne .Lerr_magic
     cmp dword ptr [r13+4], 3
@@ -73,7 +81,13 @@ gguf_load:
 .Lkv:
     test rbx, rbx
     jz .Lkv_done
+    mov eax, 8
+    call need
     mov rcx, [r12]                  # key length
+    mov rax, rcx
+    add rax, 12                     # the length, the key and the value type
+    jc .Lerr_trunc
+    call need
     lea rsi, [r12+8]                # key
     lea r12, [r12+rcx+8]
     mov eax, [r12]                  # value type
@@ -96,7 +110,15 @@ gguf_load:
     lea rdi, [rip+s_alignment]
     repe cmpsb
     jne 1f
+    cmp eax, 4                      # a u32 (eax is also the 4 bytes it needs), a power of two
+    jne .Lerr_align
+    call need
     mov edx, [r12]
+    test edx, edx
+    jz .Lerr_align
+    lea ecx, [rdx-1]
+    test ecx, edx
+    jnz .Lerr_align
     mov [rip+alignment], rdx
 1:  mov edi, eax
     call skip_value
@@ -118,7 +140,13 @@ gguf_load:
     add rdi, rax
     inc rdx
     mov [rip+n_tensors], rdx
+    mov eax, 8
+    call need
     mov rcx, [r12]
+    mov rax, rcx
+    add rax, 12                     # the length, the name and the number of dimensions
+    jc .Lerr_trunc
+    call need
     lea rsi, [r12+8]
     lea r12, [r12+rcx+8]
     mov [rdi+T_NAME], rsi
@@ -128,6 +156,8 @@ gguf_load:
     cmp ecx, 4
     ja .Lerr_magic
     mov [rdi+T_NDIM], ecx
+    lea eax, [rcx*8+12]             # the dimensions, the type and the offset
+    call need
     mov qword ptr [rdi+T_DIMS], 1
     mov qword ptr [rdi+T_DIMS+8], 1
     mov qword ptr [rdi+T_DIMS+16], 1
@@ -141,6 +171,11 @@ gguf_load:
     inc edx
     jmp 2b
 3:  mov eax, [r12]
+    cmp eax, 31
+    jae .Lerr_ttype
+    mov edx, FILE_TYPES
+    bt edx, eax
+    jnc .Lerr_ttype
     mov [rdi+T_TYPE], eax
     mov rax, [r12+4]                # offset inside the data section, fixed up below
     mov [rdi+T_DATA], rax
@@ -158,12 +193,15 @@ gguf_load:
     imul rax, rcx
     add rax, r13
     mov rbx, rax
+    cmp rbx, r14
+    ja .Lerr_trunc
 4:  cmp rbp, [rip+n_tensors]
     jae 5f
     mov rdi, rbp
     shl rdi, T_SHIFT
     lea rcx, [rip+tensors]
     add rdi, rcx
+    call tensor_fit
     add [rdi+T_DATA], rbx
     cmp qword ptr [rip+opt_list], 0
     je 6f
@@ -191,6 +229,62 @@ gguf_load:
 .Lerr_type:
     lea rsi, [rip+e_type]
     jmp die
+.Lerr_trunc:
+    lea rsi, [rip+e_trunc]
+    jmp die
+.Lerr_align:
+    lea rsi, [rip+e_align]
+    jmp die
+.Lerr_ttype:
+    lea rsi, [rip+e_ttype]
+    jmp die
+.Lerr_data:
+    lea rsi, [rip+e_data]
+    jmp die
+
+# Stop unless rax bytes are left in the file from the cursor r12 to its end r14.
+# Clobbers rdx.
+need:
+    mov rdx, r14
+    sub rdx, r12
+    cmp rax, rdx
+    ja .Lerr_trunc
+    ret
+
+# Stop unless the tensor rdi has whole blocks in a row and its data, at its offset from
+# the data section rbx, starts aligned and ends inside the file (end r14).
+# Clobbers rax, rcx, rdx, rsi.
+tensor_fit:
+    mov eax, [rdi+T_TYPE]
+    lea rcx, [rip+blk_elems]
+    mov esi, [rcx+rax*4]            # elements per block (not 0 for the types accepted)
+    lea rcx, [rip+blk_bytes]
+    mov ecx, [rcx+rax*4]
+    mov rax, [rdi+T_DIMS]
+    xor edx, edx
+    div rsi
+    test rdx, rdx
+    jnz .Lerr_data
+    mul rcx                         # bytes in a row, then in the tensor
+    jc .Lerr_data
+    mul qword ptr [rdi+T_DIMS+8]
+    jc .Lerr_data
+    mul qword ptr [rdi+T_DIMS+16]
+    jc .Lerr_data
+    mul qword ptr [rdi+T_DIMS+24]
+    jc .Lerr_data
+    mov rsi, [rdi+T_DATA]           # offset in the data section
+    mov rcx, [rip+alignment]
+    dec rcx
+    test rsi, rcx
+    jnz .Lerr_data
+    add rax, rsi
+    jc .Lerr_data
+    mov rdx, r14
+    sub rdx, rbx
+    cmp rax, rdx
+    ja .Lerr_data
+    ret
 
 # Advance the cursor r12 over one metadata value. edi = value type.
 skip_value:
@@ -202,13 +296,21 @@ skip_value:
     ja .Lerr_type
     lea rax, [rip+type_sizes]
     movzx eax, byte ptr [rax+rdi]
+    call need
     add r12, rax
     ret
 .Lsv_str:
+    mov eax, 8
+    call need
     mov rax, [r12]
-    lea r12, [r12+rax+8]
+    add rax, 8
+    jc .Lerr_trunc
+    call need
+    add r12, rax
     ret
 .Lsv_arr:
+    mov eax, 12
+    call need
     mov edi, [r12]                  # element type
     mov rcx, [r12+4]                # element count
     add r12, 12
@@ -220,14 +322,21 @@ skip_value:
     ja .Lerr_type
     lea rax, [rip+type_sizes]
     movzx eax, byte ptr [rax+rdi]
-    imul rax, rcx
+    mul rcx
+    jc .Lerr_trunc
+    call need
     add r12, rax
     ret
 .Lsv_arr_str:
     test rcx, rcx
     jz 2f
-1:  mov rax, [r12]
-    lea r12, [r12+rax+8]
+1:  mov eax, 8
+    call need
+    mov rax, [r12]
+    add rax, 8
+    jc .Lerr_trunc
+    call need
+    add r12, rax
     dec rcx
     jnz 1b
 2:  ret
@@ -270,3 +379,9 @@ print_tensor:
     pop r12
     pop rbx
     ret
+
+e_trunc:        .asciz "q4asm: the model file ends inside its header or a tensor table entry\n"
+e_align:        .asciz "q4asm: general.alignment is not a u32 power of two\n"
+e_ttype:        .asciz "q4asm: a tensor of the model file has a type this engine does not read\n"
+e_data:         .asciz "q4asm: the data of a tensor is not whole blocks, not aligned, or past the end of the file\n"
+.skip 86, 0xcc                       # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

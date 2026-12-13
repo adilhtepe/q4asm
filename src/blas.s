@@ -39,6 +39,7 @@ blk_bytes:  .long 4, 2, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 144, 176, 210, 144, 176, 
 
 .equ PAD_FLG, 174
 .text
+.globl blk_elems, blk_bytes
 .globl dot_f32, type_row_bytes, linear, linear_at, mv_begin, mv_act, mv_seg, mv_pair, mv_run, warm_begin, warm_add, warm_publish
 
 # xmm0 = sum of a[i]*b[i].  rsi = a, rdx = b, rcx = n.  Clobbers rax, rcx, rdx, rsi, ymm1-ymm3.

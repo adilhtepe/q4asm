@@ -159,7 +159,7 @@ processor on `main` too: what that means, and what another machine would need, i
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D79) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D80) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 
@@ -178,7 +178,8 @@ make check
 runs the suite (about 30 minutes; it needs the model files and, for the reference data, a
 llama.cpp build that knows the architecture: two paths, given in `local.mk`). It covers the tokenizer, the chat template
 and tool calls, the forward pass for one token and for batches, speculative decoding
-against plain decoding, and the server, including about 45 malformed or hostile requests.
+against plain decoding, the server, including about 45 malformed or hostile requests, and
+29 damaged or hostile model files.
 [docs/testing.md](docs/testing.md) lists every test with what it proves.
 
 ## Status and limits

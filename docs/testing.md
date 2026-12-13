@@ -70,6 +70,7 @@ make check
 
 | Test | What it proves | Against |
 |---|---|---|
+| T-GGUF | 29 model files with one fault each: lengths, counts and offsets past the end of the file or wrapping, `general.alignment`, tensor types the engine does not read, data that is not whole blocks or not aligned or past the end, too many tokens or merges, strings past the byte pool, tensors of another shape; each must stop the program with its message and exit status 1, never a signal (one file is sparse, 11.5 GB on paper) | the fault each file was written with |
 | T-TOK | The tokenizer on 28 texts: Turkish, code, white space, numbers, CJK, emoji, long pieces without a break | llama.cpp's tokenizer |
 | T-CHAT | The prompt that 13 chat requests become; which of 60 tool-call parameter values are sent as JSON | the model file's own template rendered by jinja2; llama.cpp's parsing rule |
 | T-FWD1 | One token: the intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps |
