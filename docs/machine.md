@@ -253,10 +253,15 @@ tokens it keeps (up to four), and uses no processor time between requests.
   before); ordinary prompts are unchanged.
 - **The context holds 131,072 tokens since build 5baff3c** ([D82](decisions.md#d82)); it
   held 98,304. The unit's file of kept conversations is read by the new build as it
-  is. The framework's provider entry for q4asm still names a window of 98,304
-  (`contextWindow` in `openclaw.json`), and the llama.cpp server that stands in for
-  this one runs with `-c 98304`: until both are raised, the framework compacts its
-  conversations where it did and nothing uses the wider window. T-CTX on this
+  is. On 2026-12-14 the two settings beside it were raised to 131,072 as well: the
+  llama.cpp server that stands in for this one runs with `-c 131072` (the start script
+  of the account `agent`; the script as it was is next to it,
+  `start_moe_dl360p.sh.bak-20261214-ctx98304`; the unit was started again, 100 s to
+  its first answer), and the framework's provider entries for q4asm and for that
+  server name the window (`contextWindow` in `openclaw.json`, set with
+  `openclaw config set`, which needs no restart of the gateway; the file as it was:
+  `openclaw.json.bak-20261214-ctx98304`). The framework compacts a conversation at
+  84% of the window, about 110,000 tokens now and 82,600 before. T-CTX on this
   machine (`make check-ctx`, the unit stopped): 111,252 prompt tokens in 1,189 s, the
   answer at 32.9 tokens per second with drafts, a file of kept conversations of
   3.8 GB for that one conversation.
