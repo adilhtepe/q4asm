@@ -240,17 +240,18 @@ tokens it keeps (up to four), and uses no processor time between requests.
 - **The model file is checked as it is read** ([D80](decisions.md#d80)): the deployed files load
   as before, and `make check` now starts with T-GGUF (29 damaged files, a few seconds;
   one is sparse, 11.5 GB on paper, in `build/gguf-tmp`).
-- **Drafting thresholds that follow the text are an option the unit does not use yet**
-  ([D81](decisions.md#d81)). Since build 491cbf5 the binary knows `-s auto` and `-s 4`
-  (before `-k` on the command line: the options have a fixed order). With `-s auto` the
-  last answer of the framework's long conversations was 5.2% faster with its sampling
-  (41.5 tokens per second against 39.4) and 1.4% at temperature 0 (43.7 against 43.1),
-  new code 8.2% (40.1 against 36.9), Turkish 2.3%; English prose was 0.6% slower, which
-  is more than the 0.5% a change may lose on any workload by the rule of these
-  measurements. Whether the unit takes the option is open; the values of its sets were
-  found on this machine with the draft block and the list the unit names. The same
-  build tokenizes long pieces without a break faster (65,000 letters in 190 ms, 643
-  before); ordinary prompts are unchanged.
+- **The unit runs with `-s auto` since 2026-12-14** ([D81](decisions.md#d81)): the
+  drafting thresholds and the depth of the drafts follow the text. The option came
+  with build 491cbf5 (it stands before `-k` on the command line: the options have a
+  fixed order). With it the last answer of the framework's long conversations was
+  5.2% faster with the framework's sampling (41.5 tokens per second against 39.4) and
+  1.4% at temperature 0 (43.7 against 43.1), new code 8.2% (40.1 against 36.9),
+  Turkish 2.3%; English prose was 0.6% slower, more than the 0.5% a change may lose
+  on any workload by the rule of these measurements. It was decided to take the
+  option all the same, for what the conversations gain. The values of its sets were
+  found on this machine with the draft block and the list the unit names; to go back,
+  take `-s auto` out of the unit. The same build tokenizes long pieces without a
+  break faster (65,000 letters in 190 ms, 643 before); ordinary prompts are unchanged.
 - **The context holds 131,072 tokens since build 5baff3c** ([D82](decisions.md#d82)); it
   held 98,304. The unit's file of kept conversations is read by the new build as it
   is. On 2026-12-14 the two settings beside it were raised to 131,072 as well: the
