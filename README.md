@@ -166,7 +166,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D82) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D83) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

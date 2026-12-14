@@ -138,7 +138,11 @@ ty_mask: .space 4                   # JSON types the schema allows for the curre
 ex_t0: .space 8                     # tool_expect, for the call being written: the first tool
 ex_tk: .space 8                     # of the request, and the tool (ex_tt) named before the
 ex_tt: .space 8                     # '>' at ex_tk; 0 = not looked up yet
-.space 36                           # 64 bytes in all: what follows keeps its place in a cache line
+th_eff: .space 4                    # reasoning effort of the request: 0 off, 1 low, 2 high, 3 xhigh (D83)
+in_think: .space 4                  # 1: the answer is inside its reasoning, 2: just behind it
+ct_split: .space 8                  # where the content of the answer begins; the reasoning lies before it
+fl_lit: .space 8                    # the key flush_content writes: lit28 or th_key
+.space 12                           # 64 bytes in all: what follows keeps its place in a cache line
 
 .data
 .balign 4
@@ -466,8 +470,8 @@ render_prompt:
     mov qword ptr [rip+call_n], -1
     mov eax, [rip+id_im_start]
     call pb_special
-    lea rsi, [rip+lit0]
-    call pb_cstr
+    call sys_line                   # (D83)
+    .skip 7, 0x90                   # as long as what it replaced
     mov rsi, [rip+body]
     lea rdi, [rip+k_tools]
     call js_get
@@ -670,14 +674,14 @@ render_prompt:
     call js_next
     mov rbx, rax
     jmp 4b
-20: mov eax, [rip+id_im_start]      # generation prompt, thinking off
+20: mov eax, [rip+id_im_start]      # generation prompt
     call pb_special
     lea rsi, [rip+lit20]
     call pb_cstr
     mov eax, [rip+id_think]
     call pb_special
-    mov eax, [rip+id_ethink]
-    call pb_special
+    call gen_tail                   # </think> when the effort is off (D83)
+    .skip 6, 0x90
     pop r14
     pop r13
     pop r12
@@ -1036,7 +1040,7 @@ flush_content:
     push rsi
     push rdx
     call sse_begin
-    lea rsi, [rip+lit28]
+    mov rsi, [rip+fl_lit]           # "content" or "reasoning_content"
     call rb_cstr
     pop rdx
     pop rsi
@@ -1656,7 +1660,8 @@ cpy_cstr:
 
 # One generated token (eax): content, tool-call text, or a tag that is left out.
 take_token:
-    cmp eax, [rip+id_tc]
+    call tk_pre                     # cmp eax, [rip+id_tc], unless the token is reasoning (D83)
+    nop
     jne 1f
     call flush_content
     mov qword ptr [rip+in_tool], 1
@@ -2336,7 +2341,7 @@ ex_name:
 chat_render:
     push r15
     mov [rip+body], rdi
-    call render_prompt
+    call render_think
     mov rax, [rip+pbuf]
     mov rdx, r15
     cmp qword ptr [rip+pb_over], 0
@@ -2476,7 +2481,7 @@ chat_complete:
     mov [rip+max_new], rax
 7:  call req_stop
     call req_tool_choice
-    call req_format
+    call req_think                  # req_format, then the reasoning effort (D83)
     call tg_build
     mov qword ptr [rip+f_stream], 0
     mov rsi, [rip+body]
@@ -2664,7 +2669,8 @@ chat_complete:
     je 21f
     lea rax, [rip+fr_tool_calls]
     mov [rip+finish], rax
-21: mov qword ptr [rip+stop_hold], 0
+21: call gen_done                   # stop_hold 0; no content when the answer ended in its reasoning (D83)
+    .skip 6, 0x90
     cmp qword ptr [rip+f_stream], 0
     je 30f
     call flush_content
@@ -2692,7 +2698,7 @@ chat_complete:
     call rb_u64
     lea rsi, [rip+lit40]
     call rb_cstr
-    mov rsi, [rip+content]
+    mov rsi, [rip+ct_split]         # the content: behind the reasoning
     mov rdx, [rip+ct_p]
     call utf8_cut                   # an answer cut inside a character ends before it
     sub rdx, rsi
@@ -2721,8 +2727,8 @@ chat_complete:
     call rb_mem
     lea rsi, [rip+lit45]
     call rb_cstr
-33: lea rsi, [rip+lit46]
-    call rb_cstr
+33: call rb_tail                    # the reasoning, then lit46 (D83)
+    .skip 7, 0x90
     mov rsi, [rip+finish]
     call rb_cstr
     lea rsi, [rip+lit47]
@@ -3138,4 +3144,306 @@ lit62: .asciz " tokens/s\n"
 .text
 e_reqsave: .ascii "q4asm: cannot save the request to "   # here, not in .rodata: see below
 .equ e_reqsave_n, . - e_reqsave
-.skip 246, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+
+# ---- Reasoning (D83) ---------------------------------------------------------------------
+# The model's template names a reasoning effort in the system line and opens the answer
+# with <think>; with effort "off" it closes the tag at once, which is what this server did
+# for every request.  A request can now ask for an effort.  The answer's reasoning lies in
+# the content buffer before the content (content .. ct_split) and goes out as
+# "reasoning_content"; flush_content writes whichever key fl_lit names.
+
+# In chat_complete, in place of the call of req_format: that call, then the effort of the
+# request into th_eff.  "reasoning_effort": xhigh, high, low, off (the template's names;
+# medium counts as high, minimal as low, none as off).  "enable_thinking": false is off,
+# true is high unless an effort other than off is named.  Both may also stand in
+# "chat_template_kwargs", which is read last and so has the last word.  None of them: off.  A request that forces a tool call or a JSON
+# answer gets no reasoning: the first token of its answer is already decided.
+# Clobbers all caller-saved registers.
+req_think:
+    call req_format
+    push rbx
+    push r12
+    mov ebx, -1                     # no effort named yet
+    mov r12, [rip+body]
+    call 5f
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_ctk]
+    call js_get
+    test rax, rax
+    jz 1f
+    cmp byte ptr [rax], '{'
+    jne 1f
+    mov r12, rax
+    call 5f
+1:  test ebx, ebx
+    jns 2f
+    xor ebx, ebx
+2:  cmp qword ptr [rip+tc_force], 0
+    jne 3f
+    cmp qword ptr [rip+jc_on], 0
+    je 4f
+3:  xor ebx, ebx
+4:  mov [rip+th_eff], ebx
+    xor eax, eax
+    test ebx, ebx
+    setnz al
+    mov [rip+in_think], eax
+    lea rax, [rip+lit28]
+    lea rcx, [rip+th_key]
+    cmovnz rax, rcx
+    mov [rip+fl_lit], rax
+    mov rax, [rip+content]
+    mov [rip+ct_split], rax
+    pop r12
+    pop rbx
+    ret
+5:  mov rsi, r12                    # the two settings of the object at r12 into ebx
+    lea rdi, [rip+k_effort]
+    call js_get
+    test rax, rax
+    jz 6f
+    mov rsi, rax
+    lea r8, [rip+th_tab]
+51: movzx edx, byte ptr [r8]
+    cmp dl, 0xff
+    je 6f                           # no name known here: as if it were not there
+    lea rdi, [r8+1]
+    call js_is_str
+    je 53f
+    inc r8
+52: cmp byte ptr [r8], 0
+    lea r8, [r8+1]
+    jne 52b
+    jmp 51b
+53: mov ebx, edx
+6:  mov rsi, r12
+    lea rdi, [rip+k_enable]
+    call js_get
+    test rax, rax
+    jz 9f
+    cmp byte ptr [rax], 'f'
+    jne 7f
+    xor ebx, ebx
+    ret
+7:  cmp byte ptr [rax], 't'
+    jne 9f
+    test ebx, ebx
+    jg 9f
+    mov ebx, 2
+9:  ret
+
+# For chat_render: the effort of the request, then its prompt.
+render_think:
+    call req_tool_choice
+    call req_think
+    jmp render_prompt
+
+# The system line of the prompt (in render_prompt, in place of lit0 and its pb_cstr).
+sys_line:
+    cmp dword ptr [rip+th_eff], 0
+    jne 1f
+    lea rsi, [rip+lit0]
+    jmp pb_cstr
+1:  lea rsi, [rip+th_sys]
+    call pb_cstr
+    mov eax, [rip+th_eff]
+    lea rsi, [rip+th_low]
+    cmp eax, 2
+    jb 2f
+    lea rsi, [rip+th_high]
+    je 2f
+    lea rsi, [rip+th_xhigh]
+2:  call pb_cstr
+    lea rsi, [rip+lit61]
+    jmp pb_cstr
+
+# The end of the generation prompt: </think> behind <think> only when the effort is off.
+gen_tail:
+    cmp dword ptr [rip+th_eff], 0
+    jne 1f
+    mov eax, [rip+id_ethink]
+    jmp pb_special
+1:  ret
+
+# take_token begins here, in place of its first compare, whose flags this routine returns
+# when the token is not part of the reasoning.  Inside the reasoning (in_think 1) the token
+# is dealt with here and take_token's caller is returned to: text goes to the content
+# buffer and out as reasoning, </think> ends it, the tags of a tool call are left out.
+# Behind it (in_think 2) white space is left out until the content begins, as the template
+# trims both when it renders the answer in a later prompt; so is white space before the
+# reasoning.  eax = token.  gen_done, at the end of generation in place of the store it
+# begins with: an answer that ended inside its reasoning has no content.  Clobbers rax, rcx.
+gen_done:
+    mov qword ptr [rip+stop_hold], 0
+    cmp dword ptr [rip+in_think], 1
+    jne 2f
+    mov rax, [rip+ct_p]             # the white space at the end of what was not sent is left out
+    mov rcx, [rip+ct_sent]
+1:  cmp rax, rcx
+    jbe 3f
+    cmp byte ptr [rax-1], ' '
+    ja 3f
+    dec rax
+    jmp 1b
+3:  mov [rip+ct_p], rax
+    mov [rip+ct_split], rax
+2:  ret
+tk_pre:
+    cmp dword ptr [rip+in_think], 0
+    jne 1f
+0:  cmp eax, [rip+id_tc]
+    ret
+1:  cmp eax, [rip+id_ethink]
+    je 6f
+    cmp dword ptr [rip+in_think], 2
+    je 4f
+    cmp eax, [rip+id_tc]            # a call that begins inside the reasoning ends it: the reader
+    je 7f                           # of tool calls (tg_feed) has taken the tag as a call's start
+    add rsp, 8
+    cmp eax, [rip+id_think]
+    je 9f
+    cmp eax, [rip+id_etc]
+    je 9f
+    mov edi, eax
+    call tok_piece
+    mov rsi, rax
+    mov rcx, rdx
+    mov rdi, [rip+ct_p]
+    cmp rdi, [rip+content]
+    jne 3f
+    call 8f
+    je 9f
+3:  mov rax, rdi
+    sub rax, [rip+content]
+    add rax, rcx
+    cmp rax, BUF_BIG-16
+    jae 9f
+    rep movsb
+    mov [rip+ct_p], rdi
+    jmp fl_reason
+4:  cmp eax, [rip+id_tc]
+    je 5f
+    cmp eax, [rip+id_etc]
+    je 5f
+    cmp eax, [rip+id_think]
+    je 5f
+    add rsp, 8                      # text: the content begins with what is not white space
+    mov edi, eax
+    call tok_piece
+    mov rsi, rax
+    mov rcx, rdx
+    call 8f
+    je 9f
+    mov dword ptr [rip+in_think], 0
+    mov rdi, [rip+ct_p]
+    mov rax, rdi
+    sub rax, [rip+content]
+    add rax, rcx
+    cmp rax, BUF_BIG-16
+    jae 9f
+    rep movsb
+    mov [rip+ct_p], rdi
+    call stop_find
+    jmp flush_content
+5:  mov dword ptr [rip+in_think], 0
+    jmp 0b
+6:  add rsp, 8
+    cmp dword ptr [rip+in_think], 1
+    jne 9f
+    call th_end
+    mov dword ptr [rip+in_think], 2
+9:  ret
+7:  push rax
+    call th_end
+    pop rax
+    jmp 5b
+8:  test rcx, rcx                   # rsi, rcx go past white space; ZF set when nothing is left
+    jz 81f
+    cmp byte ptr [rsi], ' '
+    ja 81f
+    inc rsi
+    dec rcx
+    jmp 8b
+81: ret
+
+# The reasoning ends: what is left of it goes out, the content begins here.
+# Clobbers rax, rcx, rdx, rsi, rdi, r8.
+th_end:
+    call fl_reason
+    lea rax, [rip+lit28]
+    mov [rip+fl_lit], rax
+    mov rax, [rip+ct_p]
+    mov [rip+ct_split], rax
+    mov [rip+ct_sent], rax
+    ret
+
+# flush_content for the reasoning: no stop string is waited for (stop_hold holds bytes back
+# for one), and white space at its end waits for what follows it, so that a stream gives
+# the reasoning as the answer in one document does (rb_tail).
+fl_reason:
+    push qword ptr [rip+stop_hold]
+    mov rax, [rip+ct_p]
+    mov rcx, [rip+ct_sent]
+    xor edx, edx
+1:  cmp rax, rcx
+    jbe 2f
+    cmp byte ptr [rax-1], ' '
+    ja 2f
+    dec rax
+    inc rdx
+    jmp 1b
+2:  mov [rip+stop_hold], rdx
+    call flush_content
+    pop qword ptr [rip+stop_hold]
+    ret
+
+# In the answer as one document, before the end of the message (in place of lit46 and its
+# rb_cstr): the reasoning without the white space at its end, when there is any.
+rb_tail:
+    mov rsi, [rip+content]
+    mov rdx, [rip+ct_split]
+    call utf8_cut
+1:  cmp rdx, rsi
+    jbe 2f
+    cmp byte ptr [rdx-1], ' '
+    ja 3f
+    dec rdx
+    jmp 1b
+3:  push rsi
+    push rdx
+    lea rsi, [rip+th_json]
+    call rb_cstr
+    pop rdx
+    pop rsi
+    sub rdx, rsi
+    call rb_esc
+    lea rsi, [rip+lit29]
+    call rb_cstr
+2:  lea rsi, [rip+lit46]
+    jmp rb_cstr
+
+th_sys:   .asciz "system\nReasoning effort is set to "   # here, not in .rodata, so that nothing there moves
+th_xhigh: .asciz "xhigh"
+th_high:  .asciz "high"
+th_low:   .asciz "low"
+th_key:   .asciz "\"reasoning_content\":\""
+th_json:  .asciz ",\"reasoning_content\":\""
+k_effort: .asciz "reasoning_effort"
+k_enable: .asciz "enable_thinking"
+k_ctk:    .asciz "chat_template_kwargs"
+th_tab:   .byte 3                   # effort, name; 0xff ends the table
+          .asciz "xhigh"
+          .byte 2
+          .asciz "high"
+          .byte 2
+          .asciz "medium"
+          .byte 1
+          .asciz "low"
+          .byte 1
+          .asciz "minimal"
+          .byte 0
+          .asciz "off"
+          .byte 0
+          .asciz "none"
+          .byte 0xff
+.skip 110, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)

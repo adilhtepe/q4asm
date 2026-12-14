@@ -235,6 +235,75 @@ case("tool call, streamed, is the same",
      and tools[0]["name"] == calls[0]["function"]["name"]
      and json.loads(tools[0]["arguments"]) == args, json.dumps(tools)[:160])
 
+# ---- reasoning on request (D83) ---------------------------------------------------------------------
+def stream_reasoning(req):
+    """Returns (reasoning, content, no reasoning after the first content, finish reason)."""
+    status, out = call("POST", "/v1/chat/completions", dict(req, stream=True))
+    assert status == 200, (status, out[:200])
+    reasoning, text, in_order, finish = "", "", True, None
+    for line in out.decode("utf-8").split("\n"):
+        if not line.startswith("data: ") or line == "data: [DONE]":
+            continue
+        for ch in json.loads(line[6:]).get("choices", []):
+            d = ch.get("delta", {})
+            if d.get("reasoning_content"):
+                in_order = in_order and text == ""
+                reasoning += d["reasoning_content"]
+            text += d.get("content") or ""
+            finish = ch.get("finish_reason") or finish
+    return reasoning, text, in_order, finish
+
+
+rq = {"messages": [{"role": "user", "content": "What is 17 times 23? Give the number."}],
+      "temperature": 0, "max_tokens": 700, "reasoning_effort": "low"}
+a = chat(rq)
+rm = a["choices"][0]["message"]
+rr, rc = rm.get("reasoning_content") or "", rm.get("content") or ""
+case("reasoning on request: the answer has its reasoning beside its content",
+     len(rr) > 10 and "391" in rc and a["choices"][0]["finish_reason"] == "stop", repr(rr[:60]) + " / " + repr(rc[:60]))
+case("no tag in either, no white space at their edges",
+     all("<think>" not in s and "</think>" not in s and s == s.strip() for s in (rr, rc)), repr(rr[-20:]) + repr(rc[:20]))
+sr, st, in_order, finish = stream_reasoning(rq)
+case("streamed: the reasoning first, then the same content",
+     in_order and st == rc and sr == rr and finish == "stop", repr(sr[-40:]) + " / " + repr(st[:40]))
+sr, st, in_order, finish = stream_reasoning(dict(rq, stop=["a stop string that does not occur " * 4]))
+case("streamed with a stop string in the request: the whole reasoning still",
+     in_order and st == rc and sr == rr and finish == "stop", repr(sr[-40:]) + " / " + repr(st[:40]))
+a = chat(dict(rq, max_tokens=8))
+m8 = a["choices"][0]
+case("max_tokens inside the reasoning: length, reasoning and no content",
+     m8["finish_reason"] == "length" and (m8["message"].get("content") or "") == ""
+     and len(m8["message"].get("reasoning_content") or "") > 0 and a["usage"]["completion_tokens"] == 8,
+     json.dumps(m8)[:200])
+case("no reasoning unless it is asked for", "reasoning_content" not in chat(q)["choices"][0]["message"])
+a = chat(dict(rq, enable_thinking=False))
+case("enable_thinking false turns it off", "reasoning_content" not in a["choices"][0]["message"]
+     and "391" in (a["choices"][0]["message"].get("content") or ""))
+a = chat({"messages": rq["messages"] + [{"role": "assistant", "content": rc, "reasoning_content": rr},
+                                         {"role": "user", "content": "And twice that number?"}],
+          "temperature": 0, "max_tokens": 700, "chat_template_kwargs": {"enable_thinking": True}})
+rm2 = a["choices"][0]["message"]
+case("the next turn, with the reasoning sent back, by chat_template_kwargs",
+     "782" in (rm2.get("content") or "") and len(rm2.get("reasoning_content") or "") > 0,
+     repr((rm2.get("content") or "")[:60]))
+wt = {"messages": [{"role": "user", "content": "What is the weather in Ankara right now?"}],
+      "tools": [{"type": "function", "function": {"name": "get_weather", "description": "Current weather of a city",
+                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}],
+      "temperature": 0, "max_tokens": 700, "reasoning_effort": "low"}
+a = chat(wt)
+m = a["choices"][0]
+calls = m["message"].get("tool_calls") or []
+case("reasoning, then a tool call",
+     m["finish_reason"] == "tool_calls" and len(calls) == 1 and len(m["message"].get("reasoning_content") or "") > 0
+     and calls[0]["function"]["name"] == "get_weather"
+     and json.loads(calls[0]["function"]["arguments"]).get("city") == "Ankara", json.dumps(m)[:300])
+a = chat(dict(json.load(open(os.path.join(HERE, "data", "req_tools.json"))), reasoning_effort="low", max_tokens=700))
+m = a["choices"][0]
+calls = m["message"].get("tool_calls") or []
+case("a tool call of a request that asks for reasoning and gets none from the model",
+     m["finish_reason"] == "tool_calls" and len(calls) >= 1 and calls[0]["function"]["name"] in ("shell", "read_file")
+     and "<think>" not in json.dumps(m) and "</think>" not in json.dumps(m), json.dumps(m)[:300])
+
 # ---- stop strings and tool_choice -----------------------------------------------------------------
 full = chat(q)["choices"][0]["message"]["content"]
 a = chat(dict(q, stop=["five"]))

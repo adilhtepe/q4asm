@@ -2575,3 +2575,79 @@ passes.
 Clients that are told the window must be told the new one (`contextWindow` in the
 framework's provider entry, [usage.md](usage.md)), and a server that stands in for this
 one must take prompts as long.
+
+<a id="d83"></a>**D83 - The model reasons when a request asks for it (2026-12-14).** The model's
+template names a reasoning effort in the system line (`xhigh`, `high`, `low` or `off`) and
+opens every answer with `<think>`; with `off` it closes the tag at once. The server wrote
+the `off` form for every request, as the llama.cpp server of the machine runs with
+reasoning off, and left the two tags out of what the model wrote. It was decided to offer
+reasoning to a request that asks for it and to leave every other request as it was.
+
+- **The request.** `reasoning_effort` with one of the template's four names (`medium`
+  counts as `high`, `minimal` as `low`, `none` as `off`, the names other servers'
+  clients send; anything else counts as not said), and `enable_thinking`: `false` is off,
+  `true` is `high` unless an effort other than `off` is named. Both are read at the top
+  level of the request and then in `chat_template_kwargs`, which so has the last word.
+  Where the template raises an error for settings that contradict each other, the server
+  takes the later one. A request that says nothing gets no reasoning: that is not the
+  template's default (`high`), but it is what every client of this server got so far, and
+  the prompts of the conversations the service keeps stay the same.
+- **No reasoning where the first token is decided.** A forced tool call (`tool_choice`
+  `required` or a named function) is written into the prompt, and a JSON answer
+  (`response_format`) is read by the JSON reader from its first token; such a request
+  gets the `off` prompt whatever it asks for.
+- **The answer.** What the model writes up to `</think>` is the reasoning. It comes back
+  as `reasoning_content` of the message, in a stream as deltas of that name before the
+  first content, without the tags. White space before the reasoning, at its end and
+  before the content is left out, as the template trims both texts when it renders the
+  answer in a later prompt; the stream holds white space at the end of the reasoning back
+  until text follows it, so that it gives what the answer in one document gives. An
+  answer that ends inside its reasoning (`max_tokens`) has reasoning and an empty
+  content. `max_tokens` and the usage count the tokens of the reasoning; stop strings are
+  looked for in the content only. A tool call that begins inside the reasoning ends it:
+  the reader of tool calls ([D37](#d37)) has taken the tag as the start of a call by
+  then, and the call would be lost otherwise.
+- **The prompt of a later turn.** An assistant message with `reasoning_content` (or
+  `reasoning`) was rendered as the template does before this change; `preserve_thinking`
+  is not read, the template's default (the reasoning of every turn stays) applies.
+
+In the code (`chat.s`): `req_think` reads the effort into `th_eff`; `sys_line` and
+`gen_tail` write the two places of the prompt that depend on it; `tk_pre`, the first
+thing `take_token` calls, keeps the reasoning out of the content (it lies before the
+content in the same buffer, `ct_split` parts them, and `flush_content` writes the key
+that `fl_lit` names); `rb_tail` adds it to the answer in one document. Every patch in the
+existing code has the length of what it replaced, the new routines and their text lie at
+the end of `chat.s`'s code, and the four new variables take 24 spare bytes of the
+per-request block: the code of the files behind `chat.s` moves by 1,024 bytes, `.rodata`,
+`.data` and `.bss` by 4,096, nothing else.
+
+A review by a second reader of the first version found two defects, both corrected before
+the tests that are reported here: a tool call that began inside the reasoning lost the
+call (the grammar took it as a call, the answer as reasoning), and a stream with a stop
+string in the request held the last bytes of the reasoning back and then dropped them.
+
+Tests. T-CHAT renders 33 requests against the model's own template (13 before): the 20
+new ones name the effort in every way above, with tools, with an earlier answer that
+carries reasoning, and under a forced tool call and a JSON answer. T-SRV has ten new cases
+with the model: the reasoning beside the content (`17 × 23 = 391.` and `**391**` for
+"What is 17 times 23?" at the effort `low`), the same two texts from a stream with the
+reasoning first, the same with a stop string in the request, an answer cut inside its
+reasoning, no reasoning without the asking and with `enable_thinking` false, the next
+turn with the reasoning sent back, reasoning and then a tool call, and a tool call of a
+request that asks for reasoning and gets none from the model. `make check` passes.
+
+Measured with the service's options. That question takes 18 tokens at `low` and 96 at
+`high` or `xhigh`, 12 without reasoning. The prompt cache on the next turn, after an
+answer of 163 to 335 tokens: when the client sends the reasoning back with the answer,
+205 of 230 prompt tokens came from the cache at `low` and 377 of 402 at `high`, the 25 new
+ones were processed, as without reasoning (210 of 236); when it does not, 42 of 217 and 42
+of 223 came from the cache and the content of the answer before was processed again (175
+and 181 tokens), because the prompt then holds an answer the model did not write. Against
+the build before (D82), the standard workloads, three rounds, medians in million cycles:
+the prompt 85,772 against 86,470, 100 tokens after it 98,673 against 98,721, drafted code
+11,928 against 11,940, plain decoding 24,812 against 24,789, the states the same; the
+sampled replay of the long conversations 37,725, 37,824 and 37,706 ms against 37,840,
+37,973 and 37,950, the same twelve answers.
+
+Not done: an option of the server that turns reasoning on for requests that say nothing,
+`preserve_thinking`, and a count of the reasoning's tokens in the usage.

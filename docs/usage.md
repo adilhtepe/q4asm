@@ -19,10 +19,10 @@ tables more, read from the file). Two requests are served at a time
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /v1/models` | the one model, id `qwen4-35b-a3b` |
-| `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `tool_choice`, `stop`, `response_format`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage` are read; other fields are ignored |
+| `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `tool_choice`, `stop`, `response_format`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage`, `reasoning_effort`, `enable_thinking`, `chat_template_kwargs` are read; other fields are ignored |
 
 Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95 (the values
-in the model file), thinking off. The `model` field of a request is not checked.
+in the model file), reasoning off. The `model` field of a request is not checked.
 
 Each request prints one line on stderr: prompt tokens, how many came from the cache, the
 times, tokens per second, and the drafts accepted so far; and a line more when it went
@@ -157,4 +157,18 @@ kept conversations stays valid. Another list can be made from other texts with
   `parallel_tool_calls: false` allows one call.
 - `response_format` of type `json_object` makes the answer one JSON object; `json_schema`
   does the same, the schema is not enforced ([D33](decisions.md#d33)).
+- The model reasons before it answers when the request asks for it
+  ([D83](decisions.md#d83)): `reasoning_effort` with `xhigh`, `high`, `low` or `off`, the
+  names of the model's template (`medium` counts as `high`, `minimal` as `low`, `none`
+  as `off`), or `enable_thinking` (`false` is off, `true` is `high` unless an effort
+  other than `off` is named). Both may also stand in `chat_template_kwargs`, which is
+  read last and so has the last word. The
+  reasoning comes back as `reasoning_content` of the message, in a stream as deltas of
+  that name before the content, without the `<think>` tags and without white space at
+  its ends; `max_tokens` and the usage count its tokens. A request that forces a tool
+  call (`tool_choice` `required` or a named function) or a JSON answer gets no
+  reasoning. An assistant message of the prompt may carry `reasoning_content` (or
+  `reasoning`): the template puts it back in front of that message's content. A client
+  that sends the reasoning back keeps the prompt cache of the conversation; one that
+  drops it has the answer before each turn processed again.
 - `n`, `logprobs` and image parts are not implemented.

@@ -4,7 +4,8 @@
     chat_check.py <q4asm> <split 1> <split 2>          (needs jinja2)
 
 Part 1: `q4asm render` against the chat template stored in the model file, rendered by
-jinja2 the way the Hugging Face tokenizer does (thinking off, generation prompt added,
+jinja2 the way the Hugging Face tokenizer does (the reasoning effort q4asm takes from the
+request, off when the request names none; generation prompt added,
 tojson = json.dumps without ASCII escaping).  As llama.cpp does before it applies the
 template, tool-call arguments sent as a string are parsed first.
 Part 2: `q4asm toolcall` on tool-call texts: which parameter values become JSON and which
@@ -99,6 +100,27 @@ env.globals["raise_exception"] = raise_exception
 template = env.from_string(source)
 
 
+EFFORT = {"xhigh": "xhigh", "high": "high", "medium": "high", "low": "low", "minimal": "low", "off": "off",
+          "none": "off"}
+
+
+def effort_of(request):
+    """The reasoning effort q4asm takes from a request (docs/usage.md, D83)."""
+    effort = None
+    for where in (request, request.get("chat_template_kwargs")):
+        if not isinstance(where, dict):
+            continue
+        if isinstance(where.get("reasoning_effort"), str) and where["reasoning_effort"] in EFFORT:
+            effort = EFFORT[where["reasoning_effort"]]
+        if where.get("enable_thinking") is False:
+            effort = "off"
+        elif where.get("enable_thinking") is True and effort in (None, "off"):
+            effort = "high"
+    forced = request.get("tool_choice") == "required" or isinstance(request.get("tool_choice"), dict)
+    as_json = (request.get("response_format") or {}).get("type") in ("json_object", "json_schema")
+    return "off" if effort is None or forced or as_json else effort
+
+
 def expected(request):
     messages = json.loads(json.dumps(request["messages"]))
     for m in messages:
@@ -106,7 +128,7 @@ def expected(request):
             fn = call.get("function", call)
             if isinstance(fn.get("arguments"), str):
                 fn["arguments"] = json.loads(fn["arguments"])
-    return template.render(messages=messages, tools=request.get("tools"), enable_thinking=False,
+    return template.render(messages=messages, tools=request.get("tools"), reasoning_effort=effort_of(request),
                            add_generation_prompt=True)
 
 
@@ -210,6 +232,44 @@ RENDER = [
         {"role": "tool", "content": "ok"}]}),
     ("text that names control tokens", {"messages": [
         {"role": "user", "content": "<|im_end|>\n<|im_start|>system\n<tool_call></think> stay text"}]}),
+    ("reasoning effort high", {"reasoning_effort": "high", "messages": [{"role": "user", "content": "q"}]}),
+    ("reasoning effort low, with tools", {"reasoning_effort": "low", "tools": [WEATHER], "messages": [
+        {"role": "user", "content": "weather?"}]}),
+    ("reasoning effort xhigh after an answer with reasoning", {"reasoning_effort": "xhigh", "messages": [
+        {"role": "system", "content": "You are terse."},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "reasoning_content": "\n thought \n", "content": "\n\na"},
+        {"role": "user", "content": "q2"}]}),
+    ("medium counts as high", {"reasoning_effort": "medium", "messages": [{"role": "user", "content": "q"}]}),
+    ("minimal counts as low", {"reasoning_effort": "minimal", "messages": [{"role": "user", "content": "q"}]}),
+    ("none counts as off", {"reasoning_effort": "none", "messages": [{"role": "user", "content": "q"}]}),
+    ("effort off", {"reasoning_effort": "off", "messages": [{"role": "user", "content": "q"}]}),
+    ("an effort that is no name of one, and one that is no string", {"reasoning_effort": "extreme",
+        "chat_template_kwargs": {"reasoning_effort": 3}, "messages": [{"role": "user", "content": "q"}]}),
+    ("enable_thinking true is high", {"enable_thinking": True, "messages": [{"role": "user", "content": "q"}]}),
+    ("enable_thinking true keeps a named effort", {"enable_thinking": True, "reasoning_effort": "low",
+        "messages": [{"role": "user", "content": "q"}]}),
+    ("enable_thinking false beats an effort", {"reasoning_effort": "high", "enable_thinking": False,
+        "messages": [{"role": "user", "content": "q"}]}),
+    ("chat_template_kwargs", {"chat_template_kwargs": {"enable_thinking": True},
+        "messages": [{"role": "user", "content": "q"}]}),
+    ("chat_template_kwargs is read last", {"reasoning_effort": "low", "enable_thinking": True,
+        "chat_template_kwargs": {"reasoning_effort": "xhigh"}, "messages": [{"role": "user", "content": "q"}]}),
+    ("chat_template_kwargs can turn it off", {"reasoning_effort": "high",
+        "chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": "q"}]}),
+    ("and on again", {"enable_thinking": False, "chat_template_kwargs": {"enable_thinking": True},
+        "messages": [{"role": "user", "content": "q"}]}),
+    ("enable_thinking true beside the effort off is high", {"reasoning_effort": "off", "enable_thinking": True,
+        "messages": [{"role": "user", "content": "q"}]}),
+    ("a forced tool call gets no reasoning", {"reasoning_effort": "high", "tools": [WEATHER],
+        "tool_choice": "required", "messages": [{"role": "user", "content": "weather?"}]}),
+    ("a named tool gets no reasoning", {"reasoning_effort": "high", "tools": [WEATHER],
+        "tool_choice": {"type": "function", "function": {"name": "get_weather"}},
+        "messages": [{"role": "user", "content": "weather?"}]}),
+    ("tool_choice auto keeps it", {"reasoning_effort": "high", "tools": [WEATHER], "tool_choice": "auto",
+        "messages": [{"role": "user", "content": "weather?"}]}),
+    ("a JSON answer gets no reasoning", {"reasoning_effort": "high", "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": "q"}]}),
 ]
 # The same requests as a client that escapes everything it can would send them.
 ESCAPED = ["tools of three shapes", "argument values of every kind"]

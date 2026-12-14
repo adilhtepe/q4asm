@@ -142,6 +142,13 @@ Points worth knowing:
 - **`stop` and `tool_choice`** are handled in `chat.s`: the end of the content is held
   back while a stop string may begin in it, and a forbidden tool call is a token that
   `sample` may not choose ([D29](decisions.md#d29)).
+- **Reasoning** ([D83](decisions.md#d83)). The template names an effort in the system
+  line and opens the answer with `<think>`; with the effort `off`, the default here, it
+  closes the tag at once. `req_think` reads the effort of a request into `th_eff`,
+  `sys_line` and `gen_tail` write the two places of the prompt that depend on it, and
+  `tk_pre`, the first thing `take_token` calls, keeps the tokens up to `</think>` out
+  of the content: they lie before it in the same buffer (`ct_split` parts them) and
+  `flush_content` sends them under the key `fl_lit` names.
 - **`response_format`** is a reader of JSON in `gen.s` that the sampler asks about each
   token it would take ([D33](decisions.md#d33)); tool calls have a reader of the same
   kind, built from the tool list of the request (`tg_build`, `tg_feed`,
