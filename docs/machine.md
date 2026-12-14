@@ -260,6 +260,14 @@ tokens it keeps (up to four), and uses no processor time between requests.
   machine (`make check-ctx`, the unit stopped): 111,252 prompt tokens in 1,189 s, the
   answer at 32.9 tokens per second with drafts, a file of kept conversations of
   3.8 GB for that one conversation.
+- **Reasoning is there for a request that asks for it since build 35fdcd9**
+  ([D83](decisions.md#d83)); the framework asks for none: its requests carry `model`,
+  `messages`, `stream`, `stream_options`, `tools`, `tool_choice` and
+  `max_completion_tokens`, and its provider entry says `"reasoning": false`. Nothing
+  changes for it until that entry does. With reasoning the tokens of the reasoning
+  count against the 8,192 the framework allows an answer, and a client that does not
+  send the reasoning back with the answer has that answer processed again in the next
+  turn (175 tokens for an answer of 163 in the measurement of D83).
 - **The replay measurements name their conversations.** The directory of `-L` keeps
   growing, and `tools/replay.py` takes the shortest ends of a conversation it finds: give
   it a list file (`prep` writes it, the other modes read it), or the runs no longer
