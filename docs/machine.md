@@ -251,6 +251,15 @@ tokens it keeps (up to four), and uses no processor time between requests.
   found on this machine with the draft block and the list the unit names. The same
   build tokenizes long pieces without a break faster (65,000 letters in 190 ms, 643
   before); ordinary prompts are unchanged.
+- **The context holds 131,072 tokens since build 5baff3c** ([D82](decisions.md#d82)); it
+  held 98,304. The unit's file of kept conversations is read by the new build as it
+  is. The framework's provider entry for q4asm still names a window of 98,304
+  (`contextWindow` in `openclaw.json`), and the llama.cpp server that stands in for
+  this one runs with `-c 98304`: until both are raised, the framework compacts its
+  conversations where it did and nothing uses the wider window. T-CTX on this
+  machine (`make check-ctx`, the unit stopped): 111,252 prompt tokens in 1,189 s, the
+  answer at 32.9 tokens per second with drafts, a file of kept conversations of
+  3.8 GB for that one conversation.
 - **The replay measurements name their conversations.** The directory of `-L` keeps
   growing, and `tools/replay.py` takes the shortest ends of a conversation it finds: give
   it a list file (`prep` writes it, the other modes read it), or the runs no longer
