@@ -64,7 +64,7 @@ get slower.
 |---|---|---|
 | `-t <n>` | threads | 24 (one per core of the target server) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
-| `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off | 3 |
+| `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)); its values were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
@@ -78,13 +78,15 @@ get slower.
 `python3 tools/ids_text.py <model.gguf> <a.ids> [<from> [<to>]]` prints the text of saved
 token ids; with a second `.ids` file in place of the range it prints how many tokens the two
 prompts share and the text on both sides of where they part.
-`python3 tools/replay.py prep|run|sample|prompt <port> [<directory>]` sends the saved
+`python3 tools/replay.py prep|run|sample|prompt <port> [<directory> [<count> [<list>]]]` sends the saved
 requests that end a conversation to a test server again: `prep` to compute their state
 once into a `-k` file; then, on any build started with that file, `run` to time 200 new
 tokens in each of those contexts at temperature 0, `sample` the same with the sampling
 the requests ask for and the seeds 1 to 4 (it prints a hash of every answer, which must
 not differ between builds), and `prompt` to time a new message of 5,000 characters at
-the end of each conversation.
+the end of each conversation. The tool takes the `<count>` shortest conversation ends
+of the directory (3); a server that still saves requests there changes that choice, so
+`prep` writes the names it chose to `<list>` and the other modes read them from it.
 
 The draft block that Qwen updated on 2026-12-07 proposes better drafts than the one in the
 model files of that week: 6 to 7% more tokens per second on new text, the same on text

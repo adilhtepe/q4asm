@@ -3,19 +3,19 @@
 
     spec_check.py <q4asm> <split 1> <split 2> [-M <file of a draft block>] [-F <id list>]
 
-Greedy generation after a few raw prompts, without drafts (-s 0) and with up to 1, 2 and 3
-drafts per round: the token ids must be the same, and drafts must have been accepted (a
-run that drafted nothing would pass without testing anything).  `gen` ends with a checksum
-of the logits of one further token, which depend on all state the generation left; it must
-be the same too.  The last prompt is longer than 2051 tokens, where the block-sparse
-attention selects from pooled keys.
+Greedy generation after a few raw prompts, without drafts (-s 0), with up to 1, 2, 3 and 4
+drafts per round and with the adaptive thresholds (-s auto): the token ids must be the
+same, and drafts must have been accepted (a run that drafted nothing would pass without
+testing anything).  `gen` ends with a checksum of the logits of one further token, which
+depend on all state the generation left; it must be the same too.  The last prompt is
+longer than 2051 tokens, where the block-sparse attention selects from pooled keys.
 
 With -M, every prompt runs once more with the draft block of that file and 3 drafts per
 round: the token ids must be those of plain decoding, and the state that of the same block
 without drafts (the checksum covers the block's own keys, which another block changes).
 
 With -F, every prompt runs once more with the draft head on the rows of that id list (and
-the block of -M, if given) and 3 drafts per round: token ids and state as without drafts.
+the block of -M, if given) with -s 3, -s 4 and -s auto: token ids and state as without drafts.
 """
 import os
 import re
@@ -72,13 +72,13 @@ for text in PROMPTS:
         print("FAIL %r: %d tokens without drafts" % (text[:30], len(base)))
         bad += 1
         continue
-    for depth in (1, 2, 3):
+    for depth in (1, 2, 3, 4, "auto"):
         ids, (drafts, accepted) = run(depth, text)
         same = ids == base
         ok = same and accepted > 0
         first = next((i for i, (a, b) in enumerate(zip(ids, base)) if a != b), None)
         what = "the state differs" if first == N else "tokens differ from position %s" % first
-        print("%s %r -s %d: %d of %d drafts accepted%s" % (
+        print("%s %r -s %s: %d of %d drafts accepted%s" % (
             "PASS" if ok else "FAIL", text[:30], depth, accepted, drafts, "" if same else ", " + what))
         bad += 0 if ok else 1
     if mtp:
@@ -92,12 +92,13 @@ for text in PROMPTS:
         bad += 0 if ok else 1
     if ids_list:
         plain = run(0, text, mtp)[0] if mtp else base
-        ids, (drafts, accepted) = run(3, text, mtp + ids_list)
-        ok = ids[:N] == base[:N] and ids[N] == plain[N] and accepted > 0
-        print("%s %r -F -s 3: %d of %d drafts accepted%s" % (
-            "PASS" if ok else "FAIL", text[:30], accepted, drafts,
-            "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
-            if ids[N] == plain[N] else ", the state differs"))
-        bad += 0 if ok else 1
+        for depth in (3, 4, "auto"):
+            ids, (drafts, accepted) = run(depth, text, mtp + ids_list)
+            ok = ids[:N] == base[:N] and ids[N] == plain[N] and accepted > 0
+            print("%s %r -F -s %s: %d of %d drafts accepted%s" % (
+                "PASS" if ok else "FAIL", text[:30], depth, accepted, drafts,
+                "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
+                if ids[N] == plain[N] else ", the state differs"))
+            bad += 0 if ok else 1
 print("T-SPEC: %d failed" % bad)
 sys.exit(1 if bad else 0)

@@ -319,7 +319,11 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   memory and stored the same way ([D78](decisions.md#d78)); the pass that checks the
   drafts uses the output layer itself. A second draft is chained only when the first is at least
   0.95 probable ([D51](decisions.md#d51)), a third in the same way and only while at least
-  80% of the rounds' first drafts were right lately ([D42](decisions.md#d42)).
+  80% of the rounds' first drafts were right lately ([D42](decisions.md#d42)). With
+  `-s auto` these values are not fixed: before every round they are taken from one of
+  three sets (`policy_auto`), by that share of right first drafts, with up to eight
+  drafts a round where it is high, and the tokens an answer commits go to `mtp_follow`
+  as a prompt's do ([D81](decisions.md#d81)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such

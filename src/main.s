@@ -120,11 +120,21 @@ _start:
     cmp rbx, 4
     jb .Lusage
     mov rsi, [rbp+16]
-    call parse_u64
+    cmp dword ptr [rsi], 0x6f747561 # "-s auto": the drafting thresholds follow the running
+    jne 32f                         # acceptance (gen.s, policy_auto)
+    cmp byte ptr [rsi+4], 0
+    jne 32f
+    mov dword ptr [rip+sp_mode], 1
+    jmp 31f
+32: call parse_u64
     mov [rip+spec_on], rax
     test rax, rax
     jz 31f
-    cmp rax, 3                      # a batch of the token and its drafts holds at most 4
+    cmp rax, 4                      # -s 4: four drafts with thresholds of their own
+    jne 33f
+    call sp_four
+    jmp 31f
+33: cmp rax, 3
     jbe 30f
     mov eax, 3
 30: mov [rip+sp_depth], rax         # -s N: at most N drafts per round
@@ -1196,4 +1206,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 2, 0xcc                       # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+.skip 219, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

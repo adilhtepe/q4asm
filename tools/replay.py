@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Requests saved by the server (-L) sent again to a test server, for timings.
 
-    replay.py prep   <port> [<directory> [<count>]]  each chosen request with max_tokens 1
-    replay.py run    <port> [<directory> [<count>]]  the same with temperature 0 and 200
-                                                     new tokens
-    replay.py sample <port> [<directory> [<count>]]  with the sampling the request asks for
-                                                     (the server's defaults when it names
-                                                     none), 200 new tokens, once for each
-                                                     of the seeds 1 to 4
-    replay.py prompt <port> [<directory> [<count>]]  a new message of 5,000 characters (from
-                                                     docs/architecture.md) at the end of
-                                                     each conversation, one new token: a
-                                                     long prompt in a long context
+    replay.py prep   <port> [<directory> [<count> [<list>]]]  each chosen request with
+                                                     max_tokens 1
+    replay.py run    <port> [<directory> [<count> [<list>]]]  the same with temperature 0
+                                                     and 200 new tokens
+    replay.py sample <port> [<directory> [<count> [<list>]]]  with the sampling the request
+                                                     asks for (the server's defaults when it
+                                                     names none), 200 new tokens, once for
+                                                     each of the seeds 1 to 4
+    replay.py prompt <port> [<directory> [<count> [<list>]]]  a new message of 5,000
+                                                     characters (from docs/architecture.md)
+                                                     at the end of each conversation, one
+                                                     new token: a long prompt in a long
+                                                     context
 
 Chosen are the ends of the conversations in the directory (requests that no later request
-continues), the <count> shortest (default 3).  Start a test server with -k <file>, run
+continues), the <count> shortest (default 3).  A server that still saves requests to the
+directory changes that choice, and the state file then holds other conversations than the
+ones asked for: name a <list> file, which "prep" writes (the names of the chosen requests)
+and the other modes read in place of choosing.  Start a test server with -k <file>, run
 "prep" once and end the server: the file then holds the state of the conversations, and
 any build started with the same -k file answers the other modes from the cache, in a
 minute.  Kill that server instead of ending it, so that the file stays as it is.  Prints
@@ -39,6 +44,13 @@ ids = [struct.unpack("<%dI" % (os.path.getsize(f) // 4), open(f, "rb").read()) f
 ends = [i for i, p in enumerate(ids)
         if not any(len(q) > len(p) and q[:len(p) - 8] == p[:len(p) - 8] for q in ids[i + 1:])]
 chosen = sorted(ends, key=lambda i: len(ids[i]))[:count]
+listed = sys.argv[5] if len(sys.argv) > 5 else None
+if listed and mode != "prep":
+    names = open(listed).read().split()
+    chosen = [files.index(os.path.join(where, name)) for name in names]
+elif listed:
+    with open(listed, "w") as f:
+        f.write("".join(os.path.basename(files[i]) + "\n" for i in chosen))
 text = ""
 if mode == "prompt":
     here = os.path.dirname(os.path.abspath(__file__))

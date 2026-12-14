@@ -3,9 +3,11 @@
 
 usage: tok_check.py <q4asm> <build/ref> <model file 1>
 """
+import random
 import subprocess
 import sys
 
+rng = random.Random(123)
 TEXTS = [
     "The capital of France is",
     "Merhaba dünya! Bugün hava çok güzel, değil mi? Şişli'de ığdır ağacı gördüm.",
@@ -35,6 +37,12 @@ TEXTS = [
     "".join("abcdefghijklmnopqrstuvwxyz"[(i * i * 7 + i // 3) % 26] for i in range(6000)),
     "".join(w for i in range(400) for w in ("international", "ization", "Straße", "ğüşiöç", "tokenizer", "Unbroken")[i % 6:i % 6 + 1]),
     "".join(chr(0x4e00 + (i * 37) % 2000) for i in range(2500)),
+    # Sparse merges, groups of eight, scalar tails and the long-piece boundary.
+    " ".join("".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=n))
+             for n in range(23, 97) for _ in range(4)),
+    "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=16384)),
+    " ".join("a" * n + "bc" * (65 - n) for n in range(1, 65)),
+    "x" * 65536,
     "x" * 70000 + " tail",
 ]
 
@@ -43,8 +51,8 @@ def main():
     q4asm, ref, model = sys.argv[1:4]
     bad = 0
     for i, t in enumerate(TEXTS):
-        a = subprocess.run([q4asm, "-t", "1", "tokenize", t, model], capture_output=True, text=True).stdout.split()
-        b = subprocess.run([ref, model, "tokens", t], capture_output=True, text=True).stdout.split()
+        a = subprocess.run([q4asm, "-t", "1", "tokenize", t, model], capture_output=True, text=True, check=True).stdout.split()
+        b = subprocess.run([ref, model, "tokens", t], capture_output=True, text=True, check=True).stdout.split()
         if a != b:
             bad += 1
             print(f"FAIL text {i}: {t[:50]!r}\n  q4asm {a[:40]}\n  ref   {b[:40]}")

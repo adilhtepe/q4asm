@@ -2414,3 +2414,117 @@ was still reading after two minutes, and files it took without a word (among the
 token strings, written past the end of the 64 MB pool without a fault). What is left: a file
 made to collide in the hash tables can still make the loading slow; it cannot make the
 program write outside the memory it asked for.
+
+<a id="d81"></a>**D81 - The thresholds of the drafts can follow how often drafts are right: `-s auto` (2026-12-14).**
+The draft head's drafts are taken or left by fixed values ([D42](#d42), [D51](#d51)): a
+first draft from 0.55 probability, a further one from 0.45 after one of at least 0.95, at
+most three a round, a third only while 80% of the rounds' first drafts were right. D51 and
+[D79](#d79) found that other fixed values gain on one text what they lose on another. A
+second working session of the same day proposed to let the values follow the text, a
+fourth draft, and a faster merge loop for the tokenizer. Its work was read line by line,
+built again in this repository under the layout rule, and measured again here. Adopted:
+
+- **`-s auto`.** Before every round the values are taken from one of three sets
+  (`policy_auto` in `gen.s`), chosen by the running share of rounds whose first draft was
+  right (`sp_ema`):
+
+  | Share of right first drafts | First draft from | Further draft from | after one of at least | Third and later from a share of | After a round not all accepted: after one of at least | Most drafts |
+  |---|---|---|---|---|---|---|
+  | below 0.70 | 0.65 | 0.58 | 0.90 | 0.62 | 0.95 | 4 |
+  | 0.70 to 0.84 | 0.50 | 0.50 | 0.78 | 0.55 | 0.82 | 8 |
+  | 0.84 and more | 0.54 | 0.50 | 0.72 | 0.55 | 0.74 | 8 |
+
+  Where drafts are mostly right the engine drafts from a lower probability and deeper;
+  where they are not, a draft must be more probable than the default asks. The share
+  starts at 0.8 with every generation, so that a request does not inherit the set of the
+  one before. The tokens that are committed go to `mtp_follow` as a prompt's do
+  ([D57](#d57)): the head then holds the rows of what the answer itself wrote.
+- **`-s 4`.** Fixed values: up to four drafts (the first from 0.72, a further one from 0.68
+  after one of at least 0.90, the third and fourth from a share of 0.65), and a new copy
+  that starts with two drafts (2, 5, 11, 15 a round) instead of four.
+- **A further draft after a round that was not all accepted** (`sp_retry`), when the draft
+  before it is probable enough. The default stays "none" (D42); `-s 4` sets 0.95, the sets
+  of `-s auto` as in the table.
+- **The tokenizer.** For a piece of 32 symbols or more the lowest rank is found eight
+  pairs at a time, the merge pass copies eight symbols at a time where none of their
+  pairs has that rank, and the pass that ranks the pairs again skips seven pairs where
+  eight symbols did not change. Shorter pieces take the path they took.
+
+The default stays `-s 3`: both are options. Not taken from the proposal: a longer list of
+head rows for Turkish (not measured here, and slower on code by its own numbers); a
+kernel for the draft head that takes four rows a step (1%, inside the spread of its own
+measurement); and the new copy of two drafts under `-s auto`. With it the long
+conversations at temperature 0 took 7,889 to 7,915 ms against 7,538 with the default
+(4.6% slower), with four 7,494 (0.6% faster): the finding of D79 again, a short copy
+takes the place of a longer one that would have been right.
+
+Speculative decoding still changes no token. T-SPEC runs every prompt with `-s 4` and
+`-s auto` too, also with `-F`: token ids and the state after the answer as without drafts.
+The sampled replays gave the same answers with every option, and `make check` passes.
+
+Layout. The proposal's build had moved the kernels by 384 and 423 bytes and `.rodata` by
+184 to 216. In this build every function that runs during a request sits a multiple of
+256 bytes from where it was measured, and `.rodata`, `.data` and `.bss` have not moved:
+pads in `gen.s`, `main.s` and `tok.s`, and the table of the sets and `sp_four` in `.text`
+behind the sampler. Five functions of `main.s` that run once at start moved by 807 bytes.
+The new build with the default options against the build before (the standard workloads,
+three rounds, medians in million cycles): the prompt 86,330 against 86,497, 100 tokens
+after it 98,935 against 99,285, drafted code 11,971 against 12,032, plain decoding 24,910
+against 25,032; a new message at the end of the long conversations 47,081 ms against
+47,364 (means of three rounds); a prompt of 17,325 tokens through the server 179.1 s
+against 179.0 (96.8 tokens/s; another session's tests ran beside both). The same sets in
+the proposal's own build took 37,530 ms on the sampled long replay below (median of six
+rounds the same morning, the default beside it 38,527), in this build 36,353 with the
+same drafts (1,191 accepted of 1,639).
+
+Measured (2026-12-14, 24 threads, `-M -F -P` as the service runs, the new build with the
+default and with `-s auto` in turn, the order turning). The five requests: a fresh server
+each start, three starts, the server's own timers (all tokens of an answer over the time
+from the end of the prompt), medians; another session's tests held one or two cores
+during these starts, so the speeds are a little below a quiet server's:
+
+| | default | `-s auto` | |
+|---|---|---|---|
+| A 430-token file written again (400 tokens) | 5,606 ms, 71.4 tokens/s | 5,542 ms, 72.2 | -1.1% |
+| New code (220 tokens) | 5,968 ms, 36.9 | 5,481 ms, 40.1 | -8.2% |
+| Turkish prose (220) | 7,463 ms, 29.5 | 7,292 ms, 30.2 | -2.3% |
+| A request close to an earlier answer (220) | 5,148 ms, 42.7 | 5,032 ms, 43.7 | -2.3% |
+| English prose (220) | 7,382 ms, 29.8 | 7,433 ms, 29.6 | +0.7% (means +0.6%) |
+| The same five asked again | 72 to 77 tokens/s | 73 to 78 | -1.4% to +0.3% |
+| Three conversations of 65,000 to 72,000 tokens, the framework's sampling, 1,510 tokens (four rounds) | 38,348 ms, 39.4 | 36,353 ms, 41.5 | -5.2% |
+| The same at temperature 0, 324 tokens (three rounds) | 7,522 ms, 43.1 | 7,414 ms, 43.7 | -1.4% |
+| Three conversations of 33, 222 and 1,309 tokens, sampling, 1,619 tokens (three rounds) | 41,346 ms | 41,040 ms | -0.7% |
+
+One of the three default runs of new code took 7,412 ms beside 5,939 and 5,968; the
+English runs were 7,391, 7,382 and 7,380 against 7,433, 7,389 and 7,473. `-s 4`,
+measured in the proposal's build against the default: new code 5,463 and 5,522 ms against
+5,765 and 5,889, Turkish 7,224 and 7,310 against 7,288 and 7,329, the short conversations
+2.5% faster, the long ones not (38,464 ms against 38,360): an option for short contexts.
+
+By the rule of this work, no other workload worse by more than 0.5%, the English request
+stands against `-s auto` as the option of the service, and the conversations of the
+service, 5.2% faster, stand for it. The service keeps the default until that is decided
+or a set is found that loses nothing on English prose.
+
+The numbers of the five requests in earlier decisions came from the client
+(`tests/bench_requests.py`): the tokens after the first over the time after the first
+token. That leaves the first round of an answer out, and with `-s auto` the first round
+carries more drafts (the first token reaches the client 20 to 65 ms later, the server's
+prompt times being the same). In one start measured both ways the client gave 72.8, 37.5
+and 30.2 tokens/s for the default where the server's timers gave 72.2, 37.3 and 30.0, and
+73.6, 40.6 and 30.7 for `-s auto` where they gave 71.7, 40.4 and 30.4: by the client the
+file written again was 1.1% faster with `-s auto`, by the server 0.8% slower. The
+script's header now says so; tables from here on use the server's timers.
+
+The tokenizer gives the same ids from both builds on 13 texts; T-TOK has four more long
+pieces (32 texts). The whole program, start to exit, medians of five: 100,000 characters
+of the project's documents 70.7 ms against 70.3; 16,000 letters without a space 81.0
+against 141.7; 65,000 such letters 189.8 against 643.0; 6,000 CJK characters 75.8 against
+108.0.
+
+Two things beside it. The replay tool chose "the three shortest ends of a conversation" in
+the directory the service saves to, and 1,336 requests later those were three short
+prompts, not the long conversations its state file held: `prep` now writes the names it
+chose to a list file and the other modes read them from it. And 48 threads were tried
+again, on a prompt of 2,700 tokens: 123,265 million cycles against 87,081 (three rounds,
+41% slower; 13% on a batch of 32 earlier, [plan.md](plan.md)).

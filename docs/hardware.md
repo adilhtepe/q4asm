@@ -191,7 +191,8 @@ different sockets.
 ## What follows from the cores
 
 - **One thread per core.** The two hardware threads of a core share its caches and its
-  memory requests; 48 threads were 13% slower than 24.
+  memory requests; 48 threads were 13% slower than 24 on a batch of 32 tokens and 41%
+  slower on a prompt of 2,700 ([D81](decisions.md#d81)).
 - **Threads are raw `clone` threads that spin before they sleep.** A product lasts tens of
   microseconds to a few milliseconds and there are about 490 of them per pass, so workers
   wait for the next one in a `pause` loop and go to sleep (futex) only after a long idle

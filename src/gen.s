@@ -18,6 +18,7 @@
 .equ CK_PIN, 62                     # bit of a checkpoint's age: pinned, it does not give way (ck_pin)
 .equ CK_END, 61                     # bit of a checkpoint's age: taken at the end of a prompt
 .equ PIN_NEAR, 1024                 # a pin this close before a new one serves both
+.equ POL_SIZE, 24                   # bytes of a profile of policy_auto
 
 .section fdata,"aw",@progbits       # per fiber, see fiber.s: the settings of a request
 .balign 8
@@ -35,13 +36,18 @@ jc_end1:    .quad -1                # the tokens that end an answer: allowed whe
 jc_end2:    .quad -1
 jc_spec:    .quad -1                # ids from here on are special tokens: never part of the object
 .globl sp_depth, sp_chain
-sp_depth:   .quad 3                 # most drafts per round (1 .. 3)
+sp_depth:   .quad 3                 # most drafts per round (1 .. 3; -s 4: 4; -s auto: up to 8)
 sp_chain:   .float 0.95             # a further draft only after one at least this probable
 sp_min:     .float 0.55             # a first draft below this probability is dropped
 sp_min2:    .float 0.45             # a further draft below this probability is left out
 sp_low:     .float 0.40             # running acceptance below this pauses drafting
 sp_ema:     .float 0.8              # running share of rounds whose first draft was right
-sp_hi:      .float 0.80             # a third draft only from this share on
+sp_hi:      .float 0.80             # a third and later draft only from this share on
+sp_retry:   .float 2.0              # after a round that was not all accepted: a further draft only
+                                    # after one at least this probable (above 1: none, D42)
+.globl sp_mode
+sp_mode:    .long 0                 # 1: the values above follow sp_ema round by round (-s auto, D81)
+sp_copy:    .long 4                 # drafts of a new copy
 
 .section .rodata
 .balign 4
@@ -1279,25 +1285,36 @@ cp_fill:
     jmp 1b
 2:  ret
 
-# Start of a generation: nothing sampled ahead.
+# Start of a generation: nothing sampled ahead.  With -s auto the running acceptance
+# starts again, so that a request does not inherit the profile of the one before.
 gen_begin:
-    mov qword ptr [rip+cp_src], -1
+    cmp dword ptr [rip+sp_mode], 0
+    je 1f
+    mov dword ptr [rip+sp_ema], 0x3f4ccccd  # 0.8
+    mov qword ptr [rip+sp_ok], 0
+    mov qword ptr [rip+sp_cool], 0
+1:  mov qword ptr [rip+cp_src], -1
     mov qword ptr [rip+pend_x], -1
     mov qword ptr [rip+oq_n], 0
     mov qword ptr [rip+oq_i], 0
     ret
+.skip 215, 0xcc                     # (D81) keeps gen_next a multiple of 256 bytes from where it was measured
 
 # The next token of the sequence -> rax; -1 when the context is full.  rdi = first end
 # token id, rsi = second end token id: an end token is returned without being processed.
 # With spec_on, drafts are verified together with the token.  Drafts of the MTP block: up
-# to sp_depth of them, a further one only when the last round accepted all its drafts, the
-# draft before it is at least sp_chain probable and it is itself at least sp_min2 probable.
+# to sp_depth of them, a further one only when the draft before it is at least sp_chain
+# probable and it is itself at least sp_min2 probable; when the last round did not accept
+# all its drafts, the draft before it must also be at least sp_retry probable (by default
+# that is never).  With sp_mode these values are taken from policy_auto before every
+# round, by the running share of rounds whose first draft was right, and the tokens that
+# are committed go to mtp_follow, as a prompt's do.
 # Expected tokens: when the caller has put tokens it expects into ext_ids and the token is
 # the first of them, the others (up to 15) are the drafts of the round.
 # Copy drafts: when the last four tokens occurred before in the sequence and the MTP
-# block's draft is the token that followed them there, the 4 tokens that followed are the
-# drafts; while every draft of a round is accepted the copy goes on with 9 and then 15 a
-# round.
+# block's draft is the token that followed them there, the sp_copy (4) tokens that
+# followed are the drafts; while every draft of a round is accepted the copy goes on with
+# twice as many and one, at most 15 a round.
 # Each draft the target's own sample agrees with is a token that cost no pass of its own;
 # the tokens are those of plain sampling, because a batch computes each position exactly
 # as a single pass does.  Clobbers all caller-saved registers.
@@ -1412,14 +1429,43 @@ gen_next:
     lea rsi, [rsi+rcx*4-4]
     mov ecx, 1
     call corp_add
-    mov rax, rbx
+    cmp dword ptr [rip+sp_mode], 0
+    je 31f
+    mov rax, [rip+seq_n]            # the draft head follows the answer too
+    lea rdi, [rip+seq]
+    lea rdi, [rdi+rax*4-4]
+    mov esi, 1
+    call mtp_follow
+31: mov rax, rbx
     jmp 9f
 4:  mov rax, [rip+seq_n]            # the batch is built in place: token, then drafts
     lea rbp, [rip+seq]
     lea rbp, [rbp+rax*4]
     mov [rbp], ebx
     xor r12d, r12d                  # drafts made
-    mov edi, ebx
+    cmp dword ptr [rip+sp_mode], 0
+    je 41f
+    lea rsi, [rip+policy_auto+8]    # the profile of this round, by the running acceptance
+    vmovss xmm0, [rip+sp_ema]
+    vucomiss xmm0, [rip+policy_auto]
+    jb 40f
+    add rsi, POL_SIZE
+    vucomiss xmm0, [rip+policy_auto+4]
+    jb 40f
+    add rsi, POL_SIZE
+40: mov eax, [rsi]
+    mov [rip+sp_min], eax
+    mov eax, [rsi+4]
+    mov [rip+sp_min2], eax
+    mov eax, [rsi+8]
+    mov [rip+sp_chain], eax
+    mov eax, [rsi+12]
+    mov [rip+sp_hi], eax
+    mov eax, [rsi+16]
+    mov [rip+sp_retry], eax
+    mov eax, [rsi+20]
+    mov [rip+sp_depth], rax
+41: mov edi, ebx
     mov rax, [rip+rng]              # the drafts are drawn with the random numbers the
     mov [rip+sp_rng], rax           # target will use at their positions: close
 5:  mov rsi, r12                    # distributions then give the same token
@@ -1455,7 +1501,7 @@ gen_next:
     mov qword ptr [rip+cp_corp], 1
 504:mov [rip+cp_base], rax
     mov rdi, rax
-    mov ecx, 4
+    mov ecx, [rip+sp_copy]
     call cp_fill
     test rax, rax
     jz 500f
@@ -1480,14 +1526,16 @@ gen_next:
     inc qword ptr [rip+sp_drafts]
     cmp r12, [rip+sp_depth]
     jae 6f
-    cmp r12, 2                      # a third draft only while first drafts are mostly right
-    jb 52f
+    cmp r12, 2                      # a third and later draft only while first drafts are
+    jb 52f                          # mostly right
     vmovss xmm1, [rip+sp_ema]
     vucomiss xmm1, [rip+sp_hi]
     jb 6f
-52: cmp qword ptr [rip+sp_ok], 0    # only on a run of accepted drafts
-    je 6f
-    vucomiss xmm0, [rip+sp_chain]
+52: cmp qword ptr [rip+sp_ok], 0    # after a round that was not all accepted: only after a
+    jne 53f                         # draft at least sp_retry probable
+    vucomiss xmm0, [rip+sp_retry]
+    jb 6f
+53: vucomiss xmm0, [rip+sp_chain]
     jb 6f
     mov edi, eax
     jmp 5b
@@ -1557,7 +1605,12 @@ gen_next:
     call mtp_commit
     lea rax, [r13+1]
     add [rip+seq_n], rax
-    mov rax, rbx
+    cmp dword ptr [rip+sp_mode], 0
+    je 83f
+    mov rdi, rbp                    # the draft head follows what was accepted, not what
+    mov rsi, rax                    # was only drafted
+    call mtp_follow
+83: mov rax, rbx
 9:  pop r15
     pop r14
     pop r13
@@ -1565,6 +1618,7 @@ gen_next:
     pop rbp
     pop rbx
     ret
+.skip 77, 0xcc                      # (D81) keeps the code after gen_next a multiple of 256 bytes from where it was measured
 
 # Next token from cur_logits: top-k, top-p, min-p, temperature, then a random draw (the
 # order of llama.cpp); the largest logit when the temperature is not positive.
@@ -2849,4 +2903,32 @@ sample_from:
 fb_0f:  .fill 16, 1, 0x0f           # for the scan by first bytes in sample_from; here, not in
 fb_07:  .fill 16, 1, 0x07           # .rodata, so that nothing there moves
 fb_bit: .byte 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-.skip 25, 0xcc                      # keeps the code of the files after this one a multiple of 128 bytes from where it was measured
+
+# -s 4: up to four drafts a round, a further one after a round that was not all accepted
+# when the draft before it is at least 0.95 probable, a new copy with two drafts (D81).
+# Call once, before the fibers are made.  Keeps all registers.
+.globl sp_four
+sp_four:
+    mov qword ptr [rip+sp_depth], 4
+    mov dword ptr [rip+sp_min], 0x3f3851ec      # 0.72
+    mov dword ptr [rip+sp_min2], 0x3f2e147b     # 0.68
+    mov dword ptr [rip+sp_chain], 0x3f666666    # 0.90
+    mov dword ptr [rip+sp_hi], 0x3f266666       # 0.65
+    mov dword ptr [rip+sp_retry], 0x3f733333    # 0.95
+    mov dword ptr [rip+sp_copy], 2
+    ret
+
+# -s auto (D81): the two shares of rounds with a right first draft at which the profile
+# changes, then the three profiles from the lowest share up.  A profile: sp_min, sp_min2,
+# sp_chain, sp_hi, sp_retry, sp_depth.  The values were measured on the server the engine
+# was written for, with the draft block and the head list it runs with there.  Here, not
+# in .rodata, so that nothing there moves.
+policy_auto:
+    .float 0.70, 0.84
+    .float 0.65, 0.58, 0.90, 0.62, 0.95
+    .long 4
+    .float 0.50, 0.50, 0.78, 0.55, 0.82
+    .long 8
+    .float 0.54, 0.50, 0.72, 0.55, 0.74
+    .long 8
+.skip 129, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

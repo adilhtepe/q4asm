@@ -2,28 +2,37 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D79), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D81), and those
 files own the numbers.
 
 ## Where it stands
 
 ![Generation speed: q4asm and llama.cpp](img/speed.svg)
 
-| | llama.cpp server | q4asm |
-|---|---|---|
-| A 430-token file written again with one name changed | 23.3 tokens/s | 70.8 |
-| New code | 16.3 | 38.5 |
-| Turkish prose | 15.4 | 30.4 |
-| A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 37.9 |
-| A request asked again | | 74 to 79 |
-| Prompt processing | 32 to 46 | 70 to 104 |
-| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D75](decisions.md#d75)) | | 173 s (100 tokens/s) |
-| Plain decoding, no drafts | | 22 passes/s |
+| | llama.cpp server | q4asm | q4asm `-s auto` ([D81](decisions.md#d81)) |
+|---|---|---|---|
+| A 430-token file written again with one name changed | 23.3 tokens/s | 71.4 | 72.2 |
+| New code | 16.3 | 36.9 | 40.1 |
+| Turkish prose | 15.4 | 29.5 | 30.2 |
+| English prose | | 29.8 | 29.6 |
+| A task the server did before, in a new conversation ([D32](decisions.md#d32)) | | 42.7 | 43.7 |
+| A request asked again | | 72 to 77 | 73 to 78 |
+| The next answer in a conversation of 65,000 to 72,000 tokens ([D56](decisions.md#d56)) | | 43.1 (39.4 with the framework's sampling) | 43.7 (41.5) |
+| Prompt processing | 32 to 46 | 72 to 104 | |
+| A prompt of 17,327 tokens ([D61](decisions.md#d61), [D66](decisions.md#d66), [D68](decisions.md#d68) to [D75](decisions.md#d75)) | | 173 s (100 tokens/s) | |
+| Plain decoding, no drafts | | 22 passes/s | |
+
+The q4asm columns are the server's own timers, all tokens of an answer over the time
+from the end of the prompt, measured on 2026-12-14 with another session's tests on one
+or two cores (earlier versions of this table held the client's figure, which leaves
+the first round of an answer out and is up to 1% higher). With `-s auto` the drafting
+thresholds follow the text.
 
 Generation speed depends on the text. Text that repeats its context (an edit, a file
 written again, a quotation) is verified many tokens at a time and runs at 45 tokens per
-second and more. New text runs at 28 to 35, and at 38 when the server generated similar
-text before, in any conversation ([D32](decisions.md#d32)).
+second and more. New text runs at 30 (prose) to 37 (code), to 40 with `-s auto`, and
+at 43 when the server generated similar text before, in any conversation
+([D32](decisions.md#d32)).
 
 ## The limit is the memory bus
 
@@ -33,11 +42,15 @@ One pass reads 2.9 GB of weights. A program that does nothing but read memory, w
 threads placed as the engine places them, gets 91.5 GB/s out of this server. So:
 
 - 31 passes a second is the bound for plain decoding. The engine makes 22.
-- With drafts, a pass yields about 1.3 tokens of new text, which puts the bound near 41
-  tokens per second. The engine makes 28 to 35.
-- The goal of 40 tokens per second is therefore the ceiling of this server for
-  new text with these weights, not a reachable speed; it is passed where text repeats its
-  context.
+- Every token beyond one a pass is a draft that was right. When this bound was first
+  worked out a pass yielded about 1.3 tokens of new text, which put it near 41 tokens
+  per second ([D20](decisions.md#d20)). It moves with the drafts: a better draft block
+  ([D39](decisions.md#d39)), a head that knows the conversation's tokens
+  ([D41](decisions.md#d41), [D57](decisions.md#d57)) and thresholds that follow the text
+  ([D81](decisions.md#d81)) made more of them right.
+- The goal of 40 tokens per second is reached on new code with `-s auto` (40.1) and
+  passed where text repeats its context. Prose, where fewer drafts are right, runs at
+  30.
 
 **The arithmetic of one token is free.** With the multiply instructions of the Q8_0 kernel
 replaced by plain loads, a 26 MB product runs at 84.7 GB/s; the real kernel runs at 84 GB/s
@@ -310,6 +323,20 @@ In the order they were made, each kept only after the same checks passed:
     are accepted hardly change, the text not at all. Drafted code 1.2% faster, with the
     model's own draft block 2.0%; Turkish unchanged, where the coarser rows lose two of
     85 accepted drafts.
+48. **Thresholds for the drafts that follow the text** ([D81](decisions.md#d81)). Fixed
+    thresholds gain on one text what they lose on another; the table below holds such
+    attempts. With `-s auto` the engine takes them from one of three sets before
+    every round, by the share of recent rounds whose first draft was right: where
+    drafts are mostly right it drafts from a lower probability and up to eight deep,
+    where they are not a draft must be more probable than the default asks. The draft
+    head follows the tokens of the answer as it follows the prompt's. New code 8.2%
+    faster (40.1 tokens a second), Turkish and a task done before 2.3%, the file
+    written again 1.1%; the next answer of a long conversation 1.4% at temperature 0
+    (43.7) and 5.2% with the framework's sampling (41.5). English prose is 0.6%
+    slower, so it is an option and not the default. The text is the same, token for
+    token. The tokenizer, in the same step, merges pieces of 32 symbols and more eight
+    symbols at a time: 65,000 letters without a space in 190 ms where they took 643,
+    ordinary text unchanged.
 
 ## What did not help
 
@@ -319,7 +346,7 @@ They are listed because the reasons are more useful than the attempts.
 | Tried | Result | Why |
 |---|---|---|
 | 2 MB pages for the weights | 70% slower | the kernel placed them all on one socket |
-| 48 threads | 13% slower | two hardware threads share a core's caches and requests |
+| 48 threads | 13% slower on a batch of 32, 41% on a prompt of 2,700 tokens ([D81](decisions.md#d81)) | two hardware threads share a core's caches and requests |
 | Helper threads on the sibling hardware threads that only prefetch | 52% slower | 24 more threads watching the job word cost more than any fetch gains |
 | Finer chunks, per-socket counters, no stealing between sockets | within 0.5% | the bus is the limit, not the hand-out |
 | Fewer rows of the output layer for drafts | nothing | the draft head is already cheap |
@@ -343,6 +370,7 @@ They are listed because the reasons are more useful than the attempts.
 | A first draft only from 0.70 probability instead of 0.55, after the 4-bit draft head ([D79](decisions.md#d79)) | the standard workloads up to 1% faster, the server's requests and long conversations unchanged | as in D51: what a threshold gains on one text it loses on another |
 | Copies from any of the last eight places of the four tokens whose next token is the draft head's ([D79](decisions.md#d79)) | temperature 0 0.6% faster, the framework's sampling 1.6% slower | under sampling the older places are wrong more often |
 | A new copy only one draft longer than the last copy round accepted ([D79](decisions.md#d79)) | long conversations 4.6 to 4.8% slower | a short copy takes the place of the draft head's drafts and of a longer copy that would have been right |
+| A new copy of two drafts instead of four, with `-s auto` ([D81](decisions.md#d81)) | long conversations at temperature 0 4.6% slower than the default thresholds; with four 0.6% faster | the same: the short copy is taken where the longer one would have been right |
 | Copies only after six matching tokens instead of four ([D79](decisions.md#d79)) | the server's requests and long conversations unchanged | the tokens before the four rarely decide |
 | The draft step's search for the most likely token as a vector search ([D79](decisions.md#d79)) | 0.17% | the search and the sum of the probabilities are 0.5% of generation together |
 | The scales of Q8_0 rows between their values instead of at the start of the row, in a test program ([D79](decisions.md#d79)) | the same 91 to 92 GB/s | the bus is the limit either way |

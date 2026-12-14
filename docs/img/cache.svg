@@ -29,7 +29,7 @@
 <text x="500" y="268" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">Slices 1024 bytes apart fall into 32 of the 512 sets of L2:</text>
 <text x="500" y="287" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   attention gathers them into one block first.</text>
 <text x="500" y="310" font-size="12.5" fill="#1f2937" text-anchor="start" font-weight="normal">Two hardware threads of a core share its caches:</text>
-<text x="500" y="329" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   one thread per core is faster than two (48 threads: 13% slower).</text>
+<text x="500" y="329" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">   one thread per core is faster than two (48 threads: 13 to 41% slower).</text>
 <text x="40" y="372" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">A pass reads 2.9 GB of weights, a hundred times the L3 cache of a socket: nearly every byte comes from memory,</text>
 <text x="40" y="390" font-size="12.5" fill="#6b7280" text-anchor="start" font-weight="normal">so the design goal is one sentence: keep all eight memory channels busy all the time, and waste none of what they deliver.</text>
 </svg>

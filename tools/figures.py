@@ -95,30 +95,31 @@ def overview():
 def speed():
     s = Svg(960, 400, "Generation speed: q4asm and llama.cpp")
     s.text(30, 36, "Generation speed on the same server, tokens per second", 17, INK, "start", "600")
-    rows = [("A file written again with one change", 23.3, 70.8),
-            ("New code", 16.3, 38.5),
-            ("Turkish prose", 15.4, 30.4)]
+    rows = [("A file written again with one change", 23.3, 71.4, 72.2),
+            ("New code", 16.3, 36.9, 40.1),
+            ("Turkish prose", 15.4, 29.5, 30.2)]
     x0, x1 = 300, 900
 
     def sx(v):
-        return x0 + (x1 - x0) * v / 70
-    for v in range(0, 71, 10):
+        return x0 + (x1 - x0) * v / 80
+    for v in range(0, 81, 10):
         s.line(sx(v), 62, sx(v), 300, LINE, False, None, 1)
         s.text(sx(v), 318, str(v), 12, MUTED, "middle")
-    for i, (name, a, b) in enumerate(rows):
+    for i, (name, a, b, c) in enumerate(rows):
         y = 78 + i * 76
         s.text(x0 - 14, y + 30, name, 13.5, INK, "end")
         s.rect(x0, y, sx(a) - x0, 22, GREY, rx=3)
         s.text(sx(a) + 8, y + 16, f"{a:.1f}", 13, MUTED)
         s.rect(x0, y + 26, sx(b) - x0, 22, BLUE, rx=3)
-        s.text(sx(b) + 8, y + 42, f"{b:.1f}", 13, INK, "start", "600")
+        s.rect(sx(b), y + 26, sx(c) - sx(b), 22, TINT[BLUE], BLUE, 3, 1)
+        s.text(sx(c) + 8, y + 42, f"{b:.1f} to {c:.1f}", 13, INK, "start", "600")
     s.line(sx(41), 56, sx(41), 300, RED, False, "5 4")
-    s.text(sx(41) - 8, 66, "what the memory bus allows for new text: 41", 12, RED, "end")
+    s.text(sx(41) - 8, 66, "the memory bus at 1.3 tokens a pass: 41", 12, RED, "end")
     s.rect(300, 340, 14, 14, GREY, rx=2)
     s.text(320, 352, "llama.cpp server (with its own speculative decoding)", 12.5, MUTED)
     s.rect(640, 340, 14, 14, BLUE, rx=2)
-    s.text(660, 352, "q4asm", 12.5, MUTED)
-    s.text(30, 382, "Three requests through the HTTP endpoint, temperature 0, 24 threads. llama.cpp measured 2026-12-07, q4asm 2026-12-12.", 12, MUTED)
+    s.text(660, 352, "q4asm; the lighter part with -s auto", 12.5, MUTED)
+    s.text(30, 382, "Three requests through the HTTP endpoint, temperature 0, 24 threads. llama.cpp measured 2026-12-07, q4asm 2026-12-14.", 12, MUTED)
     s.save("speed")
 
 
@@ -255,15 +256,16 @@ def steps():
             ("the delta rule of a batch in quarters of heads", 28.9, 33.4),
             ("a further draft only after one at least 0.95 probable", 29.1, 33.4),
             ("the lookup tables in memory, the state placed at start", 29.3, 33.4),
-            ("kernels by the step, one state version, a 4-bit draft head", 30.4, 38.5)]
+            ("kernels by the step, one state version, a 4-bit draft head", 30.4, 38.5),
+            ("thresholds for the drafts that follow the text, -s auto", 30.7, 40.6)]
     bottom = 62 + len(rows) * 35
     s = Svg(960, bottom + 58, "How the speed was reached")
     s.text(30, 36, "How the speed was reached: generation of new text, tokens per second", 17, INK, "start", "600")
     x0, x1 = 430, 900
 
     def sx(v):
-        return x0 + (x1 - x0) * v / 40
-    for v in range(0, 41, 5):
+        return x0 + (x1 - x0) * v / 45
+    for v in range(0, 46, 5):
         s.line(sx(v), 56, sx(v), bottom - 2, LINE, False, None, 1)
         s.text(sx(v), bottom + 16, str(v), 12, MUTED, "middle")
     for i, (name, lo, hi) in enumerate(rows):
@@ -275,7 +277,7 @@ def steps():
             s.text(sx(hi) + 8, y + 18, f"{lo:g} to {hi:g}", 12.5, INK)
         else:
             s.text(sx(hi) + 8, y + 18, f"{hi:g}", 12.5, INK)
-    s.text(30, bottom + 42, "Each row is a state of the engine that passed the same checks. Ranges: prose to code. Source: docs/plan.md.", 12, MUTED)
+    s.text(30, bottom + 42, "Each row is a state of the engine that passed the same checks. Ranges: prose to code, timed at the client. Source: docs/plan.md.", 12, MUTED)
     s.save("steps")
 
 
@@ -294,7 +296,7 @@ def cache():
              "Slices 1024 bytes apart fall into 32 of the 512 sets of L2:",
              "   attention gathers them into one block first.",
              "Two hardware threads of a core share its caches:",
-             "   one thread per core is faster than two (48 threads: 13% slower)."]
+             "   one thread per core is faster than two (48 threads: 13 to 41% slower)."]
     y = 184
     for i, n in enumerate(notes):
         s.text(500, y, n, 12.5, INK if i % 2 == 0 else MUTED)

@@ -25,16 +25,20 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 
 ![Generation speed: q4asm and llama.cpp](docs/img/speed.svg)
 
-| Request (generation, tokens per second) | llama.cpp server | q4asm |
-|---|---|---|
-| A 430-token file written again with one name changed | 23.3 | 70.8 |
-| New code | 16.3 | 38.5 |
-| Turkish prose | 15.4 | 30.4 |
-| A task the server did before, in a new conversation | | 38.2 |
-| The next answer in a conversation of 65,000 to 72,000 tokens | | 41.5 |
-| Prompt processing | 32 to 46 | 70 to 104 |
+| Request (generation, tokens per second) | llama.cpp server | q4asm | q4asm `-s auto` |
+|---|---|---|---|
+| A 430-token file written again with one name changed | 23.3 | 71.4 | 72.2 |
+| New code | 16.3 | 36.9 | 40.1 |
+| Turkish prose | 15.4 | 29.5 | 30.2 |
+| English prose | | 29.8 | 29.6 |
+| A task the server did before, in a new conversation | | 42.7 | 43.7 |
+| The next answer in a conversation of 65,000 to 72,000 tokens | | 43.1 | 43.7 |
+| Prompt processing | 32 to 46 | 72 to 104 | |
 
-Same machine, 24 threads, temperature 0, through the HTTP endpoint. With `-P` (the lookup
+Same machine, 24 threads, temperature 0, through the HTTP endpoint. The q4asm columns
+are the server's own timers: all tokens of an answer over the time from the end of the
+prompt (2026-12-14). With `-s auto` the drafting thresholds follow the text
+([D81](docs/decisions.md#d81)). With `-P` (the lookup
 tables in memory) text the server never saw runs at these speeds too; without it the
 first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
@@ -48,11 +52,11 @@ most likely token about as often as llama.cpp agrees with itself (95.6% and 96.9
 against plain decoding by the test suite.
 
 **The ceiling.** One pass of the model reads 2.9 GB of weights, and the memory of this
-server delivers 91.5 GB/s. That allows 31 passes a second and, with drafts, about 41
-tokens per second of new text if the arithmetic cost nothing. The 40 tokens per second
-I asked for are reached and passed where text repeats its context (edits, files
-written again) or what the server generated before, not on text that is new in both
-senses. [docs/performance.md](docs/performance.md) tells that
+server delivers 91.5 GB/s. That allows 31 passes a second if the arithmetic cost
+nothing, and every token beyond one a pass is a draft that was right. The 40 tokens per
+second I asked for are reached on new code with `-s auto` and passed where text repeats
+its context (edits, files written again) or what the server generated before; prose,
+where fewer drafts are right, runs at 30. [docs/performance.md](docs/performance.md) tells that
 story with its measurements.
 
 ## How it works
@@ -90,7 +94,8 @@ machine would need.
 ### Several tokens for one read of the weights
 
 Since the memory bus is the limit, the way to more tokens per second is more tokens per
-pass. After every pass the draft head proposes the next token or two; the following pass
+pass. After every pass the draft head proposes the next tokens (up to three, up to eight
+with `-s auto` while its drafts are mostly right); the following pass
 verifies them together with the real token, and every correct draft is a token that cost
 no read of its own. When the model is repeating text that is already in its context, up
 to 15 tokens are verified in one pass. The model's own choice decides at every position,
@@ -161,7 +166,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D80) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D81) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

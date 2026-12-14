@@ -658,6 +658,21 @@ bpe_piece:
 4:  lea rdi, [rip+sym_rank]         # the lowest rank among the pairs
     mov eax, -1
     xor ecx, ecx
+    cmp rbp, 32
+    jb 5f
+    vpcmpeqd xmm0, xmm0, xmm0
+.Lmin8:
+    vpminud xmm0, xmm0, [rdi+rcx*4]
+    vpminud xmm0, xmm0, [rdi+rcx*4+16]
+    add rcx, 8
+    lea r8, [rcx+8]
+    cmp r8, rbp                     # the last symbol has no rank
+    jb .Lmin8
+    vpshufd xmm1, xmm0, 0x4e
+    vpminud xmm0, xmm0, xmm1
+    vpshufd xmm1, xmm0, 0xb1
+    vpminud xmm0, xmm0, xmm1
+    vmovd eax, xmm0
 5:  lea r8, [rcx+1]
     cmp r8, rbp
     jae 6f
@@ -677,8 +692,39 @@ bpe_piece:
     lea r9, [rip+sym_new]
     xor ecx, ecx
     xor ebx, ebx
-7:  cmp rcx, rbp
+    xor r10d, r10d
+    cmp rbp, 32
+    jb .Lscalar
+    lea r10, [rbp-8]                # rcx below this has eight valid pairs
+    vmovd xmm0, eax
+    vpshufd xmm0, xmm0, 0
+7:  cmp rcx, r10
+    jae .Lscalar
+    vmovdqu xmm1, [rsi+rcx*4]
+    vmovdqu xmm2, [rsi+rcx*4+16]
+    vpcmpeqd xmm3, xmm0, xmm1
+    vpcmpeqd xmm4, xmm0, xmm2
+    vpor xmm3, xmm3, xmm4
+    vptest xmm3, xmm3
+    jnz .Lone
+    # Before the first merge, offsets and ranks are already in place.
+    cmp rcx, rbx
+    je .Lclear8
+    vmovdqu xmm3, [rdi+rcx*4]
+    vmovdqu xmm4, [rdi+rcx*4+16]
+    vmovdqu [rsi+rbx*4], xmm1
+    vmovdqu [rsi+rbx*4+16], xmm2
+    vmovdqu [rdi+rbx*4], xmm3
+    vmovdqu [rdi+rbx*4+16], xmm4
+.Lclear8:
+    mov qword ptr [r9+rbx], 0
+    add rcx, 8
+    add rbx, 8
+    jmp 7b
+.Lscalar:
+    cmp rcx, rbp
     jae 8f
+.Lone:
     mov edx, [rdi+rcx*4]
     mov [rdi+rbx*4], edx
     lea r8, [rcx+1]
@@ -704,6 +750,14 @@ bpe_piece:
     cmp rax, rbp
     jae 4b
     lea r9, [rip+sym_new]
+    lea rax, [rbx+8]
+    cmp rax, rbp
+    ja .Lcheck_pair
+    cmp qword ptr [r9+rbx], 0
+    jne .Lcheck_pair
+    add rbx, 7                      # eight unchanged symbols cover seven pairs
+    jmp 81b
+.Lcheck_pair:
     mov al, [r9+rbx]
     or al, [r9+rbx+1]
     jz 82f
@@ -772,6 +826,7 @@ bpe_piece:
     sub ecx, edx
     sub edx, eax
     jmp mrg_rank
+.skip 55, 0xcc                      # (D81) keeps the code after it a multiple of 256 bytes from where it was measured
 
 # Encode plain text (no special tokens are recognized in it).
 # rsi = text, rdx = length, rdi = destination (u32 ids), rcx = room (ids).
