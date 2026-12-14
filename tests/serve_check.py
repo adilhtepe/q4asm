@@ -618,8 +618,8 @@ if HOSTILE:
         if not up:
             break
 
-    # A message as long as the context: the answer must be an error, not a crash.
-    big = json.dumps({"messages": [{"role": "user", "content": "word " * 120000}], "max_tokens": 1}).encode()
+    # A message longer than the context (131,072 tokens): the answer must be an error, not a crash.
+    big = json.dumps({"messages": [{"role": "user", "content": "word " * 140000}], "max_tokens": 1}).encode()
     st = status_of(raw(body(big), timeout=600))
     up = alive()
     case("hostile: prompt longer than the context", st in (400, 413) and up, "status %d" % st)

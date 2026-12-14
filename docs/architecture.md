@@ -350,7 +350,7 @@ looked up in the request once a call ([D64](decisions.md#d64)).
 | Private copy of the lookup tables (`-P`) | 10.5 GB | where memory is free; pages of the file that the copy brought into the page cache are given back |
 | Workspace of a token | about 1.7 MB, one per position of a batch | main thread's socket |
 | State sets | 17 sets of about 66 MB | written by the threads that update them |
-| Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 98,304 tokens |
+| Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 131,072 tokens ([D82](decisions.md#d82)) |
 | Checkpoints | 16 copies of a state set | allocated at start |
 | Kept sequences | up to 4; each its attention caches (22 KB per token) and its checkpoints (up to 1 GB) | address space at start, memory as they are used |
 

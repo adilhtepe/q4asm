@@ -179,7 +179,7 @@ d_logits:   .asciz "logits"
 
 e_missing:  .asciz ": q4asm: the model has no such tensor, the engine needs it\n"
 e_shape:    .asciz "q4asm: token_embd / output do not have the shape this engine is built for\n"
-e_ctx:      .asciz "q4asm: the context is limited to 98304 tokens\n"
+e_ctx:      .asciz "q4asm: the context is capped at 131072 tokens\n"
 e_ktype:    .asciz "q4asm: a tensor of a type that is not supported\n"
 e_tok:      .asciz "q4asm: token id is outside the vocabulary\n"
 e_route:    .asciz "q4asm: the expert file is too short or names an expert above 255\n"

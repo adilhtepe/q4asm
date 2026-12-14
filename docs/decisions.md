@@ -2528,3 +2528,50 @@ prompts, not the long conversations its state file held: `prep` now writes the n
 chose to a list file and the other modes read them from it. And 48 threads were tried
 again, on a prompt of 2,700 tokens: 123,265 million cycles against 87,081 (three rounds,
 41% slower; 13% on a batch of 32 earlier, [plan.md](plan.md)).
+
+<a id="d82"></a>**D82 - The context holds 131,072 tokens (2026-12-14).** The limit was 98,304, the
+value the llama.cpp server of the machine ran with when the engine was begun. The
+framework compacts a conversation at 84% of the window it is told, so the longest prompt
+of the service so far was 82,582 tokens and none was refused; a wider window lets a
+conversation run longer before it is compacted. It was decided to raise it to 131,072.
+
+What the limit sizes: the address space of the attention caches (K and V of the eleven
+full-attention blocks, 1 KB a position each, and their pooled keys; memory is used as a
+conversation grows, about 22 KB a token, 2.9 GB for one that fills the window), the
+scores of the pools for a batch (33.5 MB), the table of committed ids, and the places of
+kept conversations. Nothing in the arithmetic depends on it: where the code was read for
+this change (the caches, the selection of the pools, the kept conversations) positions
+and pools are 32-bit numbers, and 131,072 positions need the 17 bits that 98,304 needed.
+The one constant is `MAX_CTX` in `defs.inc`; the code keeps its size (the immediates
+were 32 bits wide before), `.bss` grows by 32 pages, and no function moves.
+
+The file of kept conversations ([D25](#d25)) carried the limit and the size of the caches
+at that limit in its header, and a build refused a file whose header differed from its
+own, though the file holds every conversation by its own length and depends on neither.
+With the new limit the service would have read nothing at its start and processed its
+long conversations again, twelve minutes for one of 70,000 tokens. The two header fields
+now always hold the numbers they held (`KEEP_CTX`, `KEEP_CTXB`), so every build reads the
+file of every build; a build with the old limit refuses a conversation longer than its
+limit, as it did.
+
+T-SRV sent a prompt of 120,000 tokens as "longer than the context"; it sends 140,000 now.
+A new test, T-CTX (`make check-ctx`, `tests/ctx_check.py`), goes behind the old limit: the
+project's documents with a code word in the first lines and another behind position
+98,304, and the question for both. Measured on this build with the service's options
+(`-M -F -P`): 111,252 prompt tokens in 1,189 s (93.5 tokens/s over the whole
+prompt), the answer names both words at 32.9 tokens/s; the server, ended and started
+again with `-s 0`, takes 111,104 tokens from the file (3.8 GB) and gives the same
+answer token for token, at 19.7 tokens/s; a prompt of about 160,000 tokens gets status
+400 and the server goes on. The test takes about 25 minutes and is not part of
+`make check`.
+
+Against the build before (D81), the standard workloads, three rounds, medians in million
+cycles: the prompt 86,017 against 86,076, 100 tokens after it 98,660 against 98,889,
+drafted code 11,877 against 11,995, plain decoding 24,872 against 24,976, the states the
+same. The sampled replay of the long conversations, read from a state file that a build
+with the old limit wrote, gives the same twelve answers with both builds. `make check`
+passes.
+
+Clients that are told the window must be told the new one (`contextWindow` in the
+framework's provider entry, [usage.md](usage.md)), and a server that stands in for this
+one must take prompts as long.

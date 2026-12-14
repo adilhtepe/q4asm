@@ -36,7 +36,7 @@ this provider under `models.providers` of `openclaw.json` and name
       "baseUrl": "http://127.0.0.1:8189/v1", "api": "openai-completions", "apiKey": "none",
       "timeoutSeconds": 1800,
       "models": [{"id": "qwen4-35b-a3b", "name": "Qwen4 35B-A3B on q4asm", "reasoning": false,
-                  "input": ["text"], "contextWindow": 98304, "maxTokens": 8192,
+                  "input": ["text"], "contextWindow": 131072, "maxTokens": 8192,
                   "compat": {"supportsTools": true, "toolSchemaProfile": "llamacpp"}}]
     }
 
@@ -124,8 +124,9 @@ kept conversations stays valid. Another list can be made from other texts with
 
 ## Limits
 
-- Context 98304 tokens. The memory for the attention caches grows with the context
-  (about 22 KB per token).
+- Context 131,072 tokens ([D82](decisions.md#d82)). The memory for the attention caches
+  grows with the context (about 22 KB per token, 2.9 GB for a conversation that fills
+  it).
 - A request is at most 16 MiB, its prompt at most 4 MiB of text ([D15](decisions.md#d15)).
   Errors: 400 (not a valid JSON object, no `messages` array, prompt too long), 411 (POST
   without `Content-Length`), 413 (too large), 404.

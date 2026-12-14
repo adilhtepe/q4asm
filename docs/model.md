@@ -15,7 +15,7 @@ every sum and a reference to the line of llama.cpp it was read from, is
 | Blocks | 40, and one more for drafts |
 | Vocabulary | 248,320 tokens |
 | Experts per block | 256, of which a token uses 8, plus one shared expert |
-| Context | block-sparse beyond 2051 tokens; q4asm allows 98,304 |
+| Context | block-sparse beyond 2051 tokens; q4asm allows 131,072 |
 | Weight formats in the file | Q8_0 (most matrices), Q4_K and Q5_K (experts), Q6_K (output layer), IQ4_NL (embedding tables), F32 and BF16 (small tensors) |
 
 The name says 35 billion parameters with about 3 billion active per token: of the 256

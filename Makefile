@@ -92,7 +92,11 @@ check-two: q4asm need-model
 # one scratch file is sparse, 11.5 GB on paper).
 check-gguf: q4asm
 	python3 tests/gguf_check.py ./q4asm build/gguf-tmp
+# T-CTX: a conversation beyond 98,304 tokens, the limit before D82.  About 25 minutes, so
+# not part of `make check`.  Starts its own server.
+check-ctx: q4asm need-model
+	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
 check: check-gguf check-tok check-chat check-fwd check-batch check-two check-spec check-srv
 clean:
 	rm -rf build q4asm
-.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check
+.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-ctx check

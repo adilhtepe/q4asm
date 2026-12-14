@@ -663,6 +663,8 @@ park_load:
 # the checkpoint tables and the committed state, the checkpoints in use, the caches of
 # its positions, each as it lies in memory (see PK_IDS).
 .equ KEEP_VER, 1                    # to be raised when a state means something else than before
+.equ KEEP_CTX, 98304                # header fields 16 and 40: the context limit and the bytes of the
+.equ KEEP_CTXB, 11*(2*KEEP_CTX*1024 + (KEEP_CTX/4)*512) # caches at that limit when the format was made
 .section .rodata
 keep_magic: .ascii "q4kept01"
 keep_sfx:   .asciz ".tmp"
@@ -716,11 +718,12 @@ keep_head:
     mov rax, [rip+keep_magic]
     mov [rdi], rax
     mov qword ptr [rdi+8], KEEP_VER
-    mov qword ptr [rdi+16], MAX_CTX
-    mov qword ptr [rdi+24], N_CK
-    mov rax, [rip+state_size]
+    mov qword ptr [rdi+16], KEEP_CTX    # the file depends on no context limit: the two numbers
+    mov qword ptr [rdi+24], N_CK        # files have carried stay, so that every build reads
+    mov rax, [rip+state_size]           # every build's file (D82)
     mov [rdi+32], rax
-    mov rax, [rip+ctx_size]
+    mov eax, KEEP_CTXB
+    .byte 0x66, 0x90                    # as long as the load it replaces
     mov [rdi+40], rax
     mov rax, [rip+gguf_id]
     mov [rdi+48], rax

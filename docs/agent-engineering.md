@@ -90,7 +90,9 @@ reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
 `make check` runs T-GGUF, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC and T-SRV and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
-T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md).
+T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
+(`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
+the context limit or anything sized by it changes.
 
 Reference data: `tests/ref.cpp` built against the libraries of a llama.cpp tree that
 implements the architecture (`make build/ref`, the tree is `W` of the Makefile) produces token ids, logits and every named intermediate tensor for a token list;

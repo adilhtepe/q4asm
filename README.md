@@ -166,7 +166,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D81) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D82) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 
@@ -193,7 +193,7 @@ against plain decoding, the server, including about 45 malformed or hostile requ
 
 The engine does what it was built for and runs as a service on its target server;
 [docs/plan.md](docs/plan.md) lists the milestones and what is still open. By design it serves one model on one
-machine, two requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 98,304 tokens. Details: [docs/usage.md](docs/usage.md#limits).
+machine, two requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 131,072 tokens. Details: [docs/usage.md](docs/usage.md#limits).
 
 ## How it was built
 
