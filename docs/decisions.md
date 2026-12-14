@@ -2503,8 +2503,10 @@ measured in the proposal's build against the default: new code 5,463 and 5,522 m
 
 By the rule of this work, no other workload worse by more than 0.5%, the English request
 stands against `-s auto` as the option of the service, and the conversations of the
-service, 5.2% faster, stand for it. The service keeps the default until that is decided
-or a set is found that loses nothing on English prose.
+service, 5.2% faster, stand for it. It was decided the same day to run the service with
+`-s auto`: its conversations are what the service is for, and the loss is 0.6% on one
+request of five. The default of the engine stays `-s 3`, and a set that loses nothing
+on English prose is still to be looked for.
 
 The numbers of the five requests in earlier decisions came from the client
 (`tests/bench_requests.py`): the tokens after the first over the time after the first
