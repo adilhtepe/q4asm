@@ -14,6 +14,8 @@ ExecStart=/home/claude/.local/lib/q4asm/q4asm -k /home/claude/.local/state/q4asm
 # list, Turkish among them (docs/usage.md, options).
 # -L saves every chat request and the token ids of its prompt to that directory (which
 # must exist, mode 0700); nothing deletes the files.
+# Optional, before -k: -s auto lets the drafting thresholds follow the text (D81; not used
+# here yet, see docs/machine.md).
 # -P keeps the two lookup tables (10.5 GB) in memory: on this server's filesystem a row
 # read from the file costs most of a millisecond (docs/machine.md).
 TimeoutStartSec=180
