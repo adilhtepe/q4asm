@@ -38,6 +38,7 @@ jc_spec:    .quad -1                # ids from here on are special tokens: never
 .globl sp_depth, sp_chain
 sp_depth:   .quad 3                 # most drafts per round (1 .. 3; -s 4: 4; -s auto: up to 8)
 sp_chain:   .float 0.95             # a further draft only after one at least this probable
+                                    # (-s gain: gn_cp, the mark of a round that follows an earlier place)
 sp_min:     .float 0.55             # a first draft below this probability is dropped
 sp_min2:    .float 0.45             # a further draft below this probability is left out
 sp_low:     .float 0.40             # running acceptance below this pauses drafting
@@ -45,8 +46,10 @@ sp_ema:     .float 0.8              # running share of rounds whose first draft 
 sp_hi:      .float 0.80             # a third and later draft only from this share on
 sp_retry:   .float 2.0              # after a round that was not all accepted: a further draft only
                                     # after one at least this probable (above 1: none, D42)
-.globl sp_mode
+                                    # (-s gain: gn_q, the share of the chain so far)
+.globl sp_mode, sp_low
 sp_mode:    .long 0                 # 1: the values above follow sp_ema round by round (-s auto, D81)
+                                    # 2: the rule behind policy_auto decides the drafts (-s gain, D84)
 sp_copy:    .long 4                 # drafts of a new copy
 
 .section .rodata
@@ -134,6 +137,16 @@ feed_hook: .space 8                 # called before every batch of gen_feed, see
 jc_st: .space 56                    # state of the JSON reader after the tokens sampled so far
 .balign 8
 jc_chk: .space 8                    # sample_from asks jc_ok about every token it would take
+gn_at:   .space 8                   # -s gain: seq_n where the round after a checked round that held
+                                    # starts, or -1 (none: gen_begin sets that)
+gn_from: .space 8                   # -s gain: seq_n at the start of the checked round
+gn_run:  .space 8                   # -s gain: tokens the copy has held for
+gn_pl:   .space 8                   # -s gain: the place (in the sequence) of the next round's first draft if the copy
+                                    # goes on
+gn_k:    .space 8                   # -s gain: drafts that followed the place before the chain left it
+gn_d:    .space 8                   # -s gain: of 256: the doubt in copy rounds (of the sequence) without draft steps
+                                    # (kept from request to request: it is what the copies so far were worth)
+         .space 4096-48             # (a page with them: what stands behind moves by a page, D84)
 .bss
 .balign 64
 .globl seq, seq_n, cur_logits, spec_on, sp_drafts, sp_accepts
@@ -1289,19 +1302,46 @@ cp_fill:
 2:  ret
 
 # Start of a generation: nothing sampled ahead.  With -s auto the running acceptance
-# starts again, so that a request does not inherit the profile of the one before.
+# starts again, so that a request does not inherit the profile of the one before; with
+# -s gain no copy is counted on from the request before (the doubt gn_d stays).
 gen_begin:
     cmp dword ptr [rip+sp_mode], 0
     je 1f
     mov dword ptr [rip+sp_ema], 0x3f4ccccd  # 0.8
     mov qword ptr [rip+sp_ok], 0
     mov qword ptr [rip+sp_cool], 0
+    mov qword ptr [rip+gn_at], -1
+    mov qword ptr [rip+gn_run], 0
 1:  mov qword ptr [rip+cp_src], -1
     mov qword ptr [rip+pend_x], -1
     mov qword ptr [rip+oq_n], 0
     mov qword ptr [rip+oq_i], 0
     ret
-.skip 215, 0xcc                     # (D81) keeps gen_next a multiple of 256 bytes from where it was measured
+# In place of the call of ng_find at 50 of gen_next (ebx = the round's token, r13d = the first
+# draft).  -s gain: ng_tab has the latest place of four tokens, and where a text has the same
+# four at several places a new lookup would leave the copy a checked round has just followed.
+# So when the round starts where a checked round that held ended (gn_at), and the copy went on
+# through the round's token and goes on with the first draft, the round follows from that
+# round's place (gn_pl): on to 504.  Otherwise, and with the other options, ng_find.
+# (It stands in the pad of D81, so that nothing else moves.)
+gn_find:
+    cmp dword ptr [rip+sp_mode], 2
+    jne 9f
+    mov rax, [rip+seq_n]
+    cmp rax, [rip+gn_at]
+    jne 9f
+    mov rax, [rip+gn_pl]            # a place of the sequence: gn_80 notes no other
+    cmp rax, [rip+seq_n]
+    jae 9f
+    lea rcx, [rip+seq]
+    cmp [rcx+rax*4-4], ebx
+    jne 9f
+    cmp [rcx+rax*4], r13d
+    jne 9f
+    add rsp, 8                      # not back to 50 (cp_corp is 0 from there)
+    jmp .Lgn_504
+9:  jmp ng_find
+.skip 119, 0xcc                     # (D81) keeps gen_next a multiple of 256 bytes from where it was measured
 
 # The next token of the sequence -> rax; -1 when the context is full.  rdi = first end
 # token id, rsi = second end token id: an end token is returned without being processed.
@@ -1312,9 +1352,14 @@ gen_begin:
 # that is never).  With sp_mode these values are taken from policy_auto before every
 # round, by the running share of rounds whose first draft was right, and the tokens that
 # are committed go to mtp_follow, as a prompt's do.
+# With sp_mode 2 (-s gain) the rule behind policy_auto decides the drafts instead: gn_504
+# (for a place of the sequence; for one of the corpus it returns) and gn_hook, called at
+# 504 and 501, and gn_find, called at 50, when it has the copy's own place, drop their
+# return address and go on at the .Lgn_ labels below; gn_cpr and gn_80 return.
 # Expected tokens: when the caller has put tokens it expects into ext_ids and the token is
 # the first of them, the others (up to 15) are the drafts of the round.
-# Copy drafts: when the last four tokens occurred before in the sequence and the MTP
+# Copy drafts: when the last four tokens occurred before in the sequence (or, if not there,
+# in the corpus of what was generated before) and the MTP
 # block's draft is the token that followed them there, the sp_copy (4) tokens that
 # followed are the drafts; while every draft of a round is accepted the copy goes on with
 # twice as many and one, at most 15 a round.
@@ -1414,6 +1459,7 @@ gen_next:
 21: cmp qword ptr [rip+sp_cool], 0  # drafts kept failing: a pause without them
     je 4f
     dec qword ptr [rip+sp_cool]
+.Lgn_plain:                         # (gn_hook: no draft is worth its position)
 3:  sub rsp, 16                     # plain: process the token.  Not through feed_hook:
     mov [rsp], ebx                  # a token that is handed out must be in the sequence,
     mov rax, [rip+feed_hook]        # and the draft above may have used the workspace the
@@ -1471,6 +1517,7 @@ gen_next:
 41: mov edi, ebx
     mov rax, [rip+rng]              # the drafts are drawn with the random numbers the
     mov [rip+sp_rng], rax           # target will use at their positions: close
+.Lgn_step:                          # (gn_hook: a further draft step, edi = the draft before it)
 5:  mov rsi, r12                    # distributions then give the same token
     call mtp_draft
     vmovss [rip+sp_p], xmm0
@@ -1489,7 +1536,7 @@ gen_next:
     jnz 501f
     mov r13d, eax                   # the first draft: does a copy start with it?
     mov qword ptr [rip+cp_corp], 0
-    call ng_find
+    call gn_find                    # ng_find; -s gain may go on to 504 from there
     test rax, rax
     jz 503f
     lea rcx, [rip+seq]
@@ -1502,7 +1549,9 @@ gen_next:
     cmp [rcx+rax*4], r13d
     jne 500f
     mov qword ptr [rip+cp_corp], 1
-504:mov [rip+cp_base], rax
+.Lgn_504:                           # (gn_find: the round follows the copy of the round before)
+504:call gn_504                     # mov [rip+cp_base], rax; -s gain: on to 500 from there (sequence places)
+    .byte 0x66, 0x90
     mov rdi, rax
     mov ecx, [rip+sp_copy]
     call cp_fill
@@ -1512,8 +1561,10 @@ gen_next:
     add [rip+sp_drafts], rax
     mov qword ptr [rip+cp_round], 1
     jmp 60f
+.Lgn_500:                           # (gn_504: the head drafts the round of a copy)
 500:mov eax, r13d
-501:vmovss xmm0, [rip+sp_p]
+501:call gn_hook                    # vmovss xmm0, [rip+sp_p]; -s gain goes its own way from there
+    .byte 0x0f, 0x1f, 0x00
     test r12, r12
     jnz 502f
     vucomiss xmm0, [rip+sp_min]     # a flat first draft is not worth a wider pass
@@ -1521,6 +1572,7 @@ gen_next:
     jmp 51f
 502:vucomiss xmm0, [rip+sp_min2]    # nor is a flat further one: the round goes on with
     jae 51f                         # the drafts before it
+.Lgn_excl:                          # (gn_hook: the pass without the draft computed last)
     lea rdi, [r12+1]
     call mtp_draft_end
     jmp 60f
@@ -1542,6 +1594,7 @@ gen_next:
     jb 6f
     mov edi, eax
     jmp 5b
+.Lgn_pass:                          # (gn_hook: the pass with the drafts so far)
 6:  mov rdi, r12
     call mtp_draft_end
 60: mov rdi, rbp
@@ -1575,7 +1628,8 @@ gen_next:
     mov qword ptr [rip+cur_logits], 0
 8:  cmp qword ptr [rip+ext_round], 0
     jne 82f
-    cmp qword ptr [rip+cp_round], 0
+    call gn_cpr                     # cmp qword ptr [rip+cp_round], 0; and for -s gain
+    .byte 0x0f, 0x1f, 0x00
     je 80f
     cmp r13, r12                    # a copy goes on while all of its drafts are accepted
     jne 82f
@@ -1584,10 +1638,8 @@ gen_next:
     mov [rip+cp_src], rax
     mov [rip+cp_len], r12
     jmp 82f
-80: xor eax, eax
-    cmp r13, r12
-    sete al
-    mov [rip+sp_ok], rax
+80: call gn_80                      # the four instructions that set sp_ok, and what -s gain notes
+    .byte 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00   # (fills their place)
     vmovss xmm0, [rip+sp_ema]       # running share of rounds whose first draft was right
     vmulss xmm0, xmm0, [rip+g_09]
     test r13, r13
@@ -2934,4 +2986,190 @@ policy_auto:
     .long 8
     .float 0.54, 0.50, 0.72, 0.55, 0.74
     .long 8
-.skip 129, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+# -s gain (D84).  A draft joins the round while the share of chains like the one up to it
+# that are right, times what a token costs on average, is at least what its position adds
+# to the pass; a further step is computed while that can still be expected.  The draft
+# head's own probability is too sure of itself (of drafts it gives 0.90 to 0.95, 76% are
+# right as first drafts and 65% as second), so the share comes from a table by the depth
+# and the probability, counted on 32 prompts with eight drafts at every position, at
+# temperature 0 and with the default sampling (16,552 positions).  The costs are those
+# measured on the server: a pass with 0 .. 8 drafts 124, 150.5, 177, 216, 256, 288, 332,
+# 369, 414 million cycles, a draft step 6.2, a token worth 80, and three of four further
+# drafts right.
+# A copy of a place in the sequence (found at 50) is not taken as it stands (one of what
+# was written before, the corpus, found at 503, is: asked again, a request is a copy from
+# its fourth token on, and there the draft head leaves it about three rounds in four,
+# D84): the head drafts the round, a draft that
+# is the earlier place's token counts as right with at least gn_same, and while the two
+# agree the round goes on to 15 drafts.  Once the copy has held for GN_TOK tokens over
+# such rounds, the next round copies without draft steps as the other options do, as long
+# as gn_d says that such rounds paid lately: a whole one halves it, one the copy ended in
+# moves it a quarter of the way to 256.  A round behind a checked round that held follows
+# from that round's place while the round's token and the first draft are what stands
+# there (gn_find, behind gen_begin), not from the latest place of its last four tokens.
+# The state (gn_at .. gn_d) is the fiber's: two requests at once have one each.  (gn_ is
+# this rule here; model.s has a gn_tab and gn_dims of its own.)
+# gn_hook: in place of the load of sp_p at 501 of gen_next: eax = the draft, r12 = drafts
+# so far.
+.equ GN_MAGIC, 0x43504721           # gn_cp: the round follows an earlier place (+1: it did until the
+                                    # chain left it); no probability in sp_chain has these bits
+.equ GN_DOUBT, 77                   # of 256: copies go on without draft steps while gn_d is at most this
+.equ GN_TOK, 16                     # tokens a copy has to hold for before it goes on without draft steps
+gn_hook:
+    vmovss xmm0, [rip+sp_p]
+    cmp dword ptr [rip+sp_mode], 2
+    je 1f
+    ret
+1:  add rsp, 8                      # not back to 501
+    lea rdx, [rip+gn_edge]
+    xor ecx, ecx
+2:  vucomiss xmm0, [rdx+rcx*4]
+    jb 3f
+    inc ecx
+    cmp ecx, 12
+    jb 2b
+3:  mov rdx, r12                    # the table's row: depth 1, 2, 3, 4 and more
+    cmp rdx, 3
+    jbe 4f
+    mov edx, 3
+4:  imul edx, edx, 13
+    add edx, ecx
+    lea rcx, [rip+gn_cal]
+    vmovss xmm1, [rcx+rdx*4]        # the share of such drafts that are right
+    cmp dword ptr [rip+gn_cp], GN_MAGIC
+    jne 45f
+    mov rdx, [rip+cp_base]          # an earlier place is followed: has it the same token here?
+    add rdx, r12
+    lea rcx, [rip+seq]
+    cmp rdx, [rip+seq_n]
+    jae 44f
+    cmp [rcx+rdx*4], eax
+    jne 44f
+    vmaxss xmm1, xmm1, [rip+gn_same]
+    jmp 45f
+44: mov dword ptr [rip+gn_cp], GN_MAGIC+1   # no: the chain goes on by itself;
+    mov [rip+gn_k], r12             # the place was followed for r12 drafts
+45: test r12, r12
+    jz 5f
+    vmulss xmm1, xmm1, [rip+gn_q]   # and of the chain up to it
+5:  lea rcx, [rip+gn_tau]
+    vucomiss xmm1, [rcx+r12*4]
+    jae 6f
+    test r12, r12                   # not worth its position
+    jz .Lgn_plain
+    jmp .Lgn_excl
+6:  vmovss [rip+gn_q], xmm1
+    mov [rbp+r12*4+4], eax
+    inc r12
+    inc qword ptr [rip+sp_drafts]
+    cmp r12, 15
+    jae .Lgn_pass
+    cmp dword ptr [rip+gn_cp], GN_MAGIC
+    je 7f                           # while the earlier place agrees, the next step is worth it
+    cmp r12, 8                      # (to 15 drafts, as a copy has; by itself a chain has 8)
+    jae .Lgn_pass
+    lea rcx, [rip+gn_sig]
+    vucomiss xmm1, [rcx+r12*4-4]
+    jb .Lgn_pass
+7:  mov edi, eax
+    jmp .Lgn_step
+gn_504:                             # in place of the store at 504: rax = the earlier place
+    mov [rip+cp_base], rax
+    cmp dword ptr [rip+sp_mode], 2
+    je 1f
+0:  ret
+1:  cmp qword ptr [rip+cp_corp], 0  # what was written before is copied as the other options copy
+    jne 0b
+    mov dword ptr [rip+gn_cp], GN_MAGIC
+    mov rcx, [rip+seq_n]
+    mov [rip+gn_from], rcx
+    cmp rcx, [rip+gn_at]
+    jne 3f
+    cmp rax, [rip+gn_pl]            # right behind a checked round that held: from the next place?
+    je 2f
+3:  call gn_end                     # no: the count starts anew
+2:  add rsp, 8
+    jmp .Lgn_500
+gn_80:                              # in place of the four instructions at 80
+    xor eax, eax
+    cmp r13, r12
+    sete al
+    mov [rip+sp_ok], rax
+    cmp dword ptr [rip+sp_mode], 2
+    jne 9f
+    mov rcx, r12                    # the drafts that followed the earlier place: all of them,
+    mov eax, [rip+gn_cp]
+    cmp eax, GN_MAGIC
+    je 1f
+    cmp eax, GN_MAGIC+1             # or those before the head's chain left it
+    jne 8f
+    mov rcx, [rip+gn_k]
+1:  mov dword ptr [rip+gn_cp], 0
+    cmp r13, rcx                    # exactly these were accepted: the copy holds (one more: the
+    jne 8f                          # chain's own draft was right, and the copy is over)
+    mov rax, [rip+gn_from]
+    lea rax, [rax+rcx+1]
+    mov [rip+gn_at], rax            # the next round starts there,
+    mov rax, [rip+cp_base]
+    lea rax, [rax+rcx+1]
+    mov [rip+gn_pl], rax            # with a first draft from this place if the copy goes on
+    mov rax, [rip+gn_run]
+    lea rax, [rax+rcx+1]            # tokens it has held for
+    cmp rax, GN_TOK+15              # long enough, and 15 more: it has lasted through what would
+    jb 2f                           # have been a round without draft steps (the next 15 count anew)
+    sub rax, 15
+    shr qword ptr [rip+gn_d], 1
+2:  mov [rip+gn_run], rax
+    cmp rax, GN_TOK
+    jb 9f
+    cmp qword ptr [rip+gn_d], GN_DOUBT
+    ja 9f                           # long enough, but such rounds did not pay lately
+    mov [rip+cp_len], rax           # the next round copies from the place without draft steps
+    add rcx, [rip+cp_base]
+    mov [rip+cp_src], rcx
+    mov qword ptr [rip+gn_run], 0   # (counted by its own rounds from here)
+9:  ret
+8:  call gn_end
+    mov qword ptr [rip+gn_at], -1
+    ret
+gn_end:                             # a copy is over (or there was none): one long enough for a
+    mov rax, [rip+gn_run]           # round without draft steps ended inside what would have been one
+    mov qword ptr [rip+gn_run], 0
+    cmp rax, GN_TOK
+    jb 9f
+gn_bad:                             # a quarter of the way to 256
+    mov rax, [rip+gn_d]
+    mov ecx, 256
+    sub rcx, rax
+    shr rcx, 2
+    add rax, rcx
+    mov [rip+gn_d], rax
+9:  ret
+gn_cpr:                             # in place of the test of cp_round before 80: of a copy round
+    cmp dword ptr [rip+sp_mode], 2  # without draft steps -s gain notes whether it was accepted whole
+    jne 1f
+    cmp qword ptr [rip+cp_round], 0
+    je 1f
+    cmp qword ptr [rip+cp_corp], 0  # (not of what was written before)
+    jne 1f
+    cmp r13, r12
+    jne 2f
+    shr qword ptr [rip+gn_d], 1
+    jmp 1f
+2:  call gn_bad
+1:  cmp qword ptr [rip+cp_round], 0
+    ret
+gn_same: .float 0.97
+.set gn_cp, sp_chain                # set at 504 for one round (sp_chain is loaded anew for each)
+gn_edge: .float 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995
+gn_cal:  .float 0.006, 0.085, 0.151, 0.186, 0.290, 0.388, 0.441, 0.515, 0.631, 0.751, 0.827, 0.893, 0.985
+         .float 0.032, 0.046, 0.095, 0.193, 0.243, 0.357, 0.390, 0.496, 0.555, 0.672, 0.750, 0.839, 0.976
+         .float 0.052, 0.052, 0.093, 0.142, 0.245, 0.302, 0.421, 0.455, 0.521, 0.640, 0.738, 0.830, 0.968
+         .float 0.004, 0.073, 0.103, 0.146, 0.218, 0.309, 0.346, 0.424, 0.528, 0.620, 0.704, 0.776, 0.954
+gn_tau:  .float 0.331, 0.331, 0.488, 0.500, 0.400, 0.550, 0.463, 0.563    # position n + 1: what it adds / 80
+         .float 0.500, 0.315, 0.315, 0.315, 0.315, 0.315, 0.315           # 9 .. 15: checked rounds only
+                                                                           # (from the passes of 9 and 15: 455, 605)
+gn_sig:  .float 0.545, 0.753, 0.770, 0.637, 0.837, 0.720, 0.853           # after n drafts: (the next
+                                                                           # position + a step) / 60
+.set gn_q, sp_retry                 # the chain's share: sp_retry is free in this mode
+.skip 124, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

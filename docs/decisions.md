@@ -2653,3 +2653,77 @@ sampled replay of the long conversations 37,725, 37,824 and 37,706 ms against 37
 
 Not done: an option of the server that turns reasoning on for requests that say nothing,
 `preserve_thinking`, and a count of the reasoning's tokens in the usage.
+
+<a id="d84"></a>**D84 - Drafts by what they are expected to gain: `-s gain` (2026-12-16).** With
+`-s auto` ([D81](#d81)) a draft joins a round when the probability the draft head gives it passes
+a threshold, taken from one of three sets. Records of an instrumented build that computes eight
+drafts at every position showed two things the thresholds do not use. The head is too sure of
+itself, and by how much depends on the depth: of first drafts it gives 0.95 to 0.98, 83% are
+right; of fourth and deeper drafts it gives 0.995 or more, 95%. And what a draft costs is known:
+a pass costs 124 million cycles without drafts, 150 with one, 177 with two, 256 with four, 414
+with eight and 706 with fifteen on a short context, and a draft step 6.2.
+
+With `-s gain` the probability is not compared with a threshold. The share of such drafts that
+are right is read from a table by the draft's depth and probability (`gn_cal`, four rows of
+thirteen), multiplied along the chain (a draft is only used when those before it were right), and
+the draft joins the round while that share is worth what its position adds to the pass
+(`gn_tau`). The next draft step is computed only while its draft can still be expected to join
+(`gn_sig`); a round has up to eight drafts; drafting never pauses. Where the text follows an
+earlier place, a draft that is also the token of that place counts as 0.97 sure and the round
+goes to fifteen, so a copy starts as rounds that the draft head checks. Rounds of fifteen without
+draft steps begin once the copy has held for 16 tokens, and only while such rounds were mostly
+accepted whole lately (`gn_d`, kept for each of the two requests a server works on): one that
+ends inside a round costs about three times what a whole one saves. When the same run of four
+tokens stands at several places, the copy goes on from the place it followed and not from the
+latest (`gn_find`). Text the server generated before (`-k`) is copied as the other options copy
+it. The option is a branch of `gen_next` (`gn_hook`); the code of the other options did not move,
+and the state checksum of a run is now taken 16 positions behind the last token instead of 8,
+behind what a last round of fifteen accepted drafts leaves in the sequence.
+
+The text is the same. T-SPEC runs `-s gain` on its five prompts against plain decoding, with the
+draft block of `-M` and with the rows of `-F`, asks that drafts were accepted and that the option
+drafts differently from `-s auto`, and has a new prompt in which a routine comes again while a
+later one holds the same runs of four tokens. `make check` passes (323 checks, 1 h 43 min beside
+other sessions' work). Two requests at once: 0 of 16 answers differ from plain decoding. In every
+timed run below each prompt has one answer in all variants and starts. An independent review
+found no path that changes a token, corrupts the state, reads out of bounds or loops.
+
+Measured 2026-12-15 to 16 with the service's options (`-M -F -P`), a fresh server each start,
+three starts in turn, medians, `-s auto` of the build before against `-s gain`; two or three
+processes of other sessions were busy on the machine the whole night, so both columns are a
+little lower than on a quiet machine. Sixteen requests, the server's own timers: new code 41.95
+against 44.51 tokens a second (+6.1%), English prose 29.42 against 30.44 (+3.4%), Turkish prose
+28.50 against 28.54, the file written again 72.03 against 72.74, a Turkish text written again
+72.83 against 72.91, an English text written again 72.26 against 71.32 (-1.3%; +2.6% in the chain
+before), the same requests asked again 73.10 against 73.85. Eight fixed prompts of 220 tokens,
+timed at the client over the stream: code 37.52 against 40.92 (+9.1%), Turkish 29.32 against
+31.16 (+6.3%). Eight new prompts of 512 tokens: 44.28 and 34.47 with `-s gain`; of `-s auto` one
+round is clean, 41.40 and 33.29. A synthetic context of 102,000 characters of this repository's
+files with four questions: 43.31 against 46.65 on the three that ask for code (a JSON answer
+48.4 against 53.3, a script 37.5 against 42.8, a routine copied out of the context 45.60 against
+45.20, -0.9%) and a Turkish summary 30.8 against 31.9. Default options of this build
+against the build before, the standard workloads in cycles: 0.990 to 1.007, the same checksums;
+the same comparison for `-s auto` was cut short by other sessions' load: the 14 runs that are
+there agree within 0.3%. The binary is 224,168 bytes (223,456).
+
+Where it is behind: two copy-heavy single prompts, by about 1%. The English text written again
+changed sign between two chains, with a scatter of 2 tokens a second between starts. The copied
+routine was behind in three chains. Its round records put the loss into the first 60 tokens:
+before a place is found the rule drafts one or two tokens a round where `-s auto` drafts eight,
+because on text this predictable the calibrated share is too low; over the last 100 tokens `-s
+gain` is ahead, and by the cost table the rounds of both cost the same. Two changes were replayed
+on the records with eight drafts and not built: a depth that follows runs of whole rounds costs
+0.2 to 8% on new text and moves the copied routine between -2.4% and +7% without order, and a
+copy that starts after 4, 8, 12 or 24 held tokens instead of 16 is never better.
+
+A default must be 0.7% better on its target and may leave nothing else 0.5% worse
+(the rule this speed work goes by); single prompts have counted before, so that is not clearly passed. It was
+decided to commit `-s gain` as an option and to leave the service on `-s auto` until the
+copy-heavy requests are measured as a class (a workload of 20 synthetic requests is prepared).
+The campaign's targets, 45 tokens a second on code and 40 on Turkish over HTTP, are not reached:
+40.9 and 31.2 on the eight fixed prompts, which leaves 2.2 and 7.1 ms a token to find. The tables
+were set from records of this model with `-M` and `-F` on the server the engine was written for,
+as those of `-s auto` were.
+
+Not done: a test that asks a request again with every draft option (the copy from what the server
+generated before is reached by no test yet); it is written and follows once it has run.

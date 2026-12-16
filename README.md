@@ -38,7 +38,10 @@ cores, which half of which matrix lies on which socket, how wide a cache line pa
 Same machine, 24 threads, temperature 0, through the HTTP endpoint. The q4asm columns
 are the server's own timers: all tokens of an answer over the time from the end of the
 prompt (2026-12-14). With `-s auto` the drafting thresholds follow the text
-([D81](docs/decisions.md#d81)). With `-P` (the lookup
+([D81](docs/decisions.md#d81)). A further option, `-s gain`, lets a draft join a round by the
+share of such drafts that are right and what its position costs: new code 6% faster than
+`-s auto` (44.5 against 42.0 on a loaded night), a routine copied out of a long context 1%
+slower ([D84](docs/decisions.md#d84)); the table and the service are without it. With `-P` (the lookup
 tables in memory) text the server never saw runs at these speeds too; without it the
 first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
@@ -166,7 +169,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D83) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D84) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

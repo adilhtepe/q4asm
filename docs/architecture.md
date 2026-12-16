@@ -330,12 +330,24 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   `-s auto` these values are not fixed: before every round they are taken from one of
   three sets (`policy_auto`), by that share of right first drafts, with up to eight
   drafts a round where it is high, and the tokens an answer commits go to `mtp_follow`
-  as a prompt's do ([D81](decisions.md#d81)).
+  as a prompt's do ([D81](decisions.md#d81)). With `-s gain` the probability the head
+  gives is not compared with a threshold at all. It is too sure of itself, so the share
+  of such drafts that are right is read from a table by the depth of the draft and its
+  probability (`gn_cal`), multiplied along the chain, and a draft joins the round while
+  that share is worth what its position adds to the cost of the pass (`gn_tau`); the
+  next draft step is computed only while that can still be expected (`gn_sig`), and
+  drafting never pauses ([D84](decisions.md#d84)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such
   place, a list of everything the server generated before, in any conversation, is asked
-  in the same way (`corp_find`, [D32](decisions.md#d32)).
+  in the same way (`corp_find`, [D32](decisions.md#d32)). With `-s gain` a copy starts
+  as rounds of the draft head: a draft that is also the token of the earlier place
+  counts as 0.97 sure, and such a round goes to 15 drafts. The rounds without draft
+  steps begin once the copy has held for 16 tokens, and only while such rounds were
+  mostly accepted whole lately (`gn_d`, kept for each of the two requests a server can
+  work on): one that ends inside a round of 15 costs about three times what a whole one
+  saves ([D84](decisions.md#d84)).
 
 The verifying pass computes every position with the same arithmetic, in the same order, as
 a pass for a single token would. The token the sampler picks at a position is the token

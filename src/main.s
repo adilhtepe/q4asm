@@ -126,7 +126,14 @@ _start:
     jne 32f
     mov dword ptr [rip+sp_mode], 1
     jmp 31f
-32: call parse_u64
+32: cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
+    jne 36f
+    cmp byte ptr [rsi+4], 0
+    jne 36f
+    mov dword ptr [rip+sp_mode], 2
+    mov dword ptr [rip+sp_low], 0xbf800000  # no pause
+    jmp 31f
+36: call parse_u64
     mov [rip+spec_on], rax
     test rax, rax
     jz 31f
@@ -423,8 +430,8 @@ read_text:
     mov rsi, [rbp+16]
     call parse_u64
     mov r14, rax
-    mov r15, [rip+seq_n]            # where the state checksum is taken
-    lea r15, [r15+r14+8]
+    mov r15, [rip+seq_n]            # where the state checksum is taken: behind what a last
+    lea r15, [r15+r14+16]           # round of 15 accepted drafts leaves in the sequence
     vxorps xmm0, xmm0, xmm0
     vmovss [rip+smp_temp], xmm0     # greedy
     call gen_begin
@@ -1206,4 +1213,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 219, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 175, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

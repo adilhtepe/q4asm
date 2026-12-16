@@ -2,7 +2,7 @@
 
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
-recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D81), and those
+recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D84), and those
 files own the numbers.
 
 ## Where it stands
@@ -337,6 +337,18 @@ In the order they were made, each kept only after the same checks passed:
     token. The tokenizer, in the same step, merges pieces of 32 symbols and more eight
     symbols at a time: 65,000 letters without a space in 190 ms where they took 643,
     ordinary text unchanged.
+49. **Drafts by what they are expected to gain** ([D84](decisions.md#d84)). The draft head
+    is too sure of itself, by an amount that depends on the depth of the draft, and what
+    a draft adds to the cost of a pass is known. With `-s gain` the share of such drafts
+    that are right is read from a table, multiplied along the chain, and a draft joins
+    the round while that share is worth its cost; a copy starts as rounds the draft head
+    checks and goes on without draft steps once it has held for 16 tokens. Against
+    `-s auto`, on a night with other sessions' work on the machine: new code 6.1% faster
+    (44.5 tokens a second against 42.0), English prose 3.4%, Turkish prose and text
+    written again level; eight fixed prompts timed at the client 9.1% (code) and 6.3%
+    (Turkish); answers to questions on a context of 102,000 characters 3 to 14%. A
+    routine copied out of that context is 0.9% slower, so it is an option and the
+    service stays on `-s auto`. The text is the same, token for token.
 
 ## What did not help
 
