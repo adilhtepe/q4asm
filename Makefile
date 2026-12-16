@@ -17,7 +17,7 @@ MODEL ?=
 MTP ?=
 GGUF_PY ?= $(W)/gguf-py
 export GGUF_PY
-.PHONY: need-w need-model refs check check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv clean
+.PHONY: need-w need-model refs check check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again clean
 need-w:
 	@test -n "$(W)" || { echo "q4asm: set W=<llama.cpp tree> on the command line or in local.mk"; exit 1; }
 need-model:
@@ -86,6 +86,9 @@ check-spec: q4asm need-model
 PORT ?= 8197
 check-srv: q4asm need-model
 	python3 tests/serve_run.py $(PORT) ./q4asm $(GGUF)
+# T-AGAIN: a request asked again (the copy from what was generated before), every draft option.
+check-again: q4asm need-model
+	python3 tests/again_check.py $(PORT) ./q4asm $(GGUF) $(if $(MTP),-M $(MTP)) -F data/draft-ids.txt
 check-two: q4asm need-model
 	python3 tests/two_check.py ./q4asm $(GGUF)
 # T-GGUF: damaged and hostile model files stop the program with a message (no model needed;
@@ -96,7 +99,7 @@ check-gguf: q4asm
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-gguf check-tok check-chat check-fwd check-batch check-two check-spec check-srv
+check: check-gguf check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm
-.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-ctx check
+.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check

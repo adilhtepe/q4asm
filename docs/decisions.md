@@ -2725,5 +2725,8 @@ The campaign's targets, 45 tokens a second on code and 40 on Turkish over HTTP, 
 were set from records of this model with `-M` and `-F` on the server the engine was written for,
 as those of `-s auto` were.
 
-Not done: a test that asks a request again with every draft option (the copy from what the server
-generated before is reached by no test yet); it is written and follows once it has run.
+A request asked again is copied from what the server generated before, and no test reached that:
+`gen` has no earlier answer to copy from. T-AGAIN (`make check-again`, part of `make check`) asks
+two requests twice of a server with each of `-s 0`, `-s 3`, `-s auto` and `-s gain`: the two answers
+must be the same and those of `-s 0`, and the second time at least half of the 120 tokens must be
+accepted drafts. Run three times: 108 to 117 of 120 with every draft option, the answers the same.

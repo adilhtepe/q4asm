@@ -83,12 +83,13 @@ q4asm itself.
 | T-BATCH | The logits of 48 tokens run one at a time, 5 at a time and 16 at a time are the same bit for bit (kernels for several activations, state sets) | q4asm one token at a time (which T-FWD* tie to llama.cpp) | `make check-batch` |
 | T-PPL | Perplexity of a 2600-token text and agreement on the most likely token | llama.cpp with batches of 8 and of 256 (`build/ref ... argmax`) | By hand: `tests/nll_check.py`, result in [plan.md](plan.md); not in `make check` (it writes a 2.6 GB dump) |
 | T-SRV | The server over HTTP: routes, stream against non-stream, limits, seeds, UTF-8, tool calls, reasoning on request, cache and checkpoints, and about 45 malformed or hostile requests after which the server must still answer | The protocol and the answers expected from the model | `make check-srv` |
+| T-AGAIN | A request asked again of a server with each of `-s 0`, `-s 3`, `-s auto` and `-s gain`: the same answer both times and as without drafts, and the second answer mostly accepted drafts (the copy from what was generated before); skipped without `MTP` | q4asm without drafts (which T-FWD* tie to llama.cpp) | `make check-again` |
 | T-GGUF | 29 model files with one fault each (lengths, counts and offsets past the end or wrapping, alignment, tensor types, data outside the file, tokenizer sizes, tensor shapes): the message and exit status 1, never a signal | The fault each file was written with (`tests/gguf_check.py`) | `make check-gguf` |
 
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-GGUF, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC and T-SRV and fails on any mismatch (about
+`make check` runs T-GGUF, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
 T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
