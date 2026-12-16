@@ -274,13 +274,30 @@ tokens it keeps (up to four), and uses no processor time between requests.
   answer at 32.9 tokens per second with drafts, a file of kept conversations of
   3.8 GB for that one conversation.
 - **Reasoning is there for a request that asks for it since build 35fdcd9**
-  ([D83](decisions.md#d83)); the framework asks for none: its requests carry `model`,
-  `messages`, `stream`, `stream_options`, `tools`, `tool_choice` and
-  `max_completion_tokens`, and its provider entry says `"reasoning": false`. Nothing
-  changes for it until that entry does. With reasoning the tokens of the reasoning
-  count against the 8,192 the framework allows an answer, and a client that does not
-  send the reasoning back with the answer has that answer processed again in the next
-  turn (175 tokens for an answer of 163 in the measurement of D83).
+  ([D83](decisions.md#d83)), and the framework asks for it at `low` since 2026-12-16.
+  Until then its requests carried `model`, `messages`, `stream`, `stream_options`,
+  `tools`, `tool_choice` and `max_completion_tokens`, and its provider entry said
+  `"reasoning": false`. It was decided to turn reasoning on after two measurements on
+  this machine with build 08d994a (their scripts and files are not part of this
+  repository). On 256 questions of one turn, graded by program, the answer without
+  reasoning under a limit of 2,560 tokens was right in 80.9% and the answer with
+  reasoning `low` in 90.6% (9.8 points, 95% interval 5.5 to 14.1, for 19% more tokens);
+  `high` and `xhigh` gave 87.9% and 89.5% for 60% more tokens, so no more than `low`.
+  On 56 tasks of two to eight tool calls 53 were solved without reasoning and 56 with
+  `low`, with no wrong call in either run and 5% more tokens: that test is too easy for
+  the model to tell the two apart (3 against 0, p 0.25).
+  The setting is two values of `openclaw.json`, set with `openclaw config set` and taken
+  without a restart of the gateway: `models.providers.q4asm.models[0].reasoning` is
+  `true` and `agents.defaults.thinkingDefault` is `"low"` (the file as it was:
+  `openclaw.json.bak-20261216-reasoning`). A turn of the framework in a state directory
+  of its own carried `reasoning_effort` `low` after that. The entry of the llama.cpp
+  server stays without reasoning.
+  What it costs: the effort stands in the system line of the prompt, so a conversation
+  the service kept from before shares only its first nine tokens with its next request
+  and is processed again once, about nine minutes for one of 49,000 tokens; the tokens
+  of the reasoning count against the 8,192 the framework allows an answer; and a client
+  that does not send the reasoning back with the answer has that answer processed again
+  in the next turn (175 tokens for an answer of 163 in the measurement of D83).
 - **The replay measurements name their conversations.** The directory of `-L` keeps
   growing, and `tools/replay.py` takes the shortest ends of a conversation it finds: give
   it a list file (`prep` writes it, the other modes read it), or the runs no longer
