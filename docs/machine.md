@@ -252,6 +252,13 @@ tokens it keeps (up to four), and uses no processor time between requests.
   found on this machine with the draft block and the list the unit names; to go back,
   take `-s auto` out of the unit. The same build tokenizes long pieces without a
   break faster (65,000 letters in 190 ms, 643 before); ordinary prompts are unchanged.
+- **`-s gain` is not installed** ([D84](decisions.md#d84), 2026-12-16). Against the
+  unit's `-s auto` it was 6.1% faster on new code (44.5 tokens per second against
+  42.0), 3.4% on English prose and 3 to 14% on questions about a context of 102,000
+  characters, measured here with other sessions' work on the machine; a routine copied
+  out of that context was 0.9% slower, and a change may lose 0.5% on no workload. It
+  was decided to leave the unit as it is until copy-heavy requests are measured as a
+  class. The installed build is 08d994a, which does not have the option.
 - **The context holds 131,072 tokens since build 5baff3c** ([D82](decisions.md#d82)); it
   held 98,304. The unit's file of kept conversations is read by the new build as it
   is. On 2026-12-14 the two settings beside it were raised to 131,072 as well: the
