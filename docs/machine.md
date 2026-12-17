@@ -240,7 +240,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
 - **The model file is checked as it is read** ([D80](decisions.md#d80)): the deployed files load
   as before, and `make check` now starts with T-GGUF (29 damaged files, a few seconds;
   one is sparse, 11.5 GB on paper, in `build/gguf-tmp`).
-- **The unit runs with `-s auto` since 2026-12-14** ([D81](decisions.md#d81)): the
+- **The unit ran with `-s auto` from 2026-12-14 to 2026-12-17** ([D81](decisions.md#d81)): the
   drafting thresholds and the depth of the drafts follow the text. The option came
   with build 491cbf5 (it stands before `-k` on the command line: the options have a
   fixed order). With it the last answer of the framework's long conversations was
@@ -252,13 +252,24 @@ tokens it keeps (up to four), and uses no processor time between requests.
   found on this machine with the draft block and the list the unit names; to go back,
   take `-s auto` out of the unit. The same build tokenizes long pieces without a
   break faster (65,000 letters in 190 ms, 643 before); ordinary prompts are unchanged.
-- **`-s gain` is not installed** ([D84](decisions.md#d84), 2026-12-16). Against the
-  unit's `-s auto` it was 6.1% faster on new code (44.5 tokens per second against
-  42.0), 3.4% on English prose and 3 to 14% on questions about a context of 102,000
-  characters, measured here with other sessions' work on the machine; a routine copied
-  out of that context was 0.9% slower, and a change may lose 0.5% on no workload. It
-  was decided to leave the unit as it is until copy-heavy requests are measured as a
-  class. The installed build is 08d994a, which does not have the option.
+- **The unit runs with `-s gain` since 2026-12-17** ([D84](decisions.md#d84)), with
+  build 2ad363e (the build before, 08d994a, does not have the option). Against
+  `-s auto` it was 6.1% faster on new code (44.5 tokens per second against 42.0), 3.4%
+  on English prose and 3 to 14% on questions about a context of 102,000 characters,
+  measured here with other sessions' work on the machine; a routine copied out of that
+  context was 0.9% slower, and a change may lose 0.5% on no workload, so the unit was
+  left as it was until copy requests were measured as a class. They were on
+  2026-12-17: 20 synthetic requests, three rounds, 63.28 tokens per second against
+  62.49 over all (+1.3%), the classes between -0.6% and +2.5%, single requests 4.6%
+  behind to 12.8% ahead; three changes to a copy's start were built and none passed.
+  It was decided to install the option as it is. Before that the tree was built anew
+  and the whole of `make check` run (331 passed, none failed); asked of the installed
+  service right after, six of the copy requests and two of the eight fixed prompts
+  gave the answers of the measurements, the fixed prompts at 38.5 to 41.1 tokens per
+  second (code) and 26.7 to 30.7 (Turkish) with other sessions' work on the machine.
+  The file of kept conversations was read by the new build as it was (4
+  conversations). To go back, put `-s auto` in the unit; the binary before is
+  `q4asm.prev-08d994a` next to the installed one.
 - **The context holds 131,072 tokens since build 5baff3c** ([D82](decisions.md#d82)); it
   held 98,304. The unit's file of kept conversations is read by the new build as it
   is. On 2026-12-14 the two settings beside it were raised to 131,072 as well: the
