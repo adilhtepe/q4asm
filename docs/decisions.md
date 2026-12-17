@@ -2769,5 +2769,5 @@ On 2026-12-17 it was decided to run the service with `-s gain` as it is: new cod
 what it gains on, copies are level with `-s auto` as a class, and the single copy requests that
 are behind were taken as its price. Before the installation the tree was built anew (byte for
 byte the binary of the measurements above) and the whole of `make check` run: 331 passed, none
-failed. Asked of the installed service, six of the 20 copy requests and two of the eight fixed
+failed. Asked of the installed service, five of the 20 copy requests and two of the eight fixed
 prompts gave the answers of the measurements. To go back, the unit takes `-s auto` again.
