@@ -264,7 +264,7 @@ tokens it keeps (up to four), and uses no processor time between requests.
   behind to 12.8% ahead; three changes to a copy's start were built and none passed.
   It was decided to install the option as it is. Before that the tree was built anew
   and the whole of `make check` run (331 passed, none failed); asked of the installed
-  service right after, six of the copy requests and two of the eight fixed prompts
+  service right after, five of the copy requests and two of the eight fixed prompts
   gave the answers of the measurements, the fixed prompts at 38.5 to 41.1 tokens per
   second (code) and 26.7 to 30.7 (Turkish) with other sessions' work on the machine.
   The file of kept conversations was read by the new build as it was (4
