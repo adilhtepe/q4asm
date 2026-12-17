@@ -2764,3 +2764,10 @@ A request asked again is copied from what the server generated before, and no te
 two requests twice of a server with each of `-s 0`, `-s 3`, `-s auto` and `-s gain`: the two answers
 must be the same and those of `-s 0`, and the second time at least half of the 120 tokens must be
 accepted drafts. Run three times: 108 to 117 of 120 with every draft option, the answers the same.
+
+On 2026-12-17 it was decided to run the service with `-s gain` as it is: new code and prose are
+what it gains on, copies are level with `-s auto` as a class, and the single copy requests that
+are behind were taken as its price. Before the installation the tree was built anew (byte for
+byte the binary of the measurements above) and the whole of `make check` run: 331 passed, none
+failed. Asked of the installed service, six of the 20 copy requests and two of the eight fixed
+prompts gave the answers of the measurements. To go back, the unit takes `-s auto` again.

@@ -347,8 +347,9 @@ In the order they were made, each kept only after the same checks passed:
     (44.5 tokens a second against 42.0), English prose 3.4%, Turkish prose and text
     written again level; eight fixed prompts timed at the client 9.1% (code) and 6.3%
     (Turkish); answers to questions on a context of 102,000 characters 3 to 14%. A
-    routine copied out of that context is 0.9% slower, so it is an option and the
-    service stays on `-s auto`. The text is the same, token for token.
+    routine copied out of that context is 0.9% slower; 20 copy requests measured as a
+    class are level (+1.3% over all, single requests 4.6% behind to 12.8% ahead). The
+    service runs with it since 2026-12-17. The text is the same, token for token.
 
 ## What did not help
 

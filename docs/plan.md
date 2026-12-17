@@ -126,7 +126,7 @@ than 24; and on a prompt of 2,700 tokens (2026-12-14, three rounds): 41% slower.
 
 Since [D81](decisions.md#d81) (2026-12-14) new code runs at 40.1 tokens/s with
 `-s auto`, so the goal is reached there too; prose runs at 30. With `-s gain`
-([D84](decisions.md#d84), 2026-12-16, an option) new code runs 6% faster than that and
+([D84](decisions.md#d84), 2026-12-16, the service's setting since 2026-12-17) new code runs 6% faster than that and
 prose up to 3%; a later target of 45 tokens/s on code and 40 on Turkish over HTTP is not
 reached (40.9 and 31.2 on eight fixed prompts).
 

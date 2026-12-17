@@ -41,7 +41,7 @@ prompt (2026-12-14). With `-s auto` the drafting thresholds follow the text
 ([D81](docs/decisions.md#d81)). A further option, `-s gain`, lets a draft join a round by the
 share of such drafts that are right and what its position costs: new code 6% faster than
 `-s auto` (44.5 against 42.0 on a loaded night), a routine copied out of a long context 1%
-slower ([D84](docs/decisions.md#d84)); the table and the service are without it. With `-P` (the lookup
+slower, copy requests as a class level ([D84](docs/decisions.md#d84)); the service runs with it since 2026-12-17, the table is without it. With `-P` (the lookup
 tables in memory) text the server never saw runs at these speeds too; without it the
 first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
