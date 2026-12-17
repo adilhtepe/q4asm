@@ -2725,6 +2725,40 @@ The campaign's targets, 45 tokens a second on code and 40 on Turkish over HTTP, 
 were set from records of this model with `-M` and `-F` on the server the engine was written for,
 as those of `-s auto` were.
 
+The class was measured on 2026-12-17: 20 synthetic copy requests of 220 tokens (plain texts in
+English and Turkish written again, and routines and passages copied out of a context of 31,800
+tokens, some with a change asked for), a fresh server each start, three rounds in turn with the
+order rotated, a run thrown away as soon as more than four processes of other sessions were busy,
+medians of the server's timers, the build before with `-s auto` against this one with `-s gain`:
+62.49 against 63.28 tokens a second over all (+1.3%; by pairs of rounds +1.1%, +0.5% and +3.7%,
+the last pair 46 minutes apart), English texts 72.49 and 72.50, Turkish texts 72.28 and 71.88
+(-0.6%), passages out of the long context 57.22 and 58.29 (+1.9%), code out of it 54.63 and 55.70
+(+2.0%), the file written again 70.46 and 72.24 (+2.5%). One answer per prompt. By prompt the
+spread is wider than by class: four prompts are 3.4 to 4.6% behind and nine are 1.2 to 12.8%
+ahead, each of them in all three rounds; one is 1.8% behind in two of the three, six are within 1%.
+
+Round records say where that comes from. A table of the median cycles of a round by its drafts,
+fitted on the records, follows the timed differences of the 20 prompts with r = 0.92. Three
+things move a prompt. The start of a copy: `-s gain` runs three checked rounds, each ended where
+the draft head disagrees with the place although the copy is right (about one draft in ten),
+before the first round without draft steps, where `-s auto` goes through rounds of 4 and 9; that
+is about 1.5% of a request of 220 tokens, and again after each place the copy leaves. Edits: where
+the text copied has a change every few tokens, the rounds of 4 and 9 of `-s auto` break (11 of 28
+in the prompt that is 12.8% ahead) and the checked rounds run through the change. And where a
+break falls: a round of fifteen costs the same whether one draft of it is accepted or fourteen,
+so one break moves a prompt by up to 6% either way with every rule (14, 6 and 1 of 15 accepted
+at the same break under three rules).
+
+Three changes to the start were built and their rounds recorded on the 20 prompts and on the
+sixteen requests above, million cycles a token by the table against `-s gain`: a place copied as
+the other options copy it while `gn_d` is at most 64, -0.4% on the copies and +1.2% on new code
+(two copy rounds break there), single prompts to +4.6%; the same at 32, -0.5% and +0.6%, single
+prompts to +4.0%; checked rounds left after 8 tokens with a round of 9, -0.4% and +4.4% (two
+rounds of 9 and 11 with no draft accepted), single prompts to +5.4%. None passes the rule, and what each gains on copies it
+takes from new code, the workload the option was made for. The rule stays as it is: on copies it
+is level with `-s auto` as a class, and the single prompts behind are the price of the checked
+start and the place of a break.
+
 A request asked again is copied from what the server generated before, and no test reached that:
 `gen` has no earlier answer to copy from. T-AGAIN (`make check-again`, part of `make check`) asks
 two requests twice of a server with each of `-s 0`, `-s 3`, `-s auto` and `-s gain`: the two answers
