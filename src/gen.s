@@ -3034,7 +3034,7 @@ gn_hook:
     mov edx, 3
 4:  imul edx, edx, 13
     add edx, ecx
-    lea rcx, [rip+gn_cal]
+    mov rcx, [rip+gn_calp]
     vmovss xmm1, [rcx+rdx*4]        # the share of such drafts that are right
     cmp dword ptr [rip+gn_cp], GN_MAGIC
     jne 45f
@@ -3162,6 +3162,10 @@ gn_cpr:                             # in place of the test of cp_round before 80
 gn_same: .float 0.97
 .set gn_cp, sp_chain                # set at 504 for one round (sp_chain is loaded anew for each)
 gn_edge: .float 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995
+.pushsection calvars,"aw",@nobits   # after tabvars: nothing there moves
+.globl gn_calp, gn_cal
+gn_calp: .space 8                   # -> the table: gn_cal (load_files), or the one a draft block file brings (mtp_merge)
+.popsection
 gn_cal:  .float 0.006, 0.085, 0.151, 0.186, 0.290, 0.388, 0.441, 0.515, 0.631, 0.751, 0.827, 0.893, 0.985
          .float 0.032, 0.046, 0.095, 0.193, 0.243, 0.357, 0.390, 0.496, 0.555, 0.672, 0.750, 0.839, 0.976
          .float 0.052, 0.052, 0.093, 0.142, 0.245, 0.302, 0.421, 0.455, 0.521, 0.640, 0.738, 0.830, 0.968

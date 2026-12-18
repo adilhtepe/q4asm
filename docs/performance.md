@@ -350,6 +350,17 @@ In the order they were made, each kept only after the same checks passed:
     routine copied out of that context is 0.9% slower; 20 copy requests measured as a
     class are level (+1.3% over all, single requests 4.6% behind to 12.8% ahead). The
     service runs with it since 2026-12-17. The text is the same, token for token.
+50. **A draft block trained for the texts the server writes** ([D85](decisions.md#d85)). The
+    draft block was trained on this machine on 1,404 synthetic requests the model itself
+    answered (Turkish prose, code, English prose); the model's own weights are as they
+    were. On text kept apart its first draft is right on 69.8% of Turkish positions instead
+    of 63.8%, on 91.3% of code instead of 90.6%. Such a block needs its own table for
+    `-s gain`, which the file of `-M` can now bring. Against the downloaded block, three
+    rounds in turn: the eight fixed prompts 6.8% (code, 42.7 tokens a second against 40.0)
+    and 8.4% (Turkish, 33.4 against 30.8) faster, ten Turkish prompts 8.1%, sixteen
+    requests 4.0%, copies level as sets; the code of eight longer prompts level (1.3% behind
+    in one chain, 1.2% ahead in the next). The text is the same, token for token. The weights are not in this
+    repository.
 
 ## What did not help
 

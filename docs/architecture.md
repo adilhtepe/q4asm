@@ -336,7 +336,9 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   probability (`gn_cal`), multiplied along the chain, and a draft joins the round while
   that share is worth what its position adds to the cost of the pass (`gn_tau`); the
   next draft step is computed only while that can still be expected (`gn_sig`), and
-  drafting never pauses ([D84](decisions.md#d84)).
+  drafting never pauses ([D84](decisions.md#d84)). The table is the engine's unless the
+  file of `-M` brings one for its block (the key `q4asm.gain.cal`; `gn_calp` then points
+  into the mapped file, [D85](decisions.md#d85)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the
   draft head agrees with what followed them there, the following tokens are proposed: 4,
   then 9, then 15 per pass while every draft is accepted. When the sequence has no such

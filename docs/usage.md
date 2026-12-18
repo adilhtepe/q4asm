@@ -69,7 +69,7 @@ get slower.
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
-| `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)) | the model's own |
+| `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)); when the file has the key `q4asm.gain.cal`, its 52 numbers are the table of `-s gain` for that block ([D85](decisions.md#d85)) | the model's own |
 | `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 65,536 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 65,536 ids |
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
 | `-G` | the sampler without its short cuts ([D63](decisions.md#d63)): every logit is compared alone and, under a grammar, every token is put to the grammar's reader. The answers are the same; the test suite uses it to check that | off |
@@ -95,6 +95,14 @@ bytes, sha256 `b35fce58d49dcfea1d8eb4907b2a7791d4fed3de5f309113b95b81613ca590dc`
 draft costs what it cost before; `-M` takes only its block 40 and keeps the model's
 embeddings and output layer. A file of kept conversations (`-k`) written with another draft
 block is not read (the block's keys are part of a conversation's state).
+
+The table of `-s gain` belongs to the draft block it was counted on. A file with another block
+can bring its own as the key `q4asm.gain.cal`: an array of 52 float32, the share of drafts
+that are right in four rows (depth 1, 2, 3, and 4 or deeper) of thirteen classes of the
+probability the head gives. Every command that loads the file then prints `q4asm: the draft
+block's file brings the table of -s gain`; without the key, or with a key of another form, the
+engine's table is used. The key is read from the file of `-M` only
+([D85](decisions.md#d85)).
 
 The draft head scores 65,536 of the 248,320 tokens. The first 65,536 ids hold most English
 and code tokens, but 40% of the tokens of Turkish prose lie above them, so without a list

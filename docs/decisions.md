@@ -2771,3 +2771,115 @@ are behind were taken as its price. Before the installation the tree was built a
 byte the binary of the measurements above) and the whole of `make check` run: 331 passed, none
 failed. Asked of the installed service, five of the 20 copy requests and two of the eight fixed
 prompts gave the answers of the measurements. To go back, the unit takes `-s auto` again.
+
+<a id="d85"></a>**D85 - A draft block can bring its table for `-s gain`; a block trained for Turkish and code (2026-12-18).**
+The table of `-s gain` ([D84](#d84)) says how often a draft of a given depth and probability is
+right. It was set from records of one draft block, and it is a property of that block: another
+block is sure of itself in another way, and with the wrong table the rule drafts too much or too
+little. A block trained on this machine showed it. After the training its probabilities were close to
+the shares that are right, so the engine's table, made for a block that is too sure of itself,
+held most of its drafts back and nothing was gained.
+
+The file of `-M` can now carry the table: the key `q4asm.gain.cal`, an array of 52 numbers of
+type float32, four rows of thirteen as `gn_cal` in `src/gen.s` (depth 1, 2, 3, and 4 or deeper; the
+thirteen classes of probability of `gn_edge`). `mtp_merge` looks for the key when it has taken the block,
+among the metadata of that file only (a key of that name in the main files is not read), points
+`gn_calp` at the numbers in the mapped file and says so on the error output (`the draft
+block's file brings the table of -s gain`). A key of another type or another count is left aside
+and the engine's table stays. `gn_hook` reads the table through that pointer, one load more a
+draft. Nothing that is measured moved: every routine but the three of `src/main.s` behind
+`load_files` is at its address (the padding there took the 157 bytes), and so is every
+constant and variable, the pointer and the message being in two sections of their own behind
+the others (`calvars`, `calstr`). The text does not depend on the table: a draft is only kept
+when the model itself chose that token.
+
+The block. It was allowed on 2026-12-17 to train the draft block; the model's own weights, its
+embeddings and its output layer are not touched, and no file of the model is written. 1,404
+synthetic requests (Turkish prose, code, English prose, Turkish about code; none of them a prompt
+of the measurements or close to one, and no conversation of the service) were answered by the
+model at temperature 0 on a copy of the engine that writes out the tokens and the residual of the
+last block: 586,000 positions. Block 40 was written in PyTorch (its drafts agree with the engine's
+on 94 to 100% of positions) and trained on the CPU against the token the model chose after the
+next one, for the first draft and for those chained behind it: first 407 sequences with the
+expert matrices fixed, then one pass over 1,309 sequences with all 857 million parameters at a
+learning rate of 2e-5 (a third of that for the expert matrices), 654 steps in 4 h 46 min. 95
+sequences were kept apart. On their 35,658 positions the first draft is right in:
+
+| | the block as downloaded | after 407 sequences | after the full pass |
+|---|---|---|---|
+| Turkish prose (19,198 positions) | 63.8% | 68.0% | 69.8% |
+| code (9,481) | 90.6% | 90.9% | 91.3% |
+| Turkish about code (5,247) | 85.4% | 87.4% | 88.3% |
+| English prose (1,732) | 65.6% | 66.7% | 67.4% |
+| three drafts in a row right, Turkish prose | 18.4% | 22.7% | 24.9% |
+| three drafts in a row right, code | 66.2% | 67.6% | 68.5% |
+
+The block's table was counted on the same 95 sequences (117,574 drafts), and the block written as
+a GGUF file of 915 MB with the trained matrices as Q8_0 and the table as the key above. The
+weights are not part of this repository.
+
+Measured 2026-12-18, 05:25 to 08:23, with the service's options (`-s gain -M -F -P`), a fresh
+server each start, three rounds in turn with the order rotated, medians, timed at the client over
+the stream; at most four processes of other sessions were busy, so both columns are a little
+lower than on a quiet machine. The build and block of the service against this build with the
+trained block and its table, tokens a second:
+
+| requests | the service's | trained block | |
+|---|---|---|---|
+| eight fixed prompts of 220 tokens: code | 40.02 | 42.73 | +6.8% |
+| the same: Turkish | 30.81 | 33.40 | +8.4% |
+| ten Turkish prompts | 31.46 | 34.02 | +8.1% |
+| eight new prompts of 512 tokens: code | 45.07 | 44.49 | -1.3% |
+| the same: Turkish | 35.16 | 35.90 | +2.1% |
+| sixteen requests: code | 44.32 | 45.40 | +2.4% |
+| the same: English prose | 34.06 | 34.47 | +1.2% |
+| the same: Turkish prose | 32.58 | 34.93 | +7.2% |
+| sixteen requests with copies, all | 54.35 | 55.20 | +1.6% |
+| the 20 copy requests of [D84](#d84), all | 63.05 | 63.23 | +0.3% |
+| a context of 102,000 characters: code | 46.60 | 47.75 | +2.5% |
+| the same: a Turkish summary | 32.02 | 34.42 | +7.5% |
+
+Each prompt has one answer in both variants and all starts. More drafts are accepted on every set
+(1,081 against 992 on the eight fixed prompts, 1,160 against 1,035 on the Turkish ones).
+
+That table was measured with the first build of the change, in which the constants were 64
+bytes and the variables 8 bytes further than in the service's build. With the build described
+above, where they are at their addresses, two of the sets were measured again the same way
+(12:13 to 12:45, at most four foreign processes busy), with the same drafts and the same
+answers:
+
+| requests | the service's | trained block | |
+|---|---|---|---|
+| eight fixed prompts of 220 tokens: code | 41.21 | 43.33 | +5.1% |
+| the same: Turkish | 31.50 | 33.72 | +7.1% |
+| eight new prompts of 512 tokens: code | 44.98 | 45.54 | +1.2% |
+| the same: Turkish | 32.55 | 36.30 | |
+
+One round of the service's build was disturbed on the new prompts (19.6 on Turkish); its two
+others are 35.5 and 32.5 there, the three of the trained block 36.7, 36.3 and 35.7, so no
+percentage is given for that line.
+
+Where it is behind. On the eight new prompts the code was 1.3% behind by the median in the
+first chain; one of the three rounds of the trained block was disturbed there (39.3), the two
+others are +0.5% and -1.8%. In the repeat it is 1.2% ahead (45.8, 44.2 and 45.0 against 45.5,
+46.1 and 43.3). The two chains say no change for the code of that set.
+Single prompts that are copies move either way, as with every change of the drafts
+([D84](#d84)): the file written again -1.7%, a Turkish text written again -0.7%, an English text
+written again +5.5%; one English prompt among the copies -2.6%, where the four English prompts of
+the sixteen requests are +1.2% together. By whole sets nothing is more than 0.3% behind.
+
+The campaign's targets, 45 tokens a second on code and 40 on Turkish, are not reached with it:
+42.7 and 33.4 on the eight fixed prompts, 43.3 and 33.7 in the repeat. A second pass over the same data is not expected to
+close that: from the 407 sequences to the full pass the first draft on Turkish rose by 1.8
+points.
+
+Checks. With the change `make check` passes whole with the downloaded block (341 lines, none
+failed), and T-SPEC and T-AGAIN pass again with the trained block as the file of `-M` (100 lines,
+none failed). T-SPEC has three new cases ([testing.md](testing.md)): with a table of zeros in the
+file the engine drafts less (166 drafts against 529 over the prompts) and the tokens stay the
+same; a table of 51 numbers and one of 52 integers are left aside, and the drafts are then
+those of the engine's table (48 of 55 accepted in both). A key of that name in the main files
+has no test: it would need a copy of the model. An independent review of the first build found
+no defect and asked for what the build above does: the key read from the file of `-M` only, the
+constants and variables at their addresses, the copies of the test removed on every exit. The
+trained block is a file outside the repository, as every weight is.

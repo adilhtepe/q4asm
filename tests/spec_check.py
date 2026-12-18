@@ -20,9 +20,19 @@ without drafts (the checksum covers the block's own keys, which another block ch
 With -F, every prompt runs once more with the draft head on the rows of that id list (and
 the block of -M, if given) with -s 3, -s 4, -s auto and -s gain: token ids and state as
 without drafts.
+
+With -M and -F, the table of -s gain that a draft block's file may bring (the key
+q4asm.gain.cal, 4 x 13 float32) is checked on copies of the file of -M made under build/
+(one for the whole run, a second one for two runs; removed at the end): with a table of
+zeros the engine must say that the file brings the table and draft less over the prompts
+than with its own table, tokens and state as without drafts; a table of 51 numbers and one
+of 52 integers must be left aside.
 """
+import atexit
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 
@@ -56,11 +66,63 @@ PROMPTS = [
 ]
 
 
+def with_table(src, dst, table, elem=6):
+    """A copy of the GGUF file src with this table as its key q4asm.gain.cal (an array of float32, or of int32: 5)."""
+    size = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+    with open(src, "rb") as f:
+        head = f.read(1 << 24)
+        magic, version, n_tensors, n_kvs = struct.unpack_from("<4sIQQ", head)
+        assert magic == b"GGUF" and version == 3, (magic, version)
+        p, align, kvs, key = 24, 32, [], b"q4asm.gain.cal"
+
+        def string(p):
+            return p + 8 + struct.unpack_from("<Q", head, p)[0]
+
+        def value(p, t):
+            if t == 8:
+                return string(p)
+            if t == 9:
+                t, n = struct.unpack_from("<IQ", head, p)
+                p += 12
+                if t == 8:
+                    for _ in range(n):
+                        p = string(p)
+                    return p
+                return p + n * size[t]
+            return p + size[t]
+
+        for _ in range(n_kvs):
+            q = string(p)
+            t = struct.unpack_from("<I", head, q)[0]
+            if head[p + 8:q] == b"general.alignment":
+                align = struct.unpack_from("<I", head, q + 4)[0]
+            start, p = p, value(q + 4, t)
+            if head[start + 8:q] != key:        # a table the file has already is replaced
+                kvs.append(head[start:p])
+        kv_end = p
+        for _ in range(n_tensors):
+            p = string(p)
+            p += 4 + 8 * struct.unpack_from("<I", head, p)[0] + 12
+        data = (p + align - 1) // align * align
+        new = (head[:16] + struct.pack("<Q", len(kvs) + 1) + b"".join(kvs) + struct.pack("<Q", len(key)) + key
+               + struct.pack("<IIQ", 9, elem, len(table)) + struct.pack("<%d%s" % (len(table), "f" if elem == 6 else "i"), *table)
+               + head[kv_end:p])
+        with open(dst, "wb") as g:
+            g.write(new + b"\0" * (-len(new) % align))
+            f.seek(data)
+            shutil.copyfileobj(f, g, 1 << 24)
+
+
+said = ""
+
+
 def run(depth, text, block=()):
+    global said
     out = subprocess.run([exe, "-s", str(depth)] + list(block) + ["gen", str(N), text] + files,
                          capture_output=True, text=True, timeout=600)
     if out.returncode != 0:
         raise SystemExit("q4asm failed: " + out.stderr[-300:])
+    said = out.stderr
     lines = (out.stdout + out.stderr).split("\n")
     ids = [int(x) for x in lines[0].split()]
     m = re.search(r"drafts (\d+) accepted (\d+)", "\n".join(lines))
@@ -76,6 +138,13 @@ if len(out.stdout.split()) < 2100:
 
 bad = 0
 counts = {}
+TABLE = "the draft block's file brings the table of -s gain"
+zero, short, fewer = [], [], [0, 0]
+if mtp and ids_list:
+    os.makedirs("build", exist_ok=True)
+    zero, short = ["-M", "build/spec-table0.gguf"], ["-M", "build/spec-table51.gguf"]
+    atexit.register(lambda: [os.remove(f) for f in (zero[1], short[1]) if os.path.exists(f)])
+    with_table(mtp[1], zero[1], [0.0] * 52)
 for text in PROMPTS:
     base, _ = run(0, text)
     if len(base) != N + 1:
@@ -111,6 +180,32 @@ for text in PROMPTS:
                 "" if ids[:N] == base[:N] else ", tokens differ from plain decoding"
                 if ids[N] == plain[N] else ", the state differs"))
             bad += 0 if ok else 1
+    if zero:
+        own = (drafts, accepted, TABLE in said)     # -s gain with the block of -M and the engine's own table
+        ids, (drafts, accepted) = run("gain", text, zero + ids_list)
+        ok = ids[:N] == base[:N] and ids[N] == plain[N] and TABLE in said
+        print("%s %r -s gain, a table of zeros in the file of -M: %d drafts against %d, the engine %s" % (
+            "PASS" if ok else "FAIL", text[:30], drafts, own[0], "says so" if TABLE in said else "does not say so"))
+        bad += 0 if ok else 1
+        fewer[0] += drafts
+        fewer[1] += own[0]
+        if text is PROMPTS[2]:
+            zeros = drafts
+            for what, table, elem in (("51 numbers", [0.0] * 51, 6), ("52 integers", [0] * 52, 5)):
+                with_table(mtp[1], short[1], table, elem)
+                ids, (drafts, accepted) = run("gain", text, short + ids_list)
+                os.remove(short[1])
+                ok = ids[:N] == base[:N] and ids[N] == plain[N] and TABLE not in said
+                if not own[2]:      # -M has no table: the drafts are those of the engine's table, not of the zeros
+                    ok = ok and (drafts, accepted) == own[:2] and zeros != own[0]
+                print("%s %r -s gain, a table of %s in the file of -M is left aside: %d of %d drafts accepted%s" % (
+                    "PASS" if ok else "FAIL", text[:30], what, accepted, drafts,
+                    "" if own[2] else ", as with the engine's table"))
+                bad += 0 if ok else 1
+if zero:    # (a prompt whose drafts are all copies drafts the same with any table)
+    print("%s -s gain drafts less with a table of zeros: %d drafts against %d over the prompts" % (
+        "PASS" if fewer[0] < fewer[1] else "FAIL", fewer[0], fewer[1]))
+    bad += 0 if fewer[0] < fewer[1] else 1
 for other in (1, 2, 3, 4, "auto"):
     ok = "gain" in counts and counts["gain"] != counts.get(other)
     print("%s -s gain drafts differently from -s %s (drafts and accepted by prompt: %s against %s)" % (

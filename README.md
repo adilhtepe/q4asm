@@ -41,7 +41,11 @@ prompt (2026-12-14). With `-s auto` the drafting thresholds follow the text
 ([D81](docs/decisions.md#d81)). A further option, `-s gain`, lets a draft join a round by the
 share of such drafts that are right and what its position costs: new code 6% faster than
 `-s auto` (44.5 against 42.0 on a loaded night), a routine copied out of a long context 1%
-slower, copy requests as a class level ([D84](docs/decisions.md#d84)); the service runs with it since 2026-12-17, the table is without it. With `-P` (the lookup
+slower, copy requests as a class level ([D84](docs/decisions.md#d84)); the service runs with it since 2026-12-17, the table is without it. The file of a draft block
+can bring the table of that rule for its block; a block trained on this machine for Turkish
+and code makes the eight fixed prompts 5 to 7% faster on code and 7 to 8% on Turkish than
+the downloaded one, the text unchanged ([D85](docs/decisions.md#d85)); its weights are not in
+this repository, and the table above is without it. With `-P` (the lookup
 tables in memory) text the server never saw runs at these speeds too; without it the
 first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
@@ -169,7 +173,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D84) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D85) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

@@ -1104,13 +1104,18 @@ load_files:
     call gguf_load
     inc r12
     jmp 1b
-2:  cmp qword ptr [rip+mtp_path], 0
+2:  lea rax, [rip+gn_cal]           # the table of -s gain, unless the file of -M brings one
+    mov [rip+gn_calp], rax
+    cmp qword ptr [rip+mtp_path], 0
     jne mtp_merge
     ret
 
+.pushsection calstr,"a",@progbits   # after .rodata: nothing there moves
+s_mtp2:     .asciz "q4asm: the draft block's file brings the table of -s gain\n"
+.popsection
 # -M: load the file, then every tensor of the main files whose name begins with "blk.40."
 # takes the place, type and data of the one of that name in the file (same shape); the
-# rest of the file (its other tensors, its metadata) is dropped.  The draft block decides
+# rest of the file (its other tensors, its metadata but the table of -s gain) is dropped.  The draft block decides
 # only which tokens are proposed: the text is what the main model gives.
 mtp_merge:
     push rbx
@@ -1165,7 +1170,38 @@ mtp_merge:
     inc rbp
 7:  inc r12
     jmp 1b
-8:  mov [rip+n_tensors], r14
+8:  xor r13d, r13d                  # the table of -s gain that belongs to this block, when this
+    mov rax, r15                    # file (not the main ones) has the key q4asm.gain.cal:
+    shl rax, K_SHIFT                # 4 x 13 floats, as gn_cal of gen.s
+    lea rcx, [rip+kvs]
+    add rax, rcx
+    mov r8, [rip+n_kvs]
+    sub r8, r15
+82: test r8, r8
+    jz 81f
+    cmp qword ptr [rax+K_KLEN], 14
+    jne 83f
+    mov rdi, [rax+K_KEY]
+    mov rcx, 0x61672e6d73613471     # "q4asm.ga"
+    cmp [rdi], rcx
+    jne 83f
+    mov rcx, 0x6c61632e6e696167     # "gain.cal"
+    cmp [rdi+6], rcx
+    je 84f
+83: add rax, 1 << K_SHIFT
+    dec r8
+    jmp 82b
+84: cmp qword ptr [rax+K_TYPE], 9   # an array (the first key of that name decides)
+    jne 81f
+    mov rax, [rax+K_VAL]
+    cmp dword ptr [rax], 6          # of float32
+    jne 81f
+    cmp qword ptr [rax+4], 52
+    jne 81f
+    add rax, 12
+    mov [rip+gn_calp], rax          # (the file stays mapped)
+    inc r13
+81: mov [rip+n_tensors], r14
     mov [rip+n_kvs], r15
     test rbp, rbp                   # the file must have replaced something
     jz .Lmtp_missing
@@ -1175,7 +1211,11 @@ mtp_merge:
     call err_cstr
     lea rsi, [rip+s_nl]
     call err_cstr
-    pop r15
+    test r13, r13
+    jz 9f
+    lea rsi, [rip+s_mtp2]
+    call err_cstr
+9:  pop r15
     pop r14
     pop r13
     pop r12
@@ -1213,4 +1253,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 175, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 18, 0xcc                      # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
