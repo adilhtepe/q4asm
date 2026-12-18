@@ -88,7 +88,8 @@ Ubuntu), GNU Make 4.4.1, g++ 15.2.0 (for `tests/ref.cpp` only), Python 3.14.4.
 |---|---|
 | This repository | `/home/claude/llama.cpp-ivy-bridge/output/goal40/asm-engine` (inside the git-ignored `output/` directory of a llama.cpp fork; the fork's own instructions do not govern this program) |
 | The model | `/opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf` (24,719,106,144 bytes) and `...-00002-of-00002.gguf` (11,520,258,240 bytes) |
-| Qwen's updated draft block (2026-12-07, [D39](decisions.md#d39)) | `/data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` (1,685,523,936 bytes, Unsloth's `MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf`), served with `-M`; its Q8_0 version `/data/nvme/models/qwen4-35b-a3b-mtp1207-q8_0.gguf` (2,006,805,984 bytes) was measured and is not used |
+| Qwen's updated draft block (2026-12-07, [D39](decisions.md#d39)) | `/data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` (1,685,523,936 bytes, Unsloth's `MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf`), served with `-M` until 2026-12-18 and still the `MTP` of [`local.mk`](../local.mk), so `make check` runs with it; its Q8_0 version `/data/nvme/models/qwen4-35b-a3b-mtp1207-q8_0.gguf` (2,006,805,984 bytes) was measured and is not used |
+| The draft block trained here for Turkish and code (2026-12-18, [D85](decisions.md#d85)) | `~/.local/lib/q4asm/mtp-qwen4-35b-a3b-tr-code-1218-q8_0.gguf` (915,170,592 bytes, sha256 `d273568f...`, read-only), next to the installed binary, served with `-M` since 2026-12-18; it carries its table for `-s gain`. The tools, data and earlier blocks of the training are under `build/exp/head` (not in the repository), where `out/mtp-run2.gguf` is the same file under a second name |
 | The list of the draft head ([D41](decisions.md#d41)) | `~/.local/lib/q4asm/draft-ids.txt`, a copy of `data/draft-ids.txt` (8,426 ids), read by the service with `-F`; the texts it was made from are in this machine's scratch space only, the prompts in `data/draft-prompts.json` |
 | The reference llama.cpp | the worktree `/home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4`, branch `goal40-qwen4` at commit `423c5e3e1`, built in `build/bin`; not to be modified |
 | gguf-py | `gguf-py` inside that worktree |
@@ -252,6 +253,26 @@ tokens it keeps (up to four), and uses no processor time between requests.
   found on this machine with the draft block and the list the unit names; to go back,
   take `-s auto` out of the unit. The same build tokenizes long pieces without a
   break faster (65,000 letters in 190 ms, 643 before); ordinary prompts are unchanged.
+- **The unit runs with the draft block trained here since 2026-12-18**
+  ([D85](decisions.md#d85)), with build 86fdd9f, the first that reads a block's table
+  for `-s gain` from its file. Against the downloaded block, on fresh servers with the
+  unit's options, three rounds in turn with at most four foreign processes busy: the
+  eight fixed prompts 43.33 tokens per second against 41.21 on code (+5.1%) and 33.72
+  against 31.50 on Turkish (+7.1%); with the first build of the change +6.8% and +8.4%,
+  ten Turkish prompts +8.1%, sixteen requests +4.0%, the copy requests level as sets.
+  The code of eight longer prompts is level (-1.3% in one chain, +1.2% in the next).
+  The targets set for that work, 45 on code and 40 on Turkish, were not reached. It
+  was decided to install the block. Before that the whole of `make check` passed with
+  the build (341 lines, none failed) and T-SPEC and T-AGAIN with the trained block
+  (100 lines). Asked of the installed service right after, the eight fixed prompts
+  gave the answers of the measurements, which are those with the downloaded block,
+  with 1,081 of 1,337 drafts accepted as measured; 17 processes of other sessions
+  were busy then, so the speeds of that run (25.9 to 38.7) say nothing. The file of
+  kept conversations (4 conversations) was not read by the new start, as with every
+  change of the draft block's file, and is written anew. To go back, put
+  `-M /data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` in the unit; the build before
+  is `q4asm.prev-2ad363e` next to the installed one, and the new build runs the
+  downloaded block as the old one did.
 - **The unit runs with `-s gain` since 2026-12-17** ([D84](decisions.md#d84)), with
   build 2ad363e (the build before, 08d994a, does not have the option). Against
   `-s auto` it was 6.1% faster on new code (44.5 tokens per second against 42.0), 3.4%
