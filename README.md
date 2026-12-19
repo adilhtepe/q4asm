@@ -51,6 +51,25 @@ first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54))
 ran with its own speculative decoding. The two columns were not measured on the same day;
 dates, conditions and every other measurement are in [docs/plan.md](docs/plan.md).
 
+**Magnitude 0.3.41.** [Magnitude](https://github.com/magnitudedev/magnitude), release
+`@magnitudedev/cli@0.3.41`, on the same machine and the same model file (2026-12-20):
+
+| Generation, tokens per second | Code prompt | Turkish prompt |
+|---|---|---|
+| Magnitude 0.3.41, no drafter | 0.55 | 0.56 |
+| Magnitude 0.3.41, the MTP heads in the model file (its recommended drafter) | 0.26 and 0.55 | 0.18 and 0.53 |
+| q4asm `-s gain` with the block trained here | 45.6 | 34.3 |
+
+The same two prompts over HTTP at temperature 0, reasoning off, from the first piece of the
+answer to its end. Magnitude answered with 48 tokens, once without a drafter and in two
+runs with one (both are given; its assessment of the machine was still running during the
+first); q4asm with 220, the median of five rounds. The first piece came from Magnitude after 92 to 150
+seconds for a prompt of 45 tokens. Magnitude has code for SSE4.2 and then for AVX2; this
+processor has AVX but not AVX2, so it gets the lowest of those levels, which Magnitude's
+documentation calls supported but slow, and its own estimate for this model here is
+"~0 tok/s". The figures say nothing about newer processors or GPUs. Its separate DFlash2
+drafter for this model was not tried.
+
 **Quality.** The products use the same integer arithmetic on the same quantized weights as
 llama.cpp. On a 2600-token text the perplexity of q4asm lies inside or next to the range
 of llama.cpp's own results with two batch sizes, and q4asm agrees with llama.cpp on the
