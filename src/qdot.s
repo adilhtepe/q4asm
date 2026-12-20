@@ -224,6 +224,7 @@ mv_rows:
     mov rsi, [rsp+48]
     mov rdx, r13
     mov [rsp+56], r13
+    mov rcx, [rsp+72]               # pair identity for the LoRA post-op
     call [rip+mv_post]
     mov r13, [rsp+56]
     add qword ptr [rsp+72], 32
@@ -257,6 +258,7 @@ mv_rows:
     mov rsi, [rsp+48]
     mov rdx, r13
     mov [rsp+56], r13
+    mov rcx, [rsp+72]
     call rax
     mov r13, [rsp+56]
 5:
@@ -2235,6 +2237,7 @@ kern_q6k_m:
     mov rsi, [rsp+48]
     mov rdx, r13
     mov [rsp+56], r13
+    mov rcx, [rsp+72]
     call rax
     mov r13, [rsp+56]
 5:  add qword ptr [rsp+72], 32
@@ -2580,6 +2583,7 @@ act_q8kp:
     mov rsi, [rsp+48]
     mov rdx, r13
     mov [rsp+56], r13
+    mov rcx, [rsp+72]
     call rax
     mov r13, [rsp+56]
 5:  add qword ptr [rsp+72], 32
@@ -3031,6 +3035,7 @@ kern_q8r_w:
     mov rsi, [rsp+48]
     mov rdx, r13
     mov [rsp+56], r13
+    mov rcx, [rsp+72]
     call rax
     mov r13, [rsp+56]
 5:  add qword ptr [rsp+72], 32

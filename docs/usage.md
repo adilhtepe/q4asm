@@ -74,6 +74,32 @@ get slower.
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
 | `-G` | the sampler without its short cuts ([D63](decisions.md#d63)): every logit is compared alone and, under a grammar, every token is put to the grammar's reader. The answers are the same; the test suite uses it to check that | off |
 | `-P` | the two lookup tables (token embeddings and the n-gram table, 10.5 GB) are copied into private memory at start. A token reads 17 of their rows from the mapped file; where that file is not wholly in the page cache (it rarely is: the rows are random and read once), and most of all on a filesystem with large or compressed records, a row costs up to a millisecond. With the copy no request waits for the disk ([D54](decisions.md#d54)) | off |
+| `--lora <file>` | Load a Qwen4 GGUF LoRA adapter at scale 1. Up to eight adapters, in argument order, after the other options. | off |
+| `--lora-scaled <file> <scale>` | Load a Qwen4 GGUF LoRA with an explicit finite multiplier (including negative or zero). Repeat alongside `--lora`. | off |
+
+LoRA adapters are loaded at startup and must target tensors in the same base model.
+A and B may use F16, BF16 or F32, with ranks from 1 through 8192. The effective
+coefficient is the CLI scale times alpha/rank when alpha is present and nonzero,
+or the CLI scale alone otherwise. The coefficient multiplies the result of B(Ax).
+
+All model matrix products, including the MoE router, the individual routed expert
+matrices, shared experts, hyper-connection, attention, indexer, PLE, MTP, and output
+head, share this implementation. The draft head takes its adapter rows from the
+same dynamic token ID maps as its base weights. Embedding and PLE n-gram tables use
+the lookup form of GGUF LoRA. Depthwise SSM and PLE convolutions materialize only
+their small updated weights at startup. Unsupported targets, missing pairs and
+incompatible dimensions are errors. The packed base matrices keep their original
+quantization, while mapped adapter matrices are read in their stored precision.
+
+Example with two adapters:
+
+```sh
+./q4asm -s gain --lora first.gguf --lora-scaled second.gguf 0.5 serve 8189 model-00001-of-00002.gguf model-00002-of-00002.gguf
+```
+
+The kept-conversation identity includes the ordered adapter files and scales. Use a
+separate `-k` path when serving another adapter combination.
+
 
 `python3 tools/ids_text.py <model.gguf> <a.ids> [<from> [<to>]]` prints the text of saved
 token ids; with a second `.ids` file in place of the range it prints how many tokens the two
@@ -131,6 +157,8 @@ kept conversations stays valid. Another list can be made from other texts with
 | `toolcall <request file> <text file> <files>` | the `tool_calls` element for a tool-call text of the model (tests) |
 | `[-b N] bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work); with `-b N` each product has N activations, as in a batch of N tokens |
 | `list`, `dequant`, `test-linear`, `test-exp` | checks of the early milestones |
+| `test-linear-at <tensor> <first> <count> <files>` | deterministic product for a partial row range in one matrix/expert, including LoRA |
+| `test-lookup <tensor> <row> <files>` | a dequantized embedding row, including LoRA |
 
 ## Limits
 

@@ -12,14 +12,19 @@
 .include "defs.inc"
 
 .section .rodata
-s_usage:    .ascii "usage: q4asm [-t <threads>] <command>; commands:\n       q4asm list <model.gguf> [<second split file>]\n"
+s_usage:    .ascii "usage: q4asm [-t <threads>] [--lora <adapter.gguf> ...] <command>; commands:\n       q4asm list <model.gguf> [<second split file>]\n"
             .ascii "       q4asm dequant <tensor> <max elements> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm fwd <dump file or -> <id,id,...> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm [--lora-scaled <adapter.gguf> <scale>] <command>\n"
             .asciz "       q4asm test-exp\n"
+s_lora:     .asciz "--lora"
+s_lora_scaled: .asciz "--lora-scaled"
 s_list:     .asciz "list"
 s_dequant:  .asciz "dequant"
 s_tlinear:  .asciz "test-linear"
+s_tlinear_at: .asciz "test-linear-at"
+s_tlookup: .asciz "test-lookup"
 s_texp:     .asciz "test-exp"
 s_benchmv:  .asciz "bench-mv"
 pn0: .asciz "Mcycles: hc "
@@ -68,6 +73,8 @@ e_notensor: .asciz "q4asm: no tensor of that name\n"
 .bss
 .lcomm batch_ids, TMAX*4
 .lcomm batch_n, 8
+.lcomm test_first, 8
+.lcomm test_count, 8
 
 .bss
 .lcomm mtp_path, 8                # -M: file of the draft block, or 0
@@ -242,7 +249,43 @@ _start:
     mov qword ptr [rip+smp_plain], 1
     add rbp, 8
     dec rbx
-66: mov rdi, r14
+66: mov rsi, [rbp+8]
+    lea rdi, [rip+s_lora]
+    call str_eq
+    jne 68f
+    cmp rbx, 4
+    jb .Lusage
+    mov rdi, [rbp+16]
+    mov eax, 0x3f800000
+    vmovd xmm0, eax
+    call lora_register
+    add rbp, 16
+    sub rbx, 2
+    jmp 66b
+68: mov rsi, [rbp+8]
+    lea rdi, [rip+s_lora_scaled]
+    call str_eq
+    jne 67f
+    cmp rbx, 5
+    jb .Lusage
+    mov rsi, [rbp+24]
+    call js_valid
+    cmp eax, 3
+    jne .Lusage
+    mov rsi, [rbp+24]
+    call js_ws
+    call js_num
+    vcvtsd2ss xmm0, xmm0, xmm0
+    vmovd eax, xmm0
+    and eax, 0x7fffffff
+    cmp eax, 0x7f800000
+    jae .Lusage
+    mov rdi, [rbp+16]
+    call lora_register
+    add rbp, 24
+    sub rbx, 3
+    jmp 66b
+67: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
     lea rdi, [rip+s_texp]
@@ -262,6 +305,14 @@ _start:
     lea rdi, [rip+s_tlinear]
     call str_eq
     je .Lcmd_tlinear
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_tlinear_at]
+    call str_eq
+    je .Lcmd_tlinear_at
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_tlookup]
+    call str_eq
+    je .Lcmd_tlookup
     mov rsi, [rbp+8]
     lea rdi, [rip+s_benchmv]
     call str_eq
@@ -904,16 +955,44 @@ read_text:
     jb 9b
     jmp exit_ok
 
+.Lcmd_tlinear_at:
+    cmp rbx, 6
+    jb .Lusage
+    mov rsi, [rbp+24]
+    call parse_u64
+    mov [rip+test_first], rax
+    mov rsi, [rbp+32]
+    call parse_u64
+    test rax, rax
+    jz .Lusage
+    mov [rip+test_count], rax
+    mov r12d, 5
+    jmp .Ltest_linear
 .Lcmd_tlinear:
     cmp rbx, 4
     jb .Lusage
     mov r12d, 3
+.Ltest_linear:
     call load_files
     mov rsi, [rbp+16]
     call find_tensor
     test rax, rax
     jz .Lnotensor
     mov r13, rax
+    mov rax, [rip+test_count]
+    test rax, rax
+    jnz 3f
+    mov rax, [r13+T_DIMS+8]
+    mov [rip+test_count], rax
+3:  mov rax, [rip+test_first]
+    xor edx, edx
+    div qword ptr [r13+T_DIMS+8]
+    cmp rax, [r13+T_DIMS+16]
+    jae .Lusage
+    add rdx, [rip+test_count]
+    jc .Lusage
+    cmp rdx, [r13+T_DIMS+8]
+    ja .Lusage
     mov rdi, [r13+T_DIMS]
     shl rdi, 2
     call alloc
@@ -931,16 +1010,58 @@ read_text:
     vmovss [r14+rcx*4], xmm0
     inc rcx
     jmp 1b
-2:  mov rdi, [r13+T_DIMS+8]
+2:  mov rdi, [rip+test_count]
     shl rdi, 2
     call alloc
     mov r15, rax                    # y
     mov rdi, r13
     mov rsi, r14
     mov rdx, r15
-    call linear
+    mov rcx, [rip+test_first]
+    mov r8, [rip+test_count]
+    call linear_at
     mov rsi, r15
-    mov rdx, [r13+T_DIMS+8]
+    mov rdx, [rip+test_count]
+    shl rdx, 2
+    call write_all
+    jmp exit_ok
+
+# test-lookup <tensor> <row> <files...>: dequantized embedding plus LoRA.
+.Lcmd_tlookup:
+    cmp rbx, 5
+    jb .Lusage
+    mov rsi, [rbp+24]
+    call parse_u64
+    mov r14, rax
+    mov r12d, 4
+    call load_files
+    mov rsi, [rbp+16]
+    call find_tensor
+    test rax, rax
+    jz .Lnotensor
+    mov r13, rax
+    cmp r14, [r13+T_DIMS+8]
+    jae .Lusage
+    mov rdi, [r13+T_DIMS]
+    shl rdi, 2
+    call alloc
+    mov r15, rax
+    mov edi, [r13+T_TYPE]
+    mov rsi, [r13+T_DIMS]
+    call type_row_bytes
+    imul rax, r14
+    mov rsi, [r13+T_DATA]
+    add rsi, rax
+    mov edi, [r13+T_TYPE]
+    mov rdx, r15
+    mov rcx, [r13+T_DIMS]
+    call dequant
+    mov rdi, r13
+    mov rsi, r14
+    mov rdx, r15
+    call lora_lookup
+    mov rsi, r15
+    mov rdx, [r13+T_DIMS]
     shl rdx, 2
     call write_all
     jmp exit_ok
@@ -1107,8 +1228,9 @@ load_files:
 2:  lea rax, [rip+gn_cal]           # the table of -s gain, unless the file of -M brings one
     mov [rip+gn_calp], rax
     cmp qword ptr [rip+mtp_path], 0
-    jne mtp_merge
-    ret
+    je 3f
+    call mtp_merge
+3:  jmp lora_load
 
 .pushsection calstr,"a",@progbits   # after .rodata: nothing there moves
 s_mtp2:     .asciz "q4asm: the draft block's file brings the table of -s gain\n"

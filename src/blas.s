@@ -133,6 +133,7 @@ linear_at:
 # Start a product over rows of tensors shaped and typed like this one: picks the kernel.
 # rdi = tensor entry.  Clobbers rax, rcx, rdx, rsi.
 mv_begin:
+    mov qword ptr [rip+lora_any], 0
     mov qword ptr [rip+mv_nseg], 0
     mov qword ptr [rip+mv_post], 0
     mov qword ptr [rip+mv_npair], 0
@@ -295,7 +296,16 @@ mv_act:
 # Open a segment of the current product: rows first .. first + count - 1 of a tensor.
 # rdi = tensor entry, rsi = first row, rdx = row count.  Clobbers rax, rcx, rsi.
 mv_seg:
-    mov rax, [rip+mv_nseg]
+    cmp qword ptr [rip+lora_count], 0
+    je 1f
+    push rdi
+    push rsi
+    push rdx
+    call lora_segment
+    pop rdx
+    pop rsi
+    pop rdi
+1:  mov rax, [rip+mv_nseg]
     cmp rax, MAX_SEG
     jae 3f
     mov rcx, rax
@@ -382,7 +392,18 @@ mv_pair:
     shl rax, 5
     lea rdx, [rip+mv_segs-32]
     inc qword ptr [rdx+rax+16]
-    ret
+    cmp qword ptr [rip+lora_count], 0
+    je 2f
+    push rsi
+    push rdi
+    lea rax, [rip+slot_x]
+    mov rdi, [rax+rdi*8]
+    mov rsi, [rip+mv_npair]
+    dec rsi
+    call lora_record
+    pop rdi
+    pop rsi
+2:  ret
 3:  lea rsi, [rip+e_seg]
     jmp die
 
@@ -437,6 +458,10 @@ warm_publish:
 # Also keeps cycles, bytes and calls per element type in prof2 (24 bytes per type).
 mv_run:
     push rbx
+    cmp qword ptr [rip+lora_any], 0
+    je 4f
+    call lora_prepare
+4:
     mov rax, [rip+mv_jobno]         # The products of a pass come in the same order every
     inc qword ptr [rip+mv_jobno]    # pass.  Tell the idle threads what the next product
     cmp rax, WARM_JOBS-2            # read in the pass before (thread.s), and note what

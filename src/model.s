@@ -56,6 +56,11 @@
 .equ X_NHCN, 40
 .equ X_NHCD, 41
 .equ X_NHCU, 42
+.equ LORA_HC, (1<<X_HAD)|(1<<X_HAU)|(1<<X_HFD)|(1<<X_HFU)
+.equ LORA_FFN, (1<<X_FGI)|(1<<X_FGIS)|(1<<X_FGE)|(1<<X_FUE)|(1<<X_FDE)|(1<<X_FGS)|(1<<X_FUS)|(1<<X_FDS)
+.equ LORA_ATTN, (1<<X_QKVG)|(1<<X_BA)|(1<<X_SSO)|(1<<X_AQ)|(1<<X_AK)|(1<<X_AV)|(1<<X_AO)|(1<<X_IQP)|(1<<X_IKP)
+.equ LORA_PLE_MTP, (1<<X_PK)|(1<<X_PV)|(1<<X_NEH)|(1<<X_NHCD)|(1<<X_NHCU)
+.equ LORA_MATS, LORA_HC|LORA_FFN|LORA_ATTN|LORA_PLE_MTP
 .equ REQ_ALL, 0x3fff                # slots every block needs
 .equ REQ_L, 0x1fc000                # linear-attention blocks
 .equ REQ_A, 0x1e07e00000            # full-attention blocks
@@ -533,6 +538,81 @@ dump_vec:
     call dump_write
     add rsp, 40
 9:  ret
+
+# rsi = adapter target name (NUL-terminated).
+# eax = 1 matmul, 2 embedding lookup, 3 convolution, 0 unsupported.
+# Clobbers caller-saved registers.
+.globl model_lora_kind
+model_lora_kind:
+    push rbx
+    push r12
+    mov r12, rsi
+    xor ebx, ebx
+1:  lea rax, [rip+gn_tab]
+    mov rdi, [rax+rbx*8]
+    mov rsi, r12
+    call str_eq
+    je 2f
+    inc ebx
+    cmp ebx, 6
+    jb 1b
+    jmp 3f
+2:  mov eax, 2
+    test ebx, ebx
+    je 9f
+    cmp ebx, 5
+    je 9f
+    xor eax, eax
+    cmp ebx, 2
+    je 9f
+    mov eax, 1
+    jmp 9f
+3:  mov rsi, r12
+    cmp dword ptr [rsi], 0x2e6b6c62
+    jne 8f
+    add rsi, 4
+    movzx eax, byte ptr [rsi]
+    sub eax, '0'
+    cmp eax, 9
+    ja 8f
+    xor ecx, ecx
+4:  movzx eax, byte ptr [rsi]
+    sub eax, '0'
+    cmp eax, 9
+    ja 5f
+    imul ecx, ecx, 10
+    add ecx, eax
+    cmp ecx, 40
+    ja 8f
+    inc rsi
+    jmp 4b
+5:  cmp byte ptr [rsi], '.'
+    jne 8f
+    lea r12, [rsi+1]
+    xor ebx, ebx
+6:  lea rax, [rip+sfx_tab]
+    mov rdi, [rax+rbx*8]
+    mov rsi, r12
+    call str_eq
+    je 7f
+    inc ebx
+    cmp ebx, N_SFX
+    jb 6b
+    jmp 8f
+7:  mov eax, 3
+    cmp ebx, X_CONV
+    je 9f
+    cmp ebx, X_PCONV
+    je 9f
+    mov rax, LORA_MATS
+    bt rax, rbx
+    setc al
+    movzx eax, al
+    jmp 9f
+8:  xor eax, eax
+9:  pop r12
+    pop rbx
+    ret
 
 # Find every tensor the forward pass uses and allocate the per-block state.
 # Call once, after the model files are loaded.  Clobbers all caller-saved registers.
@@ -1142,6 +1222,9 @@ mtp_head_init:
     mov [rdi+T_DIMS+8], rax
     mov rax, [rip+mtp_tmp]
     mov [rdi+T_DATA], rax
+    mov rsi, rbx
+    mov rdx, [rip+mtp_ids]
+    call lora_alias
     call s1_init                    # Q6_K rows: stored with 4 bits (D78); then the first stage
     pop r14
     pop r13
@@ -4052,6 +4135,7 @@ ple_gather:
     mov rsi, [r14+T_DIMS]
     call type_row_bytes
     pop rdx
+    push rdx
     imul rdx, rax
     mov rsi, [r14+T_DATA]
     add rsi, rdx
@@ -4061,6 +4145,12 @@ ple_gather:
     lea rdx, [rbp+O_ple_emb+rdx]
     mov ecx, 128
     call dequant
+    pop rsi
+    mov rdi, r14
+    mov rdx, rbx
+    shl rdx, 9
+    lea rdx, [rbp+O_ple_emb+rdx]
+    call lora_lookup
     inc ebx
     cmp ebx, 16
     jb 5b
@@ -4089,6 +4179,10 @@ embed_tok:
     lea rdx, [rbp+O_R]
     mov ecx, D
     call dequant
+    mov rdi, rbx
+    mov rsi, r13
+    lea rdx, [rbp+O_R]
+    call lora_lookup
     DUMPW d_embd, R, D
     lea rsi, [rbp+O_R]
     lea rdi, [rbp+O_R+D*4]
@@ -4364,6 +4458,10 @@ mtp_in_a:
     lea rdx, [rbp+O_ex]
     mov ecx, D
     call dequant
+    mov rdi, rbx
+    mov rsi, r13
+    lea rdx, [rbp+O_ex]
+    call lora_lookup
     mov r8, [rip+mtp_ge]
     lea rsi, [rbp+O_ex]
     mov rdx, rsi
@@ -5757,6 +5855,10 @@ s1_init:
     mov [rdx+T_NAME], rax
     mov qword ptr [rdx+T_NLEN], 9
     mov qword ptr [rdx+T_DIMS+8], S1_ROWS
+    mov rdi, rdx
+    mov rsi, rbx
+    mov rdx, [rip+s1_ids]
+    call lora_alias
     pop rbx
 9:  ret
 
