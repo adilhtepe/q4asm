@@ -8,7 +8,7 @@
 .data
 .balign 8
 mv_small:   .quad 1 << 18           # bytes: below this one chunk per thread
-node_split: .quad 144               # of 256: rows of a matrix below mv_static that node 0 takes
+node_split: .quad 128               # of 256: rows of a matrix below mv_static that node 0 takes
 mv_static:  .quad 4 << 20           # bytes: below this a fixed share per thread (pool_rows)
 mv_big:     .quad 1 << 19          # bytes: from this on four chunks per thread (the last
                                     # chunks of the threads end apart; smaller ones cut that wait)
@@ -174,6 +174,12 @@ mv_begin:
     cmove r8, r9
     cmp eax, GT_BF16
     cmove r8, r9
+    cmp eax, GT_Q6KP
+    jne .Lstore_multi
+    cmp qword ptr [rip+prof_sec], P_HEAD
+    jne .Lstore_multi
+    lea r8, [rip+kern_head_quad]
+.Lstore_multi:
     mov [rip+mv_kern_m], r8
     pop r9
     pop r8
@@ -252,7 +258,7 @@ act_q8r:
     dec rcx
     jnz 1b
     ret
-.skip 56, 0xcc                     # keeps the code after it a multiple of 256 bytes from where it was measured
+.skip 56, 0xcc                     # (the code after it stands 22 bytes on since D86, and was measured there)
 
 # Prepare an activation for the kernel of the current product.
 # rsi = x (f32, mv_nin elements), rdi = slot (0 .. 319).

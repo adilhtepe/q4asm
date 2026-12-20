@@ -1531,6 +1531,9 @@ kern_q5k:
 # 16 int8 scales, d).  Values are stored with an offset of 32.
 kern_q6k:
     KJOB_ENTER
+    # Directly place the two high bits in positions 4 and 5.
+    vmovdqa xmm14, [rip+k_03]
+    vpsllw xmm14, xmm14, 4
 1:  KJOB_ROW
 2:  prefetcht0 [r14+PF_K]
     prefetcht0 [r14+PF_K+64]
@@ -1551,16 +1554,16 @@ kern_q6k:
     vmovdqu xmm8, [r14+64*\h]
     vmovdqu xmm9, [r14+64*\h+16]
     vpand xmm10, xmm8, xmm15
-    vpand xmm11, xmm3, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsllw xmm11, xmm3, 4
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 0, xmm1, 0
     .else
     K6_PIECE xmm10, xmm11, 128, xmm2, 0
     .endif
     vpand xmm10, xmm9, xmm15
-    vpand xmm11, xmm4, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsllw xmm11, xmm4, 4
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 16, xmm1, 1
     .else
@@ -1569,9 +1572,7 @@ kern_q6k:
     # q3: high nibbles of ql[0..31], high bits 4-5
     vpsrlw xmm10, xmm8, 4
     vpand xmm10, xmm10, xmm15
-    vpsrlw xmm11, xmm3, 4
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpand xmm11, xmm3, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 64, xmm1, 4
     .else
@@ -1579,9 +1580,7 @@ kern_q6k:
     .endif
     vpsrlw xmm10, xmm9, 4
     vpand xmm10, xmm10, xmm15
-    vpsrlw xmm11, xmm4, 4
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpand xmm11, xmm4, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 80, xmm1, 5
     .else
@@ -1591,18 +1590,16 @@ kern_q6k:
     vmovdqu xmm8, [r14+64*\h+32]
     vmovdqu xmm9, [r14+64*\h+48]
     vpand xmm10, xmm8, xmm15
-    vpsrlw xmm11, xmm3, 2
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsllw xmm11, xmm3, 2
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 32, xmm1, 2
     .else
     K6_PIECE xmm10, xmm11, 160, xmm2, 2
     .endif
     vpand xmm10, xmm9, xmm15
-    vpsrlw xmm11, xmm4, 2
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsllw xmm11, xmm4, 2
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 48, xmm1, 3
     .else
@@ -1611,9 +1608,8 @@ kern_q6k:
     # q4: high nibbles of ql[32..63], high bits 6-7
     vpsrlw xmm10, xmm8, 4
     vpand xmm10, xmm10, xmm15
-    vpsrlw xmm11, xmm3, 6
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsrlw xmm11, xmm3, 2
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 96, xmm1, 6
     .else
@@ -1621,9 +1617,8 @@ kern_q6k:
     .endif
     vpsrlw xmm10, xmm9, 4
     vpand xmm10, xmm10, xmm15
-    vpsrlw xmm11, xmm4, 6
-    vpand xmm11, xmm11, [rip+k_03]
-    vpsllw xmm11, xmm11, 4
+    vpsrlw xmm11, xmm4, 2
+    vpand xmm11, xmm11, xmm14
     .if \h == 0
     K6_PIECE xmm10, xmm11, 112, xmm1, 7
     .else
@@ -3117,3 +3112,159 @@ kern_q8r_c4:
     mov rsp, [rsp+Q8C4_RSP]
     ret
 .skip 180, 0xcc
+
+.text
+# Main Q6KP head. Unpack the high bits directly into bits 4..5.
+# Keep four independent integer sums per weight block. The final
+# one to three activations use the existing pair and scalar tails.
+# Each activation retains the original lane and block reduction order.
+.globl kern_head_quad
+.macro HP_PIECE lsrc, lsh, hsrc, hsh, xoff
+    .if \lsh
+    vpsrlw xmm10, \lsrc, 4
+    vpand xmm10, xmm10, xmm15
+    .else
+    vpand xmm10, \lsrc, xmm15
+    .endif
+    .if \hsh < 4
+    vpsllw xmm11, \hsrc, 4-\hsh
+    vpand xmm11, xmm11, xmm14
+    .elseif \hsh == 4
+    vpand xmm11, \hsrc, xmm14
+    .else
+    vpsrlw xmm11, \hsrc, \hsh-4
+    vpand xmm11, xmm11, xmm14
+    .endif
+    vpor xmm10, xmm10, xmm11
+    vmovdqu [rsp+KM_TMP+\xoff], xmm10
+.endm
+
+
+.macro HP_INIT acc, off, reg
+    mov \reg, [r9+8+\off]
+    add \reg, r8
+    mov rdx, [r9+24+\off]
+    add rdx, r10
+    vpmaddwd \acc, xmm12, [rdx]
+    vpmaddwd xmm8, xmm13, [rdx+16]
+    vpaddd \acc, \acc, xmm8
+.endm
+.macro HP_STEP acc, reg, j
+    vpmaddubsw xmm8, xmm0, [\reg+32*\j]
+    vpmaddubsw xmm9, xmm1, [\reg+32*\j+16]
+    vpaddw xmm8, xmm8, xmm9
+    vpmaddwd xmm8, xmm8, xmm2
+    vpaddd \acc, \acc, xmm8
+.endm
+.macro HP_END acc, off
+    mov rax, [r9+16+2*\off]
+    vbroadcastss xmm8, dword ptr [rax+rbx*4]
+    vmulps xmm8, xmm8, [rsp+KM_D4]
+    vcvtdq2ps \acc, \acc
+    vmulps \acc, \acc, xmm8
+    vaddps \acc, \acc, [r15+\off]
+    vmovups [r15+\off], \acc
+.endm
+
+.balign 64
+kern_head_quad:
+    KM_ENTER
+    vmovdqa xmm14, [rip+k_03]
+    vpsllw xmm14, xmm14, 4
+    vxorps xmm0, xmm0, xmm0
+    vmovups [rsp+KM_ACC-32], xmm0
+    vmovups [rsp+KM_ACC-16], xmm0
+1:  KM_ROW_BEGIN
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    prefetcht0 [r14+PF_K+192]
+    vpmovsxbw xmm1, qword ptr [r14+192]     # scales 0..7
+    vpmovsxbw xmm2, qword ptr [r14+200]     # scales 8..15
+    vpxor xmm4, xmm4, xmm4          # for the offset term: -32 times the scales
+    vpsllw xmm3, xmm1, 5
+    vpsubw xmm3, xmm4, xmm3
+    vmovdqu [rsp+KM_V1], xmm3
+    vpsllw xmm3, xmm2, 5
+    vpsubw xmm3, xmm4, xmm3
+    vmovdqu [rsp+KM_V2], xmm3
+    .irp j, 0, 1, 2, 3
+    vpshufb xmm3, xmm1, [rip+k_bw2+16*\j]
+    vmovdqu [rsp+KM_SCL+16*\j], xmm3
+    vpshufb xmm3, xmm2, [rip+k_bw2+16*\j]
+    vmovdqu [rsp+KM_SCL+64+16*\j], xmm3
+    .endr
+    movzx eax, word ptr [r14+208]
+    vmovd xmm5, eax
+    vcvtph2ps xmm5, xmm5
+    vshufps xmm5, xmm5, xmm5, 0
+    vmovups [rsp+KM_D4], xmm5
+    .irp h, 0, 1
+    vmovdqu xmm3, [r14+128+32*\h]           # high bits for elements l = 0..15
+    vmovdqu xmm4, [r14+144+32*\h]           # l = 16..31
+    vmovdqu xmm8, [r14+64*\h]
+    vmovdqu xmm9, [r14+64*\h+16]
+    HP_PIECE xmm8, 0, xmm3, 0, 128*\h
+    HP_PIECE xmm9, 0, xmm4, 0, 128*\h+16
+    HP_PIECE xmm8, 4, xmm3, 4, 128*\h+64
+    HP_PIECE xmm9, 4, xmm4, 4, 128*\h+80
+    vmovdqu xmm8, [r14+64*\h+32]
+    vmovdqu xmm9, [r14+64*\h+48]
+    HP_PIECE xmm8, 0, xmm3, 2, 128*\h+32
+    HP_PIECE xmm9, 0, xmm4, 2, 128*\h+48
+    HP_PIECE xmm8, 4, xmm3, 6, 128*\h+96
+    HP_PIECE xmm9, 4, xmm4, 6, 128*\h+112
+    .endr
+    KM_PAIRS_BEGIN
+    cmp rcx, 4
+    jb 8f
+    vmovdqu xmm12, [rsp+KM_V1]
+    vmovdqu xmm13, [rsp+KM_V2]
+7:  HP_INIT xmm4, 0, rsi
+    HP_INIT xmm5, 32, r11
+    HP_INIT xmm6, 64, rdi
+    HP_INIT xmm7, 96, rax
+    .irp j, 0,1,2,3,4,5,6,7
+    vmovdqu xmm0, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm1, [rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2, [rsp+KM_SCL+16*\j]
+    HP_STEP xmm4, rsi, \j
+    HP_STEP xmm5, r11, \j
+    HP_STEP xmm6, rdi, \j
+    HP_STEP xmm7, rax, \j
+    .endr
+    HP_END xmm4, 0
+    HP_END xmm5, 16
+    HP_END xmm6, 32
+    HP_END xmm7, 48
+    add r9, 128
+    add r15, 64
+    sub rcx, 4
+    jz 6f
+    cmp rcx, 4
+    jae 7b
+8:
+    vpxor xmm4, xmm4, xmm4          # no step before the first
+    vpxor xmm5, xmm5, xmm5
+    vxorps xmm12, xmm12, xmm12
+    vxorps xmm13, xmm13, xmm13
+    cmp rcx, 2
+    jb 5f
+3:  KM6_PAIR2
+    sub rcx, 2
+    cmp rcx, 2
+    jae 3b
+5:  KM6_TAIL2                       # of the last step
+    test rcx, rcx
+    jz 6f
+    KM6_LAST
+6:
+    add r14, 210
+    inc rbx
+    cmp rbx, [rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12, r13
+    jb 1b
+    add rsp, KM_FRAME
+    ret

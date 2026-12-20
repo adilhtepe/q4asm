@@ -45,7 +45,9 @@ slower, copy requests as a class level ([D84](docs/decisions.md#d84)); the servi
 can bring the table of that rule for its block; a block trained on this machine for Turkish
 and code makes the eight fixed prompts 5 to 7% faster on code and 7 to 8% on Turkish than
 the downloaded one, the text unchanged ([D85](docs/decisions.md#d85)); its weights are not in
-this repository, and the table above is without it. With `-P` (the lookup
+this repository, and the table above is without it. A draft head in two stages and kernels for
+passes with drafts add about 2 to 3% on code and 1% on Turkish, measured on a disturbed night
+([D86](docs/decisions.md#d86)). With `-P` (the lookup
 tables in memory) text the server never saw runs at these speeds too; without it the
 first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
@@ -58,7 +60,7 @@ dates, conditions and every other measurement are in [docs/plan.md](docs/plan.md
 |---|---|---|
 | Magnitude 0.3.41, no drafter | 0.55 | 0.56 |
 | Magnitude 0.3.41, the MTP heads in the model file (its recommended drafter) | 0.26 and 0.55 | 0.18 and 0.53 |
-| q4asm `-s gain` with the block trained here | 45.6 | 34.3 |
+| q4asm `-s gain` with the block trained here ([D86](docs/decisions.md#d86)) | 47.2 | 35.4 |
 
 The same two prompts over HTTP at temperature 0, reasoning off, from the first piece of the
 answer to its end. Magnitude answered with 48 tokens, once without a drafter and in two
@@ -192,7 +194,7 @@ GPU program. The engine itself stays specific to its processor on `main` too: wh
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D85) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D86) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 

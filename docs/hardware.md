@@ -141,11 +141,12 @@ slower and uses the other socket's channels, so:
   activation and the lines the results go to live on socket 0). The copy at start is made by the threads that
   will later read the rows, which is what places the pages.
 - A product over part of a matrix splits that part in half between the sockets, but its
-  rows lie where the whole matrix put them. The draft head reads the first 65,536 rows of
+  rows lie where the whole matrix put them. The draft head read the first 65,536 rows of
   the output layer, all in socket 0's half, so it has a copy of its own, split like any
   matrix ([D40](decisions.md#d40)): a draft step takes a quarter less time. With 4 bits
   a weight in that copy instead of the file's 6.56 a draft step reads 76 MB instead of 110
-  ([D78](decisions.md#d78)).
+  ([D78](decisions.md#d78)); with the 32,768 rows it has since [D86](decisions.md#d86) the whole copy is 38 MB, and
+  most steps of `-s gain` read 19.
 - Threads are pinned, one per core, 12 on each socket. A product is one job over the rows
   of a matrix; a thread takes rows of its own socket first.
 - What has to cross the sockets is kept small: the quantized activation (a few kilobytes,
@@ -174,8 +175,9 @@ different sockets.
   block first. This is part of the attention rework that made long contexts 14% faster.
 - **L1 has 64 sets of 8 lines, and the workspaces of the tokens of a batch are a
   multiple of 4 KB apart.** The same field of eight tokens falls into the same sets. The
-  batch job of the delta rule copies the keys, queries and values of at most seven tokens
-  to its stack first, laid out so that none of them is 4 KB from the row being updated.
+  batch job of the delta rule copies the keys, queries and values of a group of tokens
+  to its stack first. With groups of seven none of them was 4 KB from the row being updated; the groups of nine
+  since [D86](decisions.md#d86) give that up for one group in a pass with eight drafts.
 - **Twelve threads on a socket, sixteen heads.** A job with one unit per head of linear
   attention gives four threads two heads and eight threads one, and lasts as long as two.
   The batch job of the delta rule hands out quarters of heads instead

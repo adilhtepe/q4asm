@@ -70,7 +70,7 @@ get slower.
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)); when the file has the key `q4asm.gain.cal`, its 52 numbers are the table of `-s gain` for that block ([D85](decisions.md#d85)) | the model's own |
-| `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 65,536 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 65,536 ids |
+| `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 32,768 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 32,768 ids |
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
 | `-G` | the sampler without its short cuts ([D63](decisions.md#d63)): every logit is compared alone and, under a grammar, every token is put to the grammar's reader. The answers are the same; the test suite uses it to check that | off |
 | `-P` | the two lookup tables (token embeddings and the n-gram table, 10.5 GB) are copied into private memory at start. A token reads 17 of their rows from the mapped file; where that file is not wholly in the page cache (it rarely is: the rows are random and read once), and most of all on a filesystem with large or compressed records, a row costs up to a millisecond. With the copy no request waits for the disk ([D54](decisions.md#d54)) | off |
@@ -104,13 +104,15 @@ block's file brings the table of -s gain`; without the key, or with a key of ano
 engine's table is used. The key is read from the file of `-M` only
 ([D85](decisions.md#d85)).
 
-The draft head scores 65,536 of the 248,320 tokens. The first 65,536 ids hold most English
-and code tokens, but 40% of the tokens of Turkish prose lie above them, so without a list
+The draft head scores 32,768 of the 248,320 tokens ([D86](decisions.md#d86); 65,536 before). More than
+40% of the tokens of Turkish prose lie above the lowest ids, so without a list
 a Turkish answer gets a draft for little more than half of its tokens.
-`data/draft-ids.txt` lists the 8,426 tokens of a mixed text: the answers of the server to
-the 28 prompts of `data/draft-prompts.json` (Turkish, English, code) and ten articles of
-the Turkish Wikipedia. With it, Turkish prose gets 9% more tokens per second, and code and
-English stay where they were. Whatever the list, the server gives the last 2,048 rows to
+`data/draft-ids.txt` lists 24,313 tokens, two lists taken in turn: the 8,426 tokens of a mixed text (the
+answers of the server to the 28 prompts of `data/draft-prompts.json`, Turkish, English and code, and ten
+articles of the Turkish Wikipedia), and the tokens of the server's answers to the synthetic requests the
+block of [D85](decisions.md#d85) was trained on, the most frequent first. The order counts: the first
+14,336 are in the part of the head that every draft step computes. The first list alone gave Turkish prose
+9% more tokens per second when it came, with code and English where they were. Whatever the list, the server gives the last 2,048 rows to
 the tokens of the prompts it receives that the head does not hold, so the names and
 words of a conversation can be drafted in its answers ([D57](decisions.md#d57)). `-F` does not change what a conversation keeps, so a file of
 kept conversations stays valid. Another list can be made from other texts with

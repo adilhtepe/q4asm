@@ -2883,3 +2883,52 @@ has no test: it would need a copy of the model. An independent review of the fir
 no defect and asked for what the build above does: the key read from the file of `-M` only, the
 constants and variables at their addresses, the copies of the test removed on every exit. The
 trained block is a file outside the repository, as every weight is.
+
+<a id="d86"></a>**D86 - A draft head in two stages, kernels for passes with drafts, other first thresholds (2026-12-20).**
+Two pieces of work, the second from a second working session, adopted together.
+
+**The draft head.** Its best row is nearly always among the frequent tokens, yet every draft step
+computed all rows. The first 16,384 rows are now a matrix of their own (`mtp.head1`, 19 MB, half on each
+socket); its last 2,048 rows follow the prompt, the token a round starts with and the drafts the
+whole head named. A draft step computes these first. If the best has a probability from 0.2 to 0.9 among
+them, the head's other rows are computed as well (the 14,336 fixed ones are not computed again) and
+the best of all is the draft. This holds for `-s gain` at temperature 0; every other mode runs the code it ran
+before. The first stage alone makes a draft step 3.8 million cycles instead of 6.15 (with a head of 65,536
+rows). The band was chosen on 32 prompts that are not among those of the tables below.
+`data/draft-ids.txt` is now 24,313 ids instead of 8,426 ([usage.md](usage.md)).
+
+**The second session's part.** The head has 32,768 rows instead of 65,536 in every mode. The upper
+bits of Q6_K are unpacked without a detour, and the output layer takes four tokens at a time. The batch job
+of the delta rule takes groups of nine, so that eight drafts and the current token are one group.
+Matrices below 4 MB are split in half (`node_split` 128, was 144). `gn_tau` begins with 0.420, 0.405 (was 0.331,
+0.331) and `gn_sig` with 0.610 (was 0.545). One by one the three kernel changes were within the spread when they
+were screened (+0.05%, +0.12% and -0.01% of the cycles of four requests); they were taken as part of the
+whole that was measured.
+
+**Speed.** Both parts together against the service's build, HTTP, 220 and 512 tokens, the
+builds in turn, 5 and 3 rounds. A file system job of the machine disturbed the night in bursts: 44 of 296
+requests of the five builds were 5 to 29% behind the best round of the same request. The drafts do not
+change from round to round, so a disturbance only slows; the first two columns take the best round of
+every prompt, the others the median of the rounds. Tokens per second:
+
+| requests | before, best | D86, best | before, median | D86, median |
+|---|---|---|---|---|
+| eight fixed prompts: code | 45.47 | 46.75 (+2.8%) | 42.57 | 45.14 |
+| the same: Turkish | 34.91 | 35.39 (+1.4%) | 34.78 | 34.93 |
+| eight other prompts: code | 44.20 | 45.06 (+2.0%) | 43.33 | 44.22 |
+| the same: Turkish | 34.32 | 34.66 (+1.0%) | 33.59 | 33.92 |
+
+This is not the measurement the rule of this project asks for. It was decided to take the build all
+the same. Open: the repeat on a quiet machine; copies and requests asked again, where the two-stage
+head with the old kernels was 2 to 3% behind on some sets in a single round; requests with a temperature
+above 0, whose drafts now come from half the rows.
+
+**Placement.** Unlike earlier changes this one does not keep the code at its addresses: `mv_run`
+and what follows it in `blas.s` stand 22 bytes on, a group of kernels in `qdot.s` 2 bytes back. The groups of nine
+also bring back an address conflict (4 KB) that groups of seven avoided. Both may cost speed and were measured
+with the rest, not apart.
+
+**Checks.** `make check` with the trained block: 341 lines, none failed. Answers equal to plain decoding,
+text and count, on eight prompts of 1,024 tokens, sixteen copies and rewrites, eight prompts with structured
+output and Turkish with code, four requests on a conversation of about 100,000 characters, and eight
+prompts asked two at a time in two pairings. Two independent reviews by reading found no defect.

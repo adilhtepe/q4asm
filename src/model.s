@@ -438,7 +438,7 @@ mcx1:       .space mcx_end - mcx
 .balign 8
 dump_fd:    .quad -1
 .globl ws_size, o_logits, mtp_rows, mtp_ids
-mtp_rows:   .quad 65536             # rows of the output layer the draft head computes
+mtp_rows:   .quad 32768             # rows of the output layer the draft head computes
 mtp_ids:    .quad 0                 # -> u32 per row of the draft head: its token id
 state_size: .quad SET_SIZE + 11*32*128*4 + HCD*4 + 16
 ws_size:    .quad WS_SIZE
@@ -1142,7 +1142,7 @@ mtp_head_init:
     mov [rdi+T_DIMS+8], rax
     mov rax, [rip+mtp_tmp]
     mov [rdi+T_DATA], rax
-    call mtp_n4conv                 # Q6_K rows: stored with 4 bits (D78)
+    call s1_init                    # Q6_K rows: stored with 4 bits (D78); then the first stage
     pop r14
     pop r13
     pop r12
@@ -1156,7 +1156,7 @@ mtp_head_init:
 # words of its conversation, and a token without a row cannot be drafted: of the tokens of
 # the framework's answers the head held 92.6%, with the prompt's tokens 99.7%.  A row is
 # copied from the output layer as the products read it; the token that had the row leaves.
-# Drafts change, the text does not.  Call between passes.
+# Drafts change, the text does not.  Call between passes, or in mtp_draft while no product is under way (s1_head).
 # rdi = token ids (u32), rsi = their number.  Clobbers all caller-saved registers.
 .equ MTP_DYN, 2048                  # a power of two; a prompt of the framework brings 550
 mtp_follow:
@@ -1183,7 +1183,8 @@ mtp_follow:
     jae 9f
     mov eax, [r14+r8*4]
     inc r8
-    cmp rax, [rip+n_vocab]
+    call s1_follow                  # (first stage) ends with: cmp rax, [rip+n_vocab]
+    .byte 0x66, 0x90
     jae 1b
     bts qword ptr [r13], rax
     jc 1b                           # the head holds it
@@ -2649,23 +2650,24 @@ delta_job:
 # rdi = node (heads 16 node ..), rsi = first part, rdx = end part (parts of a node: 16 DJB_S).
 .equ DJB_SL, 2
 .equ DJB_S, 1 << DJB_SL
-.equ DJB_G, 7                       # tokens per group: with the row, 8 slots of 512 bytes = 4 KiB,
-                                    # so no q or k slot is 4 KiB from the row (store-to-load aliasing)
+# One batch of eight drafts plus the current token fits in one group.
+# Reserve 64 bytes per scalar array and 80 for nine state pointers.
+.equ DJB_G, 9
 .equ DJB_ROW, 0
 .equ DJB_K, 512
-.equ DJB_DEC, 4096                  # 7 floats
-.equ DJB_BETA, 4096+32
-.equ DJB_DST, 4096+64               # 7 pointers: the head's state in the set a token writes, or 0
-.equ DJB_SRC, 4096+128              # row of the state the group reads
-.equ DJB_G0, 4096+136               # first token of the group
-.equ DJB_LNT, 4096+144              # 1: the group's last version is not read again in this pass
-.equ DJB_SP, 4096+152
-.equ DJB_U, 4096+160                # the part
-.equ DJB_J0, 4096+168               # its first row
-.equ DJB_Q, 4608
-.equ DJB_V, 8192
-.equ DJB_OUT, 8192+3584
-.equ DJB_FRAME, 8192+2*3584
+.equ DJB_DEC, DJB_K+DJB_G*512
+.equ DJB_BETA, DJB_DEC+64
+.equ DJB_DST, DJB_BETA+64
+.equ DJB_SRC, DJB_DST+80
+.equ DJB_G0, DJB_SRC+8
+.equ DJB_LNT, DJB_SRC+16
+.equ DJB_SP, DJB_SRC+24
+.equ DJB_U, DJB_SRC+32
+.equ DJB_J0, DJB_SRC+40
+.equ DJB_Q, DJB_DEC+512
+.equ DJB_V, DJB_Q+DJB_G*512
+.equ DJB_OUT, DJB_V+DJB_G*512
+.equ DJB_FRAME, DJB_OUT+DJB_G*512
 .macro DJB_UPD row, st
     xor ecx, ecx
 1:  vmulps ymm2, ymm7, [r13+rcx]
@@ -4560,8 +4562,10 @@ mtp_draft:
     LT rdx, X_NHCU
     call hc_mix
     PROF_ON P_MATVEC                # draft head: mtp_rows tokens of the vocabulary only
-    mov rdi, [rip+mtp_tens]         # (mtp_ids: by default the low ids, the frequent tokens);
-    call mv_begin                   # a draft that misses costs speed, never correctness
+    call s1_head                    # (first stage) the product, the best row and its probability
+    .byte 0xe9                      # jmp .Ls1_done
+    .long .Ls1_done - . - 4
+    .byte 0x66, 0x90
     mov rsi, [rip+ws_base]
     add rsi, O_xm
     xor edi, edi
@@ -4610,6 +4614,7 @@ mtp_draft:
     vmovss xmm0, [rip+f_one]
     vdivss xmm0, xmm0, xmm5
     vmovss [rip+mtp_p], xmm0
+.Ls1_done:
     vzeroupper
     sub [rip+n_past], r14
     PROF_OFF P_PLE
@@ -5685,4 +5690,282 @@ sfx_dims:
     .quad 8192, 1, 1, 1                # nextn.hc_head_norm.weight
     .quad 8192, 256, 1, 1              # nextn.hc_head_down.weight
     .quad 256, 8192, 1, 1              # nextn.hc_head_up.weight
-.skip 88, 0xcc                       # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+
+# ---- A first stage for the draft head ----
+.equ S1_ROWS, 16384                # rows of the first stage (a multiple of 8)
+.equ S1_DYN, 2048                  # the last of them follow the prompts (a power of two)
+.pushsection s1vars,"aw",@nobits
+.globl s1_n, s1_x
+s1_tens:  .space 8                  # the first stage's entry in the tensor table, or 0
+s1_ids:   .space 8                  # -> u32 per row: its token
+s1_bits:  .space 8                  # -> one bit per token: the first stage holds it
+s1_dynp:  .space 8                  # s1_follow: the next of its rows
+s1_n:     .space 8                  # draft steps that computed the first stage
+s1_x:     .space 8                  # of them: went on to the whole head
+.popsection
+s1_name:  .ascii "mtp.head1"
+s1_lo:    .float 0.2
+s1_hi:    .float 0.9
+s1_m20:   .float -20.0
+
+# Behind mtp_n4conv: the first S1_ROWS rows of the head (the first of the -F list) again as a tensor of their own,
+# which model_localize places half on each node.  Only for a head with 4 bits and -s gain.  Registers as mtp_n4conv.
+s1_init:
+    call mtp_n4conv
+    cmp qword ptr [rip+mtp_n4], 0
+    je 9f
+    cmp dword ptr [rip+sp_mode], 2  # only -s gain uses it
+    jne 9f
+    cmp qword ptr [rip+mtp_rows], 2*S1_ROWS
+    jb 9f
+    cmp qword ptr [rip+n_tensors], MAX_TENSORS
+    jae 9f
+    push rbx
+    mov rbx, [rip+mtp_tens]
+    mov edi, S1_ROWS*4
+    call alloc
+    mov [rip+s1_ids], rax
+    mov rdi, rax
+    mov rsi, [rip+mtp_ids]
+    mov ecx, S1_ROWS
+    rep movsd
+    mov rdi, [rip+n_vocab]
+    add rdi, 63
+    shr rdi, 3
+    call alloc
+    mov [rip+s1_bits], rax
+    mov rsi, [rip+s1_ids]
+    xor ecx, ecx
+1:  mov edx, [rsi+rcx*4]
+    bts qword ptr [rax], rdx
+    inc ecx
+    cmp ecx, S1_ROWS
+    jb 1b
+    mov rax, [rip+n_tensors]        # the entry is the head's with fewer rows: model_localize copies the rows
+    mov rdi, rax
+    shl rdi, T_SHIFT
+    lea rcx, [rip+tensors]
+    add rdi, rcx
+    inc rax
+    mov [rip+n_tensors], rax
+    mov [rip+s1_tens], rdi
+    mov rdx, rdi
+    mov rsi, rbx
+    mov ecx, 1 << T_SHIFT
+    rep movsb
+    lea rax, [rip+s1_name]
+    mov [rdx+T_NAME], rax
+    mov qword ptr [rdx+T_NLEN], 9
+    mov qword ptr [rdx+T_DIMS+8], S1_ROWS
+    pop rbx
+9:  ret
+
+# In mtp_follow's loop: the first stage's last S1_DYN rows go, in turn, to the tokens of a prompt it does not hold.
+# rax = the token, r12 = the bytes of a row.  Keeps rax, rbx, r8-r15 (the loop loads the others again); ends with the
+# comparison the loop goes on with.
+s1_follow:
+    cmp rax, [rip+n_vocab]
+    jae 9f
+    cmp qword ptr [rip+s1_tens], 0
+    je 8f
+    mov rcx, [rip+s1_bits]
+    bts qword ptr [rcx], rax
+    jc 8f
+    push rax
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    mov rbx, [rip+s1_tens]
+    mov rdx, [rip+s1_dynp]
+    lea rsi, [rdx+1]
+    and esi, S1_DYN-1
+    mov [rip+s1_dynp], rsi
+    add rdx, S1_ROWS-S1_DYN
+    mov r9, [rip+s1_ids]
+    mov esi, [r9+rdx*4]             # the token that leaves
+    btr qword ptr [rcx], rsi
+    mov [r9+rdx*4], eax
+    mov rdi, rdx
+    imul rdi, r12
+    add rdi, [rbx+T_DATA]
+    push rdi                        # the row, with 4 bits, from the output layer as it is kept (n4_follow)
+    mov rdx, [rip+g_tab+8]
+    push rax
+    push rdx
+    mov edi, [rdx+T_TYPE]
+    mov rsi, [rdx+T_DIMS]
+    call type_row_bytes
+    pop rdx
+    pop rsi
+    imul rsi, rax
+    add rsi, [rdx+T_DATA]
+    mov edi, [rdx+T_TYPE]
+    lea rdx, [rip+n4_f]
+    mov rcx, [rbx+T_DIMS]
+    cmp edi, GT_Q6KP
+    jne 1f
+    call q6kp_f32
+    jmp 2f
+1:  call dequant
+2:  pop rdi
+    lea rsi, [rip+n4_f]
+    mov rcx, [rbx+T_DIMS]
+    call n4_quant
+    vzeroupper
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rax
+8:  cmp rax, [rip+n_vocab]
+9:  ret
+
+# In mtp_draft, in place of the two instructions that begin the head's product.  With a first stage and greedy
+# drafts: the product, the best row and its probability -> ebx = the draft's token, mtp_p = its probability among the
+# rows computed, P_MATVEC stopped, and the return leads to the jump over the head's own product and loops.  Else the
+# two instructions, and the return goes behind that jump: mtp_draft as it was.
+s1_head:
+    cmp qword ptr [rip+s1_tens], 0
+    je 5f
+    mov eax, [rip+smp_temp]         # drawn drafts (gen.s: not 0 >= temperature) read all the head's rows
+    lea ecx, [rax+rax]
+    test ecx, ecx
+    jz 0f                           # +-0
+    test eax, eax
+    jns 5f                          # above 0, or not a number
+    cmp ecx, 0xff000000
+    ja 5f                           # not a number
+0:  test r14, r14                   # step 0: the token the round starts with is the model's own:
+    jnz 1f                          # it gets a row (in the head if it has none, in the first stage)
+    lea rdi, [rip+mtp_tok]
+    mov esi, 1
+    call mtp_follow
+1:  mov rdi, [rip+s1_tens]
+    call mv_begin
+    mov rsi, [rip+ws_base]
+    add rsi, O_xm
+    xor edi, edi
+    call mv_act
+    mov rdi, [rip+s1_tens]
+    xor esi, esi
+    mov edx, S1_ROWS
+    call mv_seg
+    xor edi, edi
+    mov rsi, [rip+ws_base]
+    add rsi, O_logits
+    call mv_pair
+    call mv_run
+    mov rsi, [rip+ws_base]
+    add rsi, O_logits
+    mov ecx, S1_ROWS
+    call s1_tail
+    mov rax, [rip+s1_ids]
+    mov ebx, [rax+rdx*4]
+    inc qword ptr [rip+s1_n]
+    vmovss xmm0, [rip+mtp_p]
+    vucomiss xmm0, [rip+s1_hi]
+    jae 6f
+    vucomiss xmm0, [rip+s1_lo]
+    jb 6f
+    inc qword ptr [rip+s1_x]
+    call 7f
+    sub rsp, 8                      # the whole head's draft gets a row in the first stage
+    mov [rsp], ebx
+    mov rdi, rsp
+    mov esi, 1
+    call mtp_follow
+    add rsp, 8
+6:  PROF_OFF P_MATVEC
+    ret
+5:  mov rdi, [rip+mtp_tens]         # the two instructions the call stands for
+    call mv_begin
+    add qword ptr [rsp], 5          # and on behind the jump
+    ret
+# The rest of the head behind the first stage's result: the head's rows from S1_ROWS - S1_DYN on (the rows before
+# them are the first stage's fixed rows, whose results stand in the logits already) -> ebx, mtp_p over all rows.
+7:  push qword ptr [rip+mv_jobno]   # this product is not one of the pass's order (mv_run):
+    mov qword ptr [rip+mv_jobno], 4096    # (WARM_JOBS of blas.s) nothing noted, nothing announced
+    mov rdi, [rip+mtp_tens]
+    call mv_begin
+    mov rsi, [rip+ws_base]
+    add rsi, O_xm
+    xor edi, edi
+    call mv_act
+    mov rdi, [rip+mtp_tens]
+    mov esi, S1_ROWS-S1_DYN
+    mov rdx, [rip+mtp_rows]
+    sub rdx, S1_ROWS-S1_DYN
+    call mv_seg
+    xor edi, edi
+    mov rsi, [rip+ws_base]
+    add rsi, O_logits+4*(S1_ROWS-S1_DYN)
+    call mv_pair
+    call mv_run
+    pop qword ptr [rip+mv_jobno]
+    mov rsi, [rip+ws_base]
+    add rsi, O_logits
+    mov rcx, [rip+mtp_rows]
+    call s1_tail
+    mov rax, [rip+mtp_ids]
+    mov ebx, [rax+rdx*4]
+    ret
+
+# The largest of rcx logits at rsi (rcx a multiple of 8) -> edx = its first row, mtp_p = 1 / sum exp(l - max); the sum
+# leaves out groups of eight that are all more than 20 below the largest (32,768 such rows add less than 7e-5 to a
+# sum that is at least 1).  Clobbers rax, ymm0-ymm6 and what vexp8 does.
+s1_tail:
+    vmovups ymm6, [rsi]
+    mov eax, 8
+1:  cmp rax, rcx
+    jae 2f
+    vmaxps ymm6, ymm6, [rsi+rax*4]
+    add rax, 8
+    jmp 1b
+2:  vextractf128 xmm0, ymm6, 1
+    vmaxps xmm6, xmm6, xmm0
+    vshufps xmm0, xmm6, xmm6, 0x4e
+    vmaxps xmm6, xmm6, xmm0
+    vshufps xmm0, xmm6, xmm6, 0xb1
+    vmaxps xmm6, xmm6, xmm0
+    vshufps xmm6, xmm6, xmm6, 0
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    xor eax, eax
+3:  vcmpps ymm0, ymm6, [rsi+rax*4], 0
+    vmovmskps edx, ymm0
+    test edx, edx
+    jnz 4f
+    add rax, 8
+    cmp rax, rcx
+    jb 3b
+    xor eax, eax                    # none equals it (a logit that is not a number): row 0
+    mov edx, 1
+4:  bsf edx, edx
+    add edx, eax
+    push rdx
+    vbroadcastss ymm4, dword ptr [rip+s1_m20]
+    vxorps ymm5, ymm5, ymm5
+    xor eax, eax
+5:  vmovups ymm0, [rsi+rax*4]
+    vsubps ymm0, ymm0, ymm6
+    vcmpps ymm1, ymm0, ymm4, 0x1e
+    vmovmskps edx, ymm1
+    test edx, edx
+    jz 6f
+    call vexp8
+    vaddps ymm5, ymm5, ymm0
+6:  add rax, 8
+    cmp rax, rcx
+    jb 5b
+    vextractf128 xmm0, ymm5, 1
+    vaddps xmm5, xmm5, xmm0
+    vhaddps xmm5, xmm5, xmm5
+    vhaddps xmm5, xmm5, xmm5
+    vmovss xmm0, [rip+f_one]
+    vdivss xmm0, xmm0, xmm5
+    vmovss [rip+mtp_p], xmm0
+    pop rdx
+    ret
+.skip 216, 0xcc                       # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

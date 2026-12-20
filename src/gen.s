@@ -146,7 +146,11 @@ gn_pl:   .space 8                   # -s gain: the place (in the sequence) of th
 gn_k:    .space 8                   # -s gain: drafts that followed the place before the chain left it
 gn_d:    .space 8                   # -s gain: of 256: the doubt in copy rounds (of the sequence) without draft steps
                                     # (kept from request to request: it is what the copies so far were worth)
-         .space 4096-48             # (a page with them: what stands behind moves by a page, D84)
+short_head: .space 4
+runner_id: .space 4
+runner_next: .space 4
+pending_pair: .space 4
+         .space 4096-64             # (a page with them: what stands behind moves by a page, D84)
 .bss
 .balign 64
 .globl seq, seq_n, cur_logits, spec_on, sp_drafts, sp_accepts
@@ -3170,10 +3174,10 @@ gn_cal:  .float 0.006, 0.085, 0.151, 0.186, 0.290, 0.388, 0.441, 0.515, 0.631, 0
          .float 0.032, 0.046, 0.095, 0.193, 0.243, 0.357, 0.390, 0.496, 0.555, 0.672, 0.750, 0.839, 0.976
          .float 0.052, 0.052, 0.093, 0.142, 0.245, 0.302, 0.421, 0.455, 0.521, 0.640, 0.738, 0.830, 0.968
          .float 0.004, 0.073, 0.103, 0.146, 0.218, 0.309, 0.346, 0.424, 0.528, 0.620, 0.704, 0.776, 0.954
-gn_tau:  .float 0.331, 0.331, 0.488, 0.500, 0.400, 0.550, 0.463, 0.563    # position n + 1: what it adds / 80
+gn_tau:  .float 0.420, 0.405, 0.488, 0.500, 0.400, 0.550, 0.463, 0.563    # position n + 1: what it adds / 80
          .float 0.500, 0.315, 0.315, 0.315, 0.315, 0.315, 0.315           # 9 .. 15: checked rounds only
                                                                            # (from the passes of 9 and 15: 455, 605)
-gn_sig:  .float 0.545, 0.753, 0.770, 0.637, 0.837, 0.720, 0.853           # after n drafts: (the next
+gn_sig:  .float 0.610, 0.753, 0.770, 0.637, 0.837, 0.720, 0.853           # after n drafts: (the next
                                                                            # position + a step) / 60
 .set gn_q, sp_retry                 # the chain's share: sp_retry is free in this mode
 .skip 124, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

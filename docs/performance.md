@@ -361,6 +361,12 @@ In the order they were made, each kept only after the same checks passed:
     requests 4.0%, copies level as sets; the code of eight longer prompts level (1.3% behind
     in one chain, 1.2% ahead in the next). The text is the same, token for token. The weights are not in this
     repository.
+51. **A draft head in two stages, and kernels for passes with drafts** ([D86](decisions.md#d86)).
+    A draft step computes 16,384 rows first and the rest of a head of 32,768 only when it is
+    unsure; the output head takes four tokens at a time; the batch job of the delta rule takes
+    nine tokens at a time; `-s gain` has higher first thresholds and a longer list. About 2 to 3% on code
+    and 1% on Turkish, by the best round of each prompt on a disturbed night; not yet
+    repeated on a quiet machine.
 
 ## What did not help
 

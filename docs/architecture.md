@@ -312,11 +312,14 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
 
 - **The draft head.** Block 40 of the model file, or of another file given with `-M`
   ([D39](decisions.md#d39)), proposes the token after the next one from the residual of
-  the last block. It computes only 65,536 rows of the output layer: by default the first
-  65,536 ids, where English and code are; with `-F`, the ids of a list first, such as
+  the last block. It has only 32,768 rows of the output layer ([D86](decisions.md#d86)): by default the first
+  32,768 ids, where English and code are; with `-F`, the ids of a list first, such as
   the tokens of Turkish text ([D41](decisions.md#d41)). The last 2,048 of the rows follow
   the conversation: at the start of a request they go, in turn, to the tokens of the
-  prompt that the head does not hold ([D57](decisions.md#d57)). A miss costs speed, never
+  prompt that the head does not hold ([D57](decisions.md#d57)). With `-s gain` and temperature 0
+  a draft step computes 16,384 rows first (the first 14,336 of the head and 2,048 that follow the
+  conversation) and the rest of the head only when the best of them has a probability from 0.2 to 0.9
+  ([D86](decisions.md#d86)). A miss costs speed, never
   correctness. After every pass the block's attention cache takes the keys and values
   of the new tokens (`mtp_fill`), without computing the attention itself
   ([D62](decisions.md#d62)). Those rows are copied at load into a matrix of their own, half on each
