@@ -198,9 +198,10 @@ kept conversations stays valid. Another list can be made from other texts with
 - The model reasons before it answers when the request asks for it
   ([D83](decisions.md#d83)): `reasoning_effort` with `xhigh`, `high`, `low` or `off`, the
   names of the model's template (`medium` counts as `high`, `minimal` as `low`, `none`
-  as `off`), or `enable_thinking` (`false` is off, `true` is `high` unless an effort
-  other than `off` is named). Both may also stand in `chat_template_kwargs`, which is
-  read last and so has the last word. The
+  as `off`, `max` and `ultra` as `xhigh`), or `enable_thinking` (`false` is off, `true` is `high` unless an effort
+  other than `off` is named). Hermes Agent may also send a `reasoning` object with
+  `effort` and `enabled`. This is read first, top-level settings next, and
+  `chat_template_kwargs` last. The
   reasoning comes back as `reasoning_content` of the message, in a stream as deltas of
   that name before the content, without the `<think>` tags and without white space at
   its ends; `max_tokens` and the usage count its tokens. A request that forces a tool

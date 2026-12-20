@@ -3163,7 +3163,22 @@ req_think:
     call req_format
     push rbx
     push r12
+    push r13
+    push r14
     mov ebx, -1                     # no effort named yet
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_reasoning]
+    call js_get
+    test rax, rax
+    jz 10f
+    cmp byte ptr [rax], '{'
+    jne 10f
+    mov r12, rax
+    lea r13, [rip+k_nested_effort]
+    lea r14, [rip+k_nested_enabled]
+    call 5f
+10: lea r13, [rip+k_effort]
+    lea r14, [rip+k_enable]
     mov r12, [rip+body]
     call 5f
     mov rsi, [rip+body]
@@ -3194,11 +3209,13 @@ req_think:
     mov [rip+fl_lit], rax
     mov rax, [rip+content]
     mov [rip+ct_split], rax
+    pop r14
+    pop r13
     pop r12
     pop rbx
     ret
 5:  mov rsi, r12                    # the two settings of the object at r12 into ebx
-    lea rdi, [rip+k_effort]
+    mov rdi, r13
     call js_get
     test rax, rax
     jz 6f
@@ -3217,7 +3234,7 @@ req_think:
     jmp 51b
 53: mov ebx, edx
 6:  mov rsi, r12
-    lea rdi, [rip+k_enable]
+    mov rdi, r14
     call js_get
     test rax, rax
     jz 9f
@@ -3428,11 +3445,17 @@ th_high:  .asciz "high"
 th_low:   .asciz "low"
 th_key:   .asciz "\"reasoning_content\":\""
 th_json:  .asciz ",\"reasoning_content\":\""
+k_nested_effort: .asciz "effort"
+k_nested_enabled: .asciz "enabled"
 k_effort: .asciz "reasoning_effort"
 k_enable: .asciz "enable_thinking"
 k_ctk:    .asciz "chat_template_kwargs"
 th_tab:   .byte 3                   # effort, name; 0xff ends the table
           .asciz "xhigh"
+          .byte 3
+          .asciz "max"
+          .byte 3
+          .asciz "ultra"
           .byte 2
           .asciz "high"
           .byte 2

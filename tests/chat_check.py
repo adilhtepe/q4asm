@@ -100,14 +100,16 @@ env.globals["raise_exception"] = raise_exception
 template = env.from_string(source)
 
 
-EFFORT = {"xhigh": "xhigh", "high": "high", "medium": "high", "low": "low", "minimal": "low", "off": "off",
+EFFORT = {"max": "xhigh", "ultra": "xhigh", "xhigh": "xhigh", "high": "high", "medium": "high", "low": "low", "minimal": "low", "off": "off",
           "none": "off"}
 
 
 def effort_of(request):
     """The reasoning effort q4asm takes from a request (docs/usage.md, D83)."""
     effort = None
-    for where in (request, request.get("chat_template_kwargs")):
+    nested = request.get("reasoning")
+    nested = {"reasoning_effort": nested.get("effort"), "enable_thinking": nested.get("enabled")} if isinstance(nested, dict) else {}
+    for where in (nested, request, request.get("chat_template_kwargs")):
         if not isinstance(where, dict):
             continue
         if isinstance(where.get("reasoning_effort"), str) and where["reasoning_effort"] in EFFORT:
@@ -240,6 +242,11 @@ RENDER = [
         {"role": "user", "content": "q"},
         {"role": "assistant", "reasoning_content": "\n thought \n", "content": "\n\na"},
         {"role": "user", "content": "q2"}]}),
+    ("Hermes nested reasoning", {"reasoning": {"enabled": True, "effort": "high"}, "messages": [{"role": "user", "content": "q"}]}),
+    ("Hermes nested disabled", {"reasoning": {"enabled": False, "effort": "max"}, "messages": [{"role": "user", "content": "q"}]}),
+    ("Hermes explicit override", {"reasoning": {"effort": "low"}, "reasoning_effort": "max", "messages": [{"role": "user", "content": "q"}]}),
+    ("Hermes max maps to xhigh", {"reasoning_effort": "max", "messages": [{"role": "user", "content": "q"}]}),
+    ("Hermes ultra maps to xhigh", {"reasoning_effort": "ultra", "messages": [{"role": "user", "content": "q"}]}),
     ("medium counts as high", {"reasoning_effort": "medium", "messages": [{"role": "user", "content": "q"}]}),
     ("minimal counts as low", {"reasoning_effort": "minimal", "messages": [{"role": "user", "content": "q"}]}),
     ("none counts as off", {"reasoning_effort": "none", "messages": [{"role": "user", "content": "q"}]}),

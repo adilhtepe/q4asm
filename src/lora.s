@@ -453,6 +453,14 @@ lora_alias:
 lora_dot:
     cmp edi, GT_F32
     je dot_f32
+    # Common GGUF ranks: use the two F16C accumulators without the generic loop.
+    cmp edi, GT_F16
+    jne .Ldot_generic
+    cmp ecx, 16
+    je .Ldot_16
+    cmp ecx, 32
+    je .Ldot_32
+.Ldot_generic:
     # Match dot_f32's accumulation order, including the scalar tail.
     vxorps xmm0, xmm0, xmm0
     vxorps xmm1, xmm1, xmm1
@@ -512,6 +520,38 @@ lora_dot:
     dec ecx
     jnz 4b
 6:  vzeroupper
+    ret
+
+.Ldot_32:
+    vcvtph2ps ymm0, xmmword ptr [rdx]
+    vcvtph2ps ymm1, xmmword ptr [rdx+16]
+    vcvtph2ps ymm2, xmmword ptr [rdx+32]
+    vcvtph2ps ymm3, xmmword ptr [rdx+48]
+    vmulps ymm0, ymm0, [rsi]
+    vmulps ymm1, ymm1, [rsi+32]
+    vmulps ymm2, ymm2, [rsi+64]
+    vmulps ymm3, ymm3, [rsi+96]
+    vxorps ymm4, ymm4, ymm4
+    vaddps ymm0, ymm4, ymm0
+    vaddps ymm1, ymm4, ymm1
+    vaddps ymm0, ymm0, ymm2
+    vaddps ymm1, ymm1, ymm3
+    jmp .Ldot_short_reduce
+.Ldot_16:
+    vcvtph2ps ymm0, xmmword ptr [rdx]
+    vcvtph2ps ymm1, xmmword ptr [rdx+16]
+    vmulps ymm0, ymm0, [rsi]
+    vmulps ymm1, ymm1, [rsi+32]
+    vxorps ymm4, ymm4, ymm4
+    vaddps ymm0, ymm4, ymm0
+    vaddps ymm1, ymm4, ymm1
+.Ldot_short_reduce:
+    vaddps ymm0, ymm0, ymm1
+    vextractf128 xmm1, ymm0, 1
+    vaddps xmm0, xmm0, xmm1
+    vhaddps xmm0, xmm0, xmm0
+    vhaddps xmm0, xmm0, xmm0
+    vzeroupper
     ret
 
 # rdi = one adapter, rsi = x, rdx = scratch, rcx = expert number.
