@@ -90,7 +90,7 @@ Ubuntu), GNU Make 4.4.1, g++ 15.2.0 (for `tests/ref.cpp` only), Python 3.14.4.
 | The model | `/opt/qwen4-bench/Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL-00001-of-00002.gguf` (24,719,106,144 bytes) and `...-00002-of-00002.gguf` (11,520,258,240 bytes) |
 | Qwen's updated draft block (2026-12-07, [D39](decisions.md#d39)) | `/data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` (1,685,523,936 bytes, Unsloth's `MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf`), served with `-M` until 2026-12-18 and still the `MTP` of [`local.mk`](../local.mk), so `make check` runs with it; its Q8_0 version `/data/nvme/models/qwen4-35b-a3b-mtp1207-q8_0.gguf` (2,006,805,984 bytes) was measured and is not used |
 | The draft block trained here for Turkish and code (2026-12-18, [D85](decisions.md#d85)) | `~/.local/lib/q4asm/mtp-qwen4-35b-a3b-tr-code-1218-q8_0.gguf` (915,170,592 bytes, sha256 `d273568f...`, read-only), next to the installed binary, served with `-M` since 2026-12-18; it carries its table for `-s gain`. The tools, data and earlier blocks of the training are under `build/exp/head` (not in the repository), where `out/mtp-run2.gguf` is the same file under a second name |
-| The list of the draft head ([D41](decisions.md#d41)) | `~/.local/lib/q4asm/draft-ids.txt`, a copy of `data/draft-ids.txt` (8,426 ids), read by the service with `-F`; the texts it was made from are in this machine's scratch space only, the prompts in `data/draft-prompts.json` |
+| The list of the draft head ([D41](decisions.md#d41)) | `~/.local/lib/q4asm/draft-ids.txt`, a copy of `data/draft-ids.txt` (24,313 ids since 2026-12-20, [D86](decisions.md#d86); the 8,426 ids before are `draft-ids.txt.prev-86fdd9f` next to it), read by the service with `-F`; the texts it was made from are in this machine's scratch space only, the prompts in `data/draft-prompts.json` |
 | The reference llama.cpp | the worktree `/home/claude/llama.cpp-ivy-bridge/output/goal40/src-qwen4`, branch `goal40-qwen4` at commit `423c5e3e1`, built in `build/bin`; not to be modified |
 | gguf-py | `gguf-py` inside that worktree |
 | Reference dumps | `build/ref1`, `build/ref5` in this repository (`make refs`) |
@@ -273,6 +273,12 @@ tokens it keeps (up to four), and uses no processor time between requests.
   `-M /data/nvme/models/qwen4-35b-a3b-mtp1207-q5_k.gguf` in the unit; the build before
   is `q4asm.prev-2ad363e` next to the installed one, and the new build runs the
   downloaded block as the old one did.
+- **The service runs build 74a29ad since 2026-12-20** ([D86](decisions.md#d86)): the draft
+  head in two stages, the kernels for passes with drafts and the longer list; the options of
+  the unit are the same. The eight fixed prompts asked of the installed service gave the
+  answers they gave before. The speed was measured on a disturbed night and is to
+  be measured again. To go back: copy `q4asm.prev-86fdd9f` and `draft-ids.txt.prev-86fdd9f` over
+  `q4asm` and `draft-ids.txt` in `~/.local/lib/q4asm` with the unit stopped.
 - **The unit runs with `-s gain` since 2026-12-17** ([D84](decisions.md#d84)), with
   build 2ad363e (the build before, 08d994a, does not have the option). Against
   `-s auto` it was 6.1% faster on new code (44.5 tokens per second against 42.0), 3.4%
