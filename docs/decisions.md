@@ -3264,5 +3264,11 @@ Q8_0 rows; they are corrected in the commit after the merge.
 `74a29ad`: that is the comparison which says what `d279755`, D87 and this entry cost or
 gain together, and whether the padding is worth keeping. T-TOK and T-FWD need the
 llama.cpp tree and were not run. The port on a processor: everything ran in an
-emulator. The branch is still on GitHub and may get more commits from the session that
-writes the port; they are merged as these were.
+emulator.
+
+**The branches are deleted (2026-12-25, on request).** `dl360p`, `laptop`, `mbp2019` and
+`claude/confident-cannon-r0smfp` are gone from GitHub, and `laptop` from the working
+copy; every commit of theirs is in the history of `main` (their last ones: `871e9c6`,
+`bd6beaa`, `e532c58`, `c430e4b`). The port goes on on `main`. A session that still has
+the port's branch and pushes it makes the branch again; what it adds is merged as this
+was.
