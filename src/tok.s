@@ -414,7 +414,10 @@ tok_piece:
     ret
 
 # Character at r8 of a text ending at r13: eax = code point, ecx = bytes, edx = class
-# (CL_END with ecx = 0 at the end; malformed bytes count as one character of no class).
+# (CL_END with ecx = 0 at the end).  A byte that begins no sequence, and the first byte
+# of a sequence that is cut short, count as one character of no class.  A sequence of
+# the right form is read by its value, also where UTF-8 does not allow it: overlong
+# forms, surrogates, and a first byte above F7 as the first of four.
 # Clobbers r10, r11.
 cls_at:
     cmp r8, r13

@@ -149,12 +149,13 @@ stand for it.
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A4 | (a) Quantizing an activation, the kernel for Q8_0 rows, the kernels for Q4_K, Q5_K and Q6_K rows in the form of the model file, the kernels for several activations, with `sdot`. (b) The private forms that `model_localize` writes (the K blocks with interleaved weights, the rearranged Q8_0 rows, the 6, 5 and 4-bit rows) and their kernels | (a) `act_q8`, `act_q8k`, `kern_q8`, `kern_float_m` and the path of `mv_rows` for several activations of `qdot.s`; `qdotf.s` (724; not line by line, see above). (b) the rest of `qdot.s` (3,275 in all) | (a) T-KFILE, with Q8_0 rows since this milestone: NumPy, a batch against single products, and the bits of the x86 engine. (b) the same on rows the port has localized | (a) **Done 2026-12-24**, under emulation. (b) Open: it needs `model_localize` (A6), which writes those forms |
-| A5 | The tokenizer; `tokenize` | `tok.s` (870); `unitab.inc` is used as it is in `src/` (data only) | T-TOKFILE, a check on a vocabulary the test writes, against a tokenizer in Python and the ids of the x86 engine; the three tokenizer files of T-GGUF. T-TOK (llama.cpp, the model's vocabulary) needs the model | **Done 2026-12-24**, under emulation; T-TOK not run |
+| A5 | The tokenizer; `tokenize` | `tok.s` (873); `unitab.inc` is used as it is in `src/` (data only) | T-TOKFILE, a check on a vocabulary the test writes, against a tokenizer in Python and the ids of the x86 engine; the three tokenizer files of T-GGUF. T-TOK (llama.cpp, the model's vocabulary) needs the model | **Done 2026-12-24**, under emulation; T-TOK not run |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
 | A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
 | A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), `main.s` (1,378; its entry is in A1) | T-CHAT, T-SRV, T-AGAIN | Open |
 
-From A5 on the checks need the model, and from A6 a machine that holds it. The
+From A6 on the checks need the model and a machine that holds it (T-TOK, the tokenizer
+against llama.cpp, needs it already). The
 development server holds it and can run an AArch64 binary under `qemu-aarch64-static`,
 slowly: enough for the few tokens of T-FWD* against llama.cpp's dumps, which is how the
 forward pass can be tied to the reference before an ARM machine with the memory exists.
@@ -373,42 +374,96 @@ Milestone A4 (a), the same day and place:
   in both builds); a product of several segments (as before); rows of more than 1,024
   elements; a Q8_0 product for a block quantized to -128, where the builds differ.
 
-Milestone A5, the same day and place:
+Milestone A5, the same day and place (the check as it stands after the review below):
 
 - T-TOKFILE (`tests/tokfile_check.py`, new, for both builds; `make check-tokfile` runs
   it for the x86 engine in `make check`). It writes a file that holds only a tokenizer:
   the bytes in the byte-to-character encoding of the model's vocabulary, in a shuffled
-  order and without two of them; the tokens of 400 merges it learns from a fixed text,
-  without every seventh; whole words; a repeated token; a token of characters the
-  encoding does not use; two tokens and two merges chosen so that they share a slot of
-  the engine's hash tables; characters of two, three and four bytes of every class with
-  a blank or a letter beside them as tokens; a merge list with a line that is no merge
-  and a merge listed twice. 42 texts: those of T-TOK (contractions, white space, code,
-  numbers, CJK, emoji, combining marks, long pieces without a break, pieces longer than
-  the 65,536 symbols of the merge table) and two of malformed UTF-8.
-- 32 of the texts are also tokenized by a tokenizer in Python that is written from the
-  expression of the pre-tokenizer and the definition of byte-level BPE, not from the
-  engine's code; both builds give its ids. The other ten (a piece too long for that
-  slow definition, or malformed UTF-8) are compared between the builds: the same ids.
-  The character classes are those of `src/unitab.inc`; for the characters of the texts
-  they agree with the Unicode database of Python.
-- The checksum of the x86 engine's output is recorded for an AArch64 machine.
+  order and without three of them (0, which no argument can hold, `~` and 0xFE); the
+  tokens of 400 merges it learns from a fixed text, without every seventh; whole words;
+  the contractions in either case; runs of digits, which are never a piece; a repeated
+  token; tokens of characters the encoding does not use, and with a sequence of it cut
+  short; characters of two, three and four bytes of every class that has them (no
+  whitespace has four bytes) with a blank, a letter or `#` beside them as tokens; a
+  merge list with a line that is no merge and a merge listed twice.
+- Keys in it share a slot of the engine's hash tables, one pair for each way two entries
+  can differ: two tokens of equal length, and a token stored before its own beginning;
+  merges with other left bytes, with other right bytes, with a longer right part and
+  with a longer left part. The last two are laid out so that a lookup that does not
+  compare the lengths takes the rank of the wrong merge and gives other tokens.
+- 61 texts: contractions before a blank and between letters, white space, code,
+  numbers, CJK, emoji, combining marks, long pieces without a break, five pieces longer
+  than the 65,536 symbols of the merge table (one cut inside a character, one whose
+  rest after the cut is a token), the keys above, and three of bytes that are no UTF-8.
+- The 58 texts that are UTF-8 are also tokenized by a tokenizer in Python that is
+  written from the expression of the pre-tokenizer and the definition of byte-level BPE,
+  not from the engine's code; both builds give its ids. Pieces up to 1,500 bytes are
+  merged by the definition as it stands, longer ones by the same rule with a heap, and
+  the test compares the two on every short piece. Two rules in it are the engine's
+  own: a piece that is a token is taken whole, and a piece of more than 65,536 bytes is
+  merged in parts of that length. The three texts that are no UTF-8 have no such
+  reference: they are compared between the builds, and through the checksum.
+- The character classes are those of `src/unitab.inc`. For the characters of the texts
+  their letter, mark and number bits agree with the Unicode database of Python
+  (characters of category C above ASCII are left out), and above ASCII their whitespace
+  bit with `str.isspace`.
+- The checksum of the x86 engine's output is recorded for an AArch64 machine, and
+  `make check-tokfile` asks the x86 engine for it too, so the three texts without a
+  reference are held to something there as well.
 - T-GGUF's three tokenizer files (too many tokens, tokens past the byte pool, too many
   merges) now run for the port: 27 of 29, each with its message and status 1. The other
   two need `fwd`.
-- T-TOKFILE fails on faults put into `a64/tok.s`, run for the port alone with the
-  checksum: `'ll` taken as two bytes; characters of two, three and four bytes decoded
-  wrongly; the lowest rank searched in half of the vector; byte 173 of the encoding;
-  white space before a word as one piece; the new ranks after a pass only where the
-  left symbol is new; the class search without its upper half; a lookup of a token or
-  of a merge that gives up at an entry of another; a token or a merge stored over
-  another; a letter after a mark not taken into its word. Four other changes pass
-  because they change nothing that is written: a three-byte mask that keeps the same
-  bits, marks of unchanged symbols left set (more pairs are ranked again, to the same
-  ranks), the rest of an over-long piece started as a new piece, and a comparison of
-  lengths that only decides between two entries of equal left part in one slot.
+- An independent review of this milestone found no difference between the port and the
+  x86 engine: `a64/tok.s` read against `src/tok.s` branch by branch, and about 65,700
+  runs of both (random bytes, every lead byte with 0 to 4 continuation bytes, overlong
+  forms, the borders of all class ranges, vocabularies of up to 524,288 tokens and
+  merges, pieces around and beyond 65,536 bytes, damaged files), the same output,
+  message and status everywhere. None of that is a saved check. Two things it noted
+  are the same in both builds: an empty array of tokens or of merges stops with "out of
+  memory"; and a sequence of the right form is read by its value also where UTF-8 does
+  not allow it (overlong forms, surrogates, a first byte above F7), which the comment
+  above `cls_at` now says in both sources.
+- What the review found in T-TOKFILE, and what was done. Each of these faults in
+  `a64/tok.s` passed the check as it was committed first, and fails it now:
+  - the contractions left out, one of them dropped, or their case not folded: every
+    contraction stood before a blank or the end, where the next alternative gives the
+    same piece. They stand between letters now, and each is a token;
+  - a run of digits taken as one piece: no token or merge spanned two digits;
+  - a lookup of a token or of a merge that gives up, or compares no lengths, where the
+    entries differ in length, and a merge lookup that gives up at other right bytes: the
+    keys that shared a slot differed in one way only;
+  - the cut of an over-long piece one symbol early, and its rest started as a new
+    piece (which the first version of this page called no change): the long texts had
+    no merge at the cut;
+  - a continuation byte read as a first byte; the first byte of four giving more or
+    fewer bits; a sequence of the encoding read past the end of a vocabulary string, or
+    without a look at its second byte; a mark not ending a run of other characters.
+  `make check-tokfile` gave ten of the then 42 texts no reference (one binary, no
+  checksum); three have none now, and the checksum is asked for.
+- Faults put into `a64/tok.s`, the port run alone with the checksum, 71 of them (those
+  above and more, in every routine of the file): 60 fail the check. 53 fail against the
+  tokenizer in Python alone. Five fail only through the checksum, all in how bytes that
+  are no UTF-8 and vocabulary strings cut short are read. Two make the engine run
+  without end (stopped here after 45 s; the check stops a text after 120 s).
+  Eleven pass. Nine of them change nothing that `tokenize` can write: a three-byte mask
+  that keeps the same bits; a mark counted among the characters that may not stand
+  before a word (it begins the word then); marks of unchanged symbols left set, in the
+  scalar and in the vector part of the merge pass (more pairs are ranked again, to the
+  same ranks); the vector part taking a block that reaches the last symbol (it only
+  copies, and a pair to merge sends it to the scalar part); a repeated token stored
+  without a look for the first (the first is still found first); a line without a
+  blank stored as a merge with an empty right part (no pair has one); and the two
+  checks of the end of the text named under "Not checked". Two are faults T-TOKFILE is
+  not for: the bound of the byte pool left out, which T-GGUF's file catches, and the
+  limit of 524,288 tokens taken one too low, which no saved check sees.
 - **Not checked:** T-TOK, the tokenizer against llama.cpp on the vocabulary of the model
   (it needs the model and a llama.cpp tree); a vocabulary of the model's size (the
-  written one has about 700 tokens); a text that fills the 1,048,576 ids of `tokenize`.
+  written one has 750 tokens), or of exactly the 524,288 tokens and merges the tables
+  hold (the review ran that in both builds); a text that fills the 1,048,576 ids of
+  `tokenize`;
+  a text that ends inside a sequence or inside a contraction with no zero byte after
+  it (the argument of `tokenize` always has one, so the two checks of the end of the
+  text in `cls_at` and `pretok_len` change nothing there; the texts of the server have
+  none).
 
 Not checked: the binary on a processor. Everything above ran in an emulator.
