@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """T-LINEAR on a file written here: `q4asm test-linear` against NumPy.
 
-Writes one GGUF file with matrices of the float types (F32, F16, BF16: rows whose length
-is not a multiple of 16, a matrix large enough for many chunks, a stack of three) and of
-the quantized types (Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL). `test-linear` and `test-linear-at`
-must write, for every row, its product with the activation as NumPy computes it in double
-precision from the weights as gguf-py dequantizes them, within 1e-5 of the sum of the
-magnitudes of the products; with `-b N` the results of one product with N activations
-must equal those of N products with one, bit for bit. Thread counts 1 to 4.
+Writes one GGUF file with matrices of the types that are multiplied through the float
+kernel: F32, F16 and BF16 (rows whose length is not a multiple of 16, rows of a multiple
+of 256, which have a kernel for several activations, a matrix large enough for many
+chunks, a stack of three) and IQ4_NL, which has no integer kernel. `test-linear` and
+`test-linear-at` must write, for every row, its product with the activation as NumPy
+computes it in double precision from the weights as gguf-py dequantizes them, within
+1e-5 of the sum of the magnitudes of the products; with `-b N` the results of one
+product with N activations must equal those of N products with one, bit for bit. Thread
+counts 1 to 4.
 
-The float types are checked for every binary, and with several binaries their outputs
-must be the same bit for bit. The quantized types are checked only for the binaries after
-`--float-kernel`: builds that multiply them through the float kernel (the AArch64 port,
-which has no integer kernels yet). The x86 engine quantizes the activation for them, so
-its results are those of other arithmetic; T-KFILE checks that. `--bits <sha256>` asks
-for the float types' outputs with that checksum, the one of the x86 engine, where that
-engine cannot be built (the weights are made without a random-number library, so the
-checksum holds on every machine). No model needed.
+With several binaries their outputs must be the same bit for bit (the AArch64 port
+beside the x86 engine). `--bits <sha256>` asks for the outputs with that checksum, the
+one of the x86 engine, where that engine cannot be built (the weights are made without
+a random-number library, so the checksum holds on every machine); LINEAR_BITS=1 prints
+it. The rows that have integer kernels (Q8_0, Q4_K, Q5_K, Q6_K) are T-KFILE's: there the
+activation is quantized, and the reference is another. No model needed.
 
-Usage: linear_check.py [--bits <sha256>] <q4asm> ... [--float-kernel <q4asm> ...]
+Usage: linear_check.py [--bits <sha256>] <q4asm> [<q4asm> ...]
 """
 import hashlib
 import os
@@ -37,19 +37,16 @@ from gguf.quants import dequantize
 args, bits = sys.argv[1:], None
 if args[:1] == ["--bits"]:
     bits, args = args[1], args[2:]
-cut = args.index("--float-kernel") if "--float-kernel" in args else len(args)
-binaries, fallback = args[:cut], args[cut + 1:]
-if not binaries + fallback:
+binaries = args
+if not binaries:
     sys.exit(__doc__)
 # kind -> (ggml type, elements per block, bytes per block, where float16 scales lie)
 KINDS = {"f32": (0, 1, 4, ()), "f16": (1, 1, 2, ()), "bf16": (30, 1, 2, ()),
-         "q8_0": (8, 32, 34, (0,)), "q4_k": (12, 256, 144, (0, 2)), "q5_k": (13, 256, 176, (0, 2)),
-         "q6_k": (14, 256, 210, (208,)), "iq4_nl": (20, 32, 18, (0,))}
+         "iq4_nl": (20, 32, 18, (0,))}
 # name -> (kind, elements per row, rows, matrices in the stack)
 TENSORS = {"f32.mat": ("f32", 300, 37, 1), "f32.big": ("f32", 1024, 4096, 1), "f32.stack": ("f32", 64, 10, 3),
-           "f16.mat": ("f16", 264, 21, 1), "bf16.mat": ("bf16", 44, 9, 1),
-           "q8_0.mat": ("q8_0", 96, 9, 1), "q4_k.mat": ("q4_k", 256, 5, 1), "q5_k.mat": ("q5_k", 512, 4, 1),
-           "q6_k.stack": ("q6_k", 256, 6, 2), "iq4_nl.mat": ("iq4_nl", 96, 4, 1)}
+           "f16.mat": ("f16", 264, 21, 1), "f16.wide": ("f16", 512, 11, 1), "bf16.mat": ("bf16", 44, 9, 1),
+           "bf16.wide": ("bf16", 256, 7, 2), "iq4_nl.mat": ("iq4_nl", 96, 4, 1), "iq4_nl.wide": ("iq4_nl", 256, 5, 1)}
 
 
 def integers(count, seed):
@@ -112,11 +109,9 @@ with tempfile.TemporaryDirectory() as tmp:
     with open(path, "wb") as f:
         f.write(bytes(header) + bytes(-len(header) % 32) + bytes(payload))
     outputs = {}
-    for binary in binaries + fallback:
+    for binary in binaries:
         bad = 0
         for name, (kind, n_in, rows, depth) in TENSORS.items():
-            if kind not in ("f32", "f16", "bf16") and binary not in fallback:
-                continue
             # a whole matrix, and a part of one: only a part is split between the two halves of
             # the threads here (the split of a whole matrix is model_localize's, which this
             # command does not run), so the parts are what both halves work on
@@ -153,23 +148,21 @@ with tempfile.TemporaryDirectory() as tmp:
                         if halves == 2 and got[:ref.size].tobytes() != got[ref.size:].tobytes():
                             bad += 1
                             print(f"T-LINEAR: {label}: the batch differs from single products")
-                        if kind in ("f32", "f16", "bf16"):
-                            key = (name, first, count, batch)
-                            if outputs.setdefault(key, run.stdout) != run.stdout:
-                                bad += 1
-                                print(f"T-LINEAR: {label}: not the bits of the first run of this product (another binary or thread count)")
+                        key = (name, first, count, batch)
+                        if outputs.setdefault(key, run.stdout) != run.stdout:
+                            bad += 1
+                            print(f"T-LINEAR: {label}: not the bits of the first run of this product (another binary or thread count)")
         failures += bad
         if not bad:
-            print(f"T-LINEAR: {binary}: every product within 1e-5 of NumPy, batches as single products"
-                  + (", quantized types through the float kernel too" if binary in fallback else ""))
+            print(f"T-LINEAR: {binary}: every product within 1e-5 of NumPy, batches as single products")
 if not failures:
-    print(f"T-LINEAR: {products} products; the float types have the same bits in every binary and with 1 to 4 threads")
+    print(f"T-LINEAR: {products} products; each has the same bits in every binary and with 1 to 4 threads")
     found = hashlib.sha256(b"".join(outputs.values())).hexdigest()
     if bits and found != bits:
         failures += 1
-        print(f"T-LINEAR: the float types: not the bits of the x86 engine (sha256 {found})")
+        print(f"T-LINEAR: not the bits of the x86 engine (sha256 {found})")
     elif bits:
-        print("T-LINEAR: the float types: the bits of the x86 engine as recorded")
+        print("T-LINEAR: the bits of the x86 engine as recorded")
     elif os.environ.get("LINEAR_BITS"):
         print("LINEARBITS", found)
 sys.exit(1 if failures else 0)

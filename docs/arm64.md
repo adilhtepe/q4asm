@@ -6,12 +6,14 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestones A1 to A3 of eight.** The port reads model files, prints their tensor
-table (`q4asm-a64 list`), dequantizes every element type (`dequant`), has the exponential
-and the functions and vector helpers built on it (`test-exp`, `test-math`), a thread
-pool, the product of a matrix with a vector through the float kernel (`test-linear`) and
-LoRA adapters (`--lora`, `--lora-scaled`, `test-lookup`). It has no integer kernels and
-does not run the model.
+**State: milestones A1 to A3 of eight, and part (a) of A4.** The port reads model files,
+prints their tensor table (`q4asm-a64 list`), dequantizes every element type
+(`dequant`), has the exponential and the functions and vector helpers built on it
+(`test-exp`, `test-math`), a thread pool, the product of a matrix with a vector
+(`test-linear`) through the float kernel and through integer kernels for Q8_0, Q4_K,
+Q5_K and Q6_K rows as the model file holds them, and LoRA adapters (`--lora`,
+`--lora-scaled`, `test-lookup`). It has no kernels for the private forms that
+`model_localize` writes, and does not run the model.
 
 ## The machine it was begun for
 
@@ -98,8 +100,19 @@ the model at a useful speed only on an ARM machine with the memory for it.
 - **Products.** `a64/blas.s` and `a64/qdot.s` follow their originals for what a product
   is (segments, activations, pairs, the row job, the float kernel) and leave out what
   `src/` does for its server between two products: the list for the idle threads, the
-  timers per element type, the choice of chunks by the size of the job. So far
-  `mv_begin` picks the float kernel for every type; the integer kernels are A4.
+  timers per element type, the choice of chunks by the size of the job.
+- **Integer kernels.** They form their sums of products with `sdot`: four bytes of
+  weights and of the activation to one 32-bit sum, which is what `vpmaddubsw` and
+  `vpmaddwd` leave in each of the four places of a vector in `src/`. The float
+  operations on those sums are the ones of `src/` in its order, so a product has the
+  bits it has there. The kernels for K-quant rows (`a64/qdotf.s`) are written anew: a
+  block of 256 weights is unpacked once into sixteen registers, and then every
+  activation of the segment is multiplied with it; the kernel for one activation is the
+  kernel for several, called with one, so a batch has the bits of single products by
+  construction. One difference from `src/` is known: an activation that holds a NaN or
+  an infinity is quantized to -128 in places (in both builds, the same bytes), and
+  `kern_q8` of `src/` multiplies a negative weight with -128 to a product of the wrong
+  sign, and saturates the sum of two such products; `sdot` does neither.
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -112,8 +125,8 @@ On an x86-64 machine the Makefile assembles with the cross binutils
 (`binutils-aarch64-linux-gnu`) and runs the binary with `qemu-aarch64-static`
 (`qemu-user-static`); on an AArch64 machine it uses `as` and `ld` and runs the binary as
 it is. `build/a64/run` is the command the checks start. The sources are assembled for
-ARMv8.2 (`-march=armv8.2-a`): the thread pool of A3 (b) uses the atomic instructions of
-ARMv8.1.
+ARMv8.2 with the dot product (`-march=armv8.2-a+dotprod`): the thread pool of A3 (b)
+uses the atomic instructions of ARMv8.1, the integer kernels of A4 `sdot`.
 
 Where the port must write the bits of the x86 engine (T-EXP, T-MATH), `make check-a64`
 on an x86-64 machine builds that engine and runs it beside the port. On an AArch64
@@ -127,7 +140,7 @@ stand for it.
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
+| A4 | (a) Quantizing an activation, the kernel for Q8_0 rows, the kernels for Q4_K, Q5_K and Q6_K rows in the form of the model file, the kernels for several activations, with `sdot`. (b) The private forms that `model_localize` writes (the K blocks with interleaved weights, the rearranged Q8_0 rows, the 6, 5 and 4-bit rows) and their kernels | (a) `act_q8`, `act_q8k`, `kern_q8`, `kern_float_m` and the path of `mv_rows` for several activations of `qdot.s`; `qdotf.s` (724; not line by line, see above). (b) the rest of `qdot.s` (3,275 in all) | (a) T-KFILE, with Q8_0 rows since this milestone: NumPy, a batch against single products, and the bits of the x86 engine. (b) the same on rows the port has localized | (a) **Done 2026-12-24**, under emulation. (b) Open: it needs `model_localize` (A6), which writes those forms |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
 | A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
@@ -290,5 +303,37 @@ Milestone A3 (c), the same day and place:
   random numbers, so no checksum of the x86 engine's output is recorded for it. There a
   fused multiply-add outside the dot product would pass it (the review put one into
   `lora_after`: it fails beside the x86 engine and passes alone).
+
+Milestone A4 (a), the same day and place:
+
+- T-KFILE (`tests/kfile_check.py`, now for any number of binaries and with Q8_0 rows):
+  for each of Q4_K, Q5_K, Q6_K and Q8_0 a matrix, a matrix of 8,192 rows that is handed
+  out in chunks and a stack of three, of blocks whose every byte is random; whole and in
+  part, with 1, 2 and 4 threads and with 1 to 40 activations (Q8_0: 1, 2 and 5, as
+  single products, since it has no kernel for several). Every product of the port is
+  NumPy's on the weights as gguf-py dequantizes them and the activation quantized as
+  the kernels define it, within 2e-5 of the sum of the magnitudes; a batch is the single
+  products bit for bit; and every product has the bits of the x86 engine, with every
+  thread count. 402 products a binary. The blocks are made without a random-number
+  library, and the checksum of the x86 engine's outputs is recorded for an AArch64
+  machine, as for T-LINEAR.
+- It fails on faults put into `a64/`: a fifth bit of Q5_K read from the wrong byte, the
+  offset term of Q6_K times 16, the min term added, the sums of every activation read
+  from the first block, half of a Q8_0 block left out, the scale of an activation taken
+  from 8 of 256 values, the activations after the 32nd dropped. A changed order of the
+  last additions of a row is within the bound against NumPy; the comparison with the
+  x86 engine's bits or their checksum sees it.
+- `act_q8` and `act_q8k` of both builds, cut out of their files into two small programs
+  (not a saved check): 1,200 inputs of 2,048 floats, among them blocks of zeros, NaN,
+  infinities, random bit patterns, ties and subnormal numbers. The quantized values,
+  scales and sums are the same bytes in both. The saved checks reach these routines
+  only through the activations of `test-linear`, which have none of those values.
+- T-LINEAR no longer multiplies quantized rows through the port's float kernel (they
+  have integer kernels now, in both builds). It keeps the types that have none, F32,
+  F16, BF16 and IQ4_NL, with rows of a multiple of 256 added, which go through the float
+  kernel for several activations; for every binary, with the bits of the x86 engine.
+  160 products a binary; its checksum was recorded anew.
+- **Not checked:** a Q8_0 product for an activation with a NaN or an infinity, where the
+  two builds are known to differ (see the conventions above).
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

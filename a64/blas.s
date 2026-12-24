@@ -1,7 +1,7 @@
 # Vector kernels and the matrix-vector product on quantized tensors.  AArch64; follows
-# src/blas.s, with its calls into the adapters (lora.s).  So far every product goes
-# through the float kernel (mv_begin picks no other), and what src/ does for its server
-# between two products is left out: the list of
+# src/blas.s, with its calls into the adapters (lora.s).  mv_begin picks the kernels the
+# port has (Q8_0 rows, K-quant rows in the form of the file, float rows); what src/ does
+# for its server between two products is left out: the list of
 # what the idle threads fetch, the timers per element type, the choice of chunks by the
 # size of the job (a row is the same whichever thread computes it).
 .include "defs.inc"
@@ -139,10 +139,40 @@ mv_begin:
     LA t0, mv_type
     str rax, [t0]
     LA rdx, kern_float
-    LA t0, mv_kern
+    mov t2, #0                      // the kernel for several activations, where there is one
+    tst rsi, #255
+    b.ne 1f
+    LA rcx, kern_q4k_f              // rows of K-quant blocks are read in the form of the
+    LA t1, kern_q4k_fm              // model file: the kernels of qdotf.s
+    cmp eax, #GT_Q4_K
+    csel rdx, rcx, rdx, eq
+    csel t2, t1, t2, eq
+    LA rcx, kern_q5k_f
+    LA t1, kern_q5k_fm
+    cmp eax, #GT_Q5_K
+    csel rdx, rcx, rdx, eq
+    csel t2, t1, t2, eq
+    LA rcx, kern_q6k_f
+    LA t1, kern_q6k_fm
+    cmp eax, #GT_Q6_K
+    csel rdx, rcx, rdx, eq
+    csel t2, t1, t2, eq
+    LA t1, kern_float_m
+    cmp eax, #GT_F32
+    csel t2, t1, t2, eq
+    cmp eax, #GT_F16
+    csel t2, t1, t2, eq
+    cmp eax, #GT_BF16
+    csel t2, t1, t2, eq
+1:  tst rsi, #31
+    b.ne 2f
+    LA rcx, kern_q8
+    cmp eax, #GT_Q8_0
+    csel rdx, rcx, rdx, eq
+2:  LA t0, mv_kern
     str rdx, [t0]
     LA t0, mv_kern_m
-    str xzr, [t0]
+    str t2, [t0]
     cmp rsi, #8192
     b.hi 3f
     mov edi, eax
@@ -156,11 +186,28 @@ mv_begin:
 
 # Prepare an activation for the kernel of the current product.
 # rsi = x (f32, mv_nin elements), rdi = slot.  The float kernel reads x itself.
-# Clobbers rax, rcx, rdx, rsi, rdi, r8.
+# Clobbers rax, rcx, rdx, rsi, rdi, r8, t0, v0-v7, v16-v22.
 mv_act:
     LA rax, slot_x
     str rsi, [rax, rdi, lsl #3]
-    ret
+    LA t0, mv_nin
+    ldr rcx, [t0]
+    LA t0, mv_kern
+    ldr rax, [t0]
+    LA rdx, kern_float
+    cmp rax, rdx
+    b.eq 2f
+    LA r8, act_bs
+    add r8, r8, rdi, lsl #10
+    LA rdx, act_d
+    add rdx, rdx, rdi, lsl #10
+    LA t0, act_q
+    add rdi, t0, rdi, lsl #13
+    LA t0, kern_q8
+    cmp rax, t0
+    b.eq act_q8
+    b act_q8k                       // (the kernels that are left read the K forms of the file)
+2:  ret
 
 # Open a segment of the current product: rows first .. first + count - 1 of a tensor.
 # rdi = tensor entry, rsi = first row, rdx = row count.  Clobbers rax, rcx, rsi.
@@ -247,10 +294,22 @@ mv_pair:
     LA rax, mv_pairs
     add rcx, rcx, rax
     str rsi, [rcx]
+    LA rdx, act_q
+    add rax, rdx, rdi, lsl #13
+    LA t0, mv_kern
+    ldr rdx, [t0]
+    LA t1, kern_float
+    cmp rdx, t1
+    b.ne 1f
     LA rdx, slot_x                  // (the float kernel: the f32 vector)
     ldr rax, [rdx, rdi, lsl #3]
-    str rax, [rcx, #8]
-    stp xzr, xzr, [rcx, #16]
+1:  str rax, [rcx, #8]
+    LA rdx, act_d
+    add rdx, rdx, rdi, lsl #10
+    str rdx, [rcx, #16]
+    LA rdx, act_bs
+    add rdx, rdx, rdi, lsl #10
+    str rdx, [rcx, #24]
     LA t0, mv_nseg
     ldr rax, [t0]
     LA rdx, mv_segs

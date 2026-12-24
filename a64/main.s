@@ -423,7 +423,7 @@ tm_copy:                            // x to where the results go
 # so that the blocks of 256 and the activations differ in their scales.  First as one
 # product with N pairs, then as N products of one pair.  Writes the N results of the
 # first, then the N of the second; the two halves must be the same bit for bit.  Where
-# the type of the rows has no kernel for several activations (here: none has one yet),
+# the type of the rows has no kernel for several activations (Q8_0, IQ4_NL, short rows),
 # the first product is N passes too, and a line on standard error says so.  r13 = the
 # tensor.  As .Ltest_linear_b of src/main.s.
 .Ltest_linear_b:

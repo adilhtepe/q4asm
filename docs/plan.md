@@ -6,7 +6,7 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 |---|---|---|---|
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
-| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; both have saved checkers since 2026-12-24 (`make check-exp`; `make check-linear`, on matrices the test writes, float types) |
+| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; both have saved checkers since 2026-12-24 (`make check-exp`; `make check-linear`, on matrices the test writes, the types of the float kernel) |
 | M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
@@ -301,7 +301,8 @@ requests at a time.
 - An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
   state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
   A2 (dequantization, `expf`) and A3 (the vector functions, the thread pool, products
-  through the float kernel, adapters) are done.
+  through the float kernel, adapters) are done, and of A4 the integer kernels for rows
+  in the form of the model file.
 - `softplusf`, `sincos` and the other functions of `src/math2.s` and `src/vec.s` have a unit
   check against an oracle since 2026-12-24: T-MATH (`q4asm test-math`, `make check-math`).
 - Deviations from the rules at adoption:

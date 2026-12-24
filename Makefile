@@ -26,24 +26,26 @@ q4asm-a64: $(A64OBJ)
 	$(A64LD) -static -o $@ $(A64OBJ)
 build/a64/%.o: a64/%.s a64/defs.inc
 	@mkdir -p build/a64
-	$(A64AS) -march=armv8.2-a -I a64 -o $@ $<
+	$(A64AS) -march=armv8.2-a+dotprod -I a64 -o $@ $<
 build/a64/run: q4asm-a64
 	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
 	chmod +x $@
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list`; T-LIST
-# and T-DEQUANT on files written by the tests; T-EXP, T-MATH and T-LINEAR (its float
-# types), where the port must also write the bits the x86 engine writes; T-POOL, the
-# thread pool against itself; and T-LORA.  On an x86-64 machine the x86 engine is built
-# and run beside the port; on an AArch64 machine it cannot be, and the checksums below
-# stand for its output in T-EXP, T-MATH and T-LINEAR (of 2026-12-24: when src/math.s,
-# src/math2.s, src/vec.s, the float kernel or the commands change what they write, they
-# change too; `LINEAR_BITS=1 python3 tests/linear_check.py ./q4asm` prints the third).
-# T-LORA has no checksum: on an AArch64 machine it compares with NumPy only, and with the
-# x86 engine's bits only where that engine runs.  No model needed.
+# and T-DEQUANT on files written by the tests; T-EXP, T-MATH, T-LINEAR and T-KFILE, where
+# the port must also write the bits the x86 engine writes; T-POOL, the thread pool against
+# itself; and T-LORA.  On an x86-64 machine the x86 engine is built and run beside the
+# port; on an AArch64 machine it cannot be, and the checksums below stand for its output
+# in T-EXP, T-MATH, T-LINEAR and T-KFILE (of 2026-12-24: when src/math.s, src/math2.s,
+# src/vec.s, the kernels or the commands change what they write, they change too;
+# `LINEAR_BITS=1 python3 tests/linear_check.py ./q4asm` and `KFILE_BITS=1 python3
+# tests/kfile_check.py ./q4asm` print the last two).  T-LORA has no checksum: on an
+# AArch64 machine it compares with NumPy only, and with the x86 engine's bits only where
+# that engine runs.  No model needed.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
-A64_LINEAR_BITS := 126fbc21255004f95c21044fdc6c493b77b13611ec61a550549c84149286d5db
+A64_LINEAR_BITS := 81de5387c28b7cd868dda79d94f2ca44558aded0afb6a74790cea845cc4f6f02
+A64_KFILE_BITS := 3a4ba9607170cd043300099d123360c9a218dc43e7ac0fae0322d3fefd2f8832
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
@@ -51,7 +53,8 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/dequant_file_check.py build/a64/run
 	python3 tests/exp_check.py --bits $(A64_EXP_BITS) $(A64_X86) build/a64/run
 	python3 tests/math_check.py --bits $(A64_MATH_BITS) $(A64_X86) build/a64/run
-	python3 tests/linear_check.py --bits $(A64_LINEAR_BITS) $(A64_X86) --float-kernel build/a64/run
+	python3 tests/linear_check.py --bits $(A64_LINEAR_BITS) $(A64_X86) build/a64/run
+	python3 tests/kfile_check.py --bits $(A64_KFILE_BITS) $(A64_X86) build/a64/run
 	python3 tests/pool_check.py build/a64/run
 	python3 tests/lora_check.py $(A64_X86) build/a64/run
 W ?=
@@ -148,8 +151,8 @@ check-list: q4asm
 # T-DEQUANT on a file written by the test (every element type, bit for bit against gguf-py)
 # and T-EXP (test-exp against NumPy).  No model needed.
 .PHONY: check-dequant check-exp check-math check-linear
-# T-LINEAR on a file written by the test: the products of the float types against NumPy
-# (the quantized types go through other kernels here: T-KFILE).  No model needed.
+# T-LINEAR on a file written by the test: the products of the types that go through the
+# float kernel against NumPy (the others: T-KFILE).  No model needed.
 check-linear: q4asm
 	python3 tests/linear_check.py ./q4asm
 # T-MATH: the functions of math2.s and vec.s (test-math) against NumPy.  No model needed.
