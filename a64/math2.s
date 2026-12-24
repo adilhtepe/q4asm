@@ -115,13 +115,16 @@ softplusf:
 .endm
 
 # s0 = angle (float, >= 0) -> s0 = sin, s1 = cos (float).  Computed in double precision:
-# r = x - n pi/2, Taylor series on |r| <= pi/4, then the quadrant.  Clobbers rax, rdx, v2-v5, t0.
+# r = x - n pi/2, Taylor series on |r| <= pi/4, then the quadrant.  Clobbers rax, rdx, v2-v5, t0, t1.
 sincos:
     fcvt d0, s0
     LA t0, d_c
     ldr d5, [t0, #d_2opi-d_c]
     fmul d1, d0, d5
-    fcvtns rax, d1                          // n, nearest
+    fcvtns rax, d1                          // n, nearest; past the range x86 gives the
+    mov t1, #0x7fffffffffffffff             // smallest integer where this instruction gives
+    cmp rax, t1                             // the largest (which no angle rounds to)
+    cinc rax, rax, eq
     scvtf d1, rax
     ldr d5, [t0, #d_pio2_hi-d_c]
     fmul d2, d1, d5

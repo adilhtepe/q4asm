@@ -94,7 +94,8 @@ On an x86-64 machine the Makefile assembles with the cross binutils
 (`binutils-aarch64-linux-gnu`) and runs the binary with `qemu-aarch64-static`
 (`qemu-user-static`); on an AArch64 machine it uses `as` and `ld` and runs the binary as
 it is. `build/a64/run` is the command the checks start. The sources are assembled for
-ARMv8.2 (`-march=armv8.2-a`): the thread pool uses the atomic instructions of ARMv8.1.
+ARMv8.2 (`-march=armv8.2-a`): the thread pool of A3 (b) uses the atomic instructions of
+ARMv8.1.
 
 Where the port must write the bits of the x86 engine (T-EXP, T-MATH), `make check-a64`
 on an x86-64 machine builds that engine and runs it beside the port. On an AArch64
@@ -158,11 +159,13 @@ Milestone A2, the same day and place:
 
 Milestone A3 (a), the same day and place:
 
-- T-MATH (`tests/math_check.py`): `test-math` on 805 values between -30 and 30. The
-  thirteen results (sigmoid, SiLU, softplus, sine and cosine, their vector forms with the
-  tails, `swiglu`, `vec_mul`, `vec_scale`, the RMS norm without and with weights and four
-  at a time, rounding to half precision) are within their bounds of NumPy, 1.6e-7 at
-  worst, and they are the bits the x86 engine writes, 11,247 values.
+- T-MATH (`tests/math_check.py`): `test-math` on three files: 805 values between -30 and
+  30; 85 values up to 1e-3, where the eps of the norm decides its scale; 85 values up to
+  +-100, beyond the bounds `expf` and `vexp8` hold their argument to. The thirteen
+  results (sigmoid, SiLU, softplus, sine and cosine, their vector forms with the tails,
+  `swiglu`, `vec_mul`, `vec_scale`, the RMS norm without and with weights and four at a
+  time, rounding to half precision) are within their bounds of NumPy, 1.5e-7 at worst,
+  and they are the bits the x86 engine writes, 13,549 values.
 - It fails on faults put into `a64/`: the upper half of `vexp8` taking the remainder of
   the lower, `softplusf` not raising its exponent, the norm leaving out a quarter of the
   squares. While it was written it failed on a real one: the loads of `rms_norm` went
@@ -173,7 +176,18 @@ with `fminnm` / `fmaxnm` and gave another number than x86 for a signaling NaN. W
 comparison and selection they have now, both builds were given 92,312 arguments (every
 kind of NaN, infinities, subnormals, random bit patterns, the neighbours of every
 rounding tie, values between -100 and 100) through a driver outside the repository: no
-value differs. No saved check holds this; T-EXP and T-MATH take arguments that are
-numbers.
+value differs. No saved check holds NaN arguments; T-EXP and T-MATH take arguments that
+are numbers.
+
+After a review of A3 (a) (2026-12-24): T-MATH had only its first file, in which no
+result depends on the eps of the norm or on the bounds of `vexp8`; the port passed
+without either. The two other files are for that, and it fails without either now.
+`sincos` of an angle past 1.4e19 (2^63 quarter turns; the engine's angles are far below)
+differed, because the conversion to an integer overflows to the smallest one on x86 and
+to the largest here: the port turns the largest into the smallest. Forty such angles
+through `test-math`: the same bits in both builds. What the review could not tell apart
+by any value: the terms of the series that lie below single precision (the first
+coefficient of the logarithm, of the sine and of the cosine, the low part of pi/2); for
+those the evidence is that the lines read the same.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

@@ -38,7 +38,7 @@ build/a64/run: q4asm-a64
 # src/vec.s or the two commands change what they write, they change too).  No model needed.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
-A64_MATH_BITS := 166f75c25a8ab421d199cc8d88e59ebc7af25ebc869d63c81f4dee22c3090f0a
+A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list

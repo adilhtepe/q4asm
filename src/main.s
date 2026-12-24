@@ -9,6 +9,7 @@
 #                                             test hook: as fwd, with the experts of every block
 #                                             taken from a file (tests/fwd_route.py)
 #   q4asm test-exp                            write exp(x) as raw f32 for x = -90, -89.99, .. 90
+#   q4asm test-math <file>                    the functions of math2.s and vec.s on the floats of a file
 .include "defs.inc"
 
 .section .rodata
@@ -17,7 +18,8 @@ s_usage:    .ascii "usage: q4asm [-t <threads>] [--lora <adapter.gguf> ...] <com
             .ascii "       q4asm fwd <dump file or -> <id,id,...> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm [--lora-scaled <adapter.gguf> <scale>] <command>\n"
-            .asciz "       q4asm test-exp\n"
+            .ascii "       q4asm test-exp\n"
+            .asciz "       q4asm test-math <file of f32>\n"
 s_lora:     .asciz "--lora"
 s_lora_scaled: .asciz "--lora-scaled"
 s_list:     .asciz "list"
@@ -1442,7 +1444,6 @@ tm_copy:                            # x to where the results go
     mov rsi, r12
     mov rcx, r13
     jmp vec_copy
-.balign 16
 tm_abs:     .long 0x7fffffff, 0, 0, 0
 tm_eps:     .float 1.0e-6
 
@@ -1644,4 +1645,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 160, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 179, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
