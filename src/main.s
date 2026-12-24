@@ -178,6 +178,8 @@ _start:
     jne 5f
     cmp byte ptr [rsi+2], 0
     jne 5f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+dump_logits_only], 1
     add rbp, 8
     dec rbx
@@ -242,6 +244,8 @@ _start:
     jne 65f
     cmp byte ptr [rsi+2], 0
     jne 65f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+tab_mem], 1
     add rbp, 8
     dec rbx
@@ -250,6 +254,8 @@ _start:
     jne 66f
     cmp byte ptr [rsi+2], 0
     jne 66f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+smp_plain], 1
     add rbp, 8
     dec rbx
@@ -1496,4 +1502,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 18, 0xcc                      # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 244, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

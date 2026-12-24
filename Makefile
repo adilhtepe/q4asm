@@ -119,6 +119,11 @@ check-two: q4asm need-model
 # one scratch file is sparse, 11.5 GB on paper).
 check-gguf: q4asm
 	python3 tests/gguf_check.py ./q4asm build/gguf-tmp
+# T-ARGS: command lines without a command or without the value of an option end with the
+# usage text, never with a signal (no model needed).
+.PHONY: check-args
+check-args: q4asm
+	python3 tests/args_check.py ./q4asm
 # T-LIST on files written by the test: the tensor table against gguf-py's (no model needed).
 check-list: q4asm
 	python3 tests/list_check.py ./q4asm
@@ -136,7 +141,7 @@ check-kfile: q4asm
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-gguf check-list check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-args check-gguf check-list check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check
