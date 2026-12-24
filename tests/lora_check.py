@@ -1,4 +1,9 @@
-"""T-LORA: check native GGUF LoRA against independent NumPy calculations."""
+"""T-LORA: check native GGUF LoRA against independent NumPy calculations.
+
+Usage: lora_check.py <q4asm> [<second q4asm> ...]
+With several binaries every command is run by each, each result is checked against NumPy,
+and the results must be the same bit for bit (the AArch64 port against the x86 engine:
+the base matrices here are F32, which both multiply through the float kernel)."""
 import struct
 import subprocess
 import sys
@@ -36,9 +41,15 @@ def floats(matrix):
 
 
 def run(binary, base, options, command):
-    result = subprocess.run([binary, "-t", "2", *options, *command, str(base)],
-                            capture_output=True, check=True)
-    return np.frombuffer(result.stdout, dtype="<f4")
+    first = None
+    for one in binary:
+        result = subprocess.run([one, "-t", "2", *options, *command, str(base)],
+                                capture_output=True, check=True)
+        if first is None:
+            first = result.stdout
+        elif result.stdout != first:
+            raise AssertionError(f"{one} does not write the bits of {binary[0]}: {' '.join(command)}")
+    return np.frombuffer(first, dtype="<f4")
 
 
 def pair(name, a, b):
@@ -49,21 +60,31 @@ def activation(n):
     return ((37 * np.arange(n) % 101 - 50) / 50).astype(np.float32)
 
 
+def activations(n, batch):
+    """The activations of `-b <batch> test-linear` (.Ltest_linear_b of main.s)."""
+    i = np.arange(n, dtype=np.int64)
+    return [((37 * i + 11 * k) % 101 - 50).astype(np.float32)
+            / (50 + 10 * ((i // 256 + 3 * k) % 7)).astype(np.float32) for k in range(batch)]
+
+
 def close(actual, expected):
     np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-5)
 
 
 def reject(binary, base, options, command):
-    try:
-        run(binary, base, options, command)
-    except subprocess.CalledProcessError as failure:
-        assert failure.returncode == 1 and b"invalid or unsupported LoRA" in failure.stderr
-    else:
-        raise AssertionError("invalid adapter accepted")
+    for one in binary:
+        try:
+            run([one], base, options, command)
+        except subprocess.CalledProcessError as failure:
+            assert failure.returncode == 1 and b"invalid or unsupported LoRA" in failure.stderr
+        else:
+            raise AssertionError("invalid adapter accepted")
 
 
 def main():
-    binary = sys.argv[1]
+    binary = sys.argv[1:]
+    if not binary:
+        sys.exit(__doc__)
     rng = np.random.default_rng(22)
     meta = (("general.architecture", 8, "qwen4exp"), ("adapter.type", 8, "lora"),
             ("adapter.lora.alpha", 6, 16.0))
@@ -107,7 +128,42 @@ def main():
             assert run(binary, base, zero, command).tobytes() == plain.tobytes()
             gguf(adapter, pair(name, a, b[:-1]), meta)
             reject(binary, base, opt, command)
-        print("T-LORA dense: native F16/F32/BF16, odd ranks, negative/zero scales and stacking")
+        # Several activations in one product: every pair has its own projection, and the
+        # batch must be the single products bit for bit (the command writes both).
+        a = rng.normal(size=(3, 64)).astype(np.float16)
+        b = rng.normal(size=(64, 3)).astype(np.float16)
+        gguf(adapter, pair(name, a, b), meta)
+        gguf(second, pair(name, a2, b2), meta)
+        both = opt + ["--lora-scaled", str(second), "-0.25"]
+        for batch in (2, 3, 5):
+            xs = activations(64, batch)
+            expected = np.concatenate([w @ x + (16 / 3) * (floats(b) @ (floats(a) @ x))
+                                       - 0.25 * (16 / 5) * (b2 @ (a2 @ x)) for x in xs])
+            actual = run(binary, base, ["-b", str(batch)] + both, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
+        # Rows of a multiple of 256 have a kernel that takes the activations of a segment
+        # together: the delta is then added per activation after one call of it, and
+        # after 32 activations the rest follow in another.
+        wide = rng.normal(size=(24, 256)).astype(np.float32)
+        gguf(base, [(name, wide)])
+        aw = rng.normal(size=(3, 256)).astype(np.float16)
+        bw = rng.normal(size=(24, 3)).astype(np.float16)
+        aw2 = rng.normal(size=(5, 256)).astype(np.float32)
+        bw2 = rng.normal(size=(24, 5)).astype(np.float32)
+        gguf(adapter, pair(name, aw, bw), meta)
+        gguf(second, pair(name, aw2, bw2), meta)
+        for batch in (2, 3, 40):
+            xs = activations(256, batch)
+            expected = np.concatenate([wide @ x + (16 / 3) * (floats(bw) @ (floats(aw) @ x))
+                                       - 0.25 * (16 / 5) * (bw2 @ (aw2 @ x)) for x in xs])
+            actual = run(binary, base, ["-b", str(batch)] + both, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
+        print("T-LORA dense: native F16/F32/BF16, odd ranks, negative/zero scales and stacking;"
+              " batches of 2 to 40 activations as single products")
 
         # 3-D MoE: another expert and an interior row segment.
         name = "blk.0.ffn_down_exps.weight"
@@ -121,6 +177,13 @@ def main():
             plain = run(binary, base, [], command)
             delta = (16 / 5) * (floats(b[expert, 3:14]) @ (floats(a[expert]) @ x))
             close(run(binary, base, opt, command), plain + delta)
+            expected = np.concatenate([w[expert, 3:14] @ x3
+                                       + (16 / 5) * (floats(b[expert, 3:14]) @ (floats(a[expert]) @ x3))
+                                       for x3 in activations(64, 3)])
+            actual = run(binary, base, ["-b", "3"] + opt, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
         gguf(adapter, pair(name, a[:2], b[:2]), meta)
         reject(binary, base, opt, command)
         print("T-LORA MoE: all three expert offsets and partial rows match NumPy")
@@ -164,6 +227,8 @@ def main():
         gguf(adapter, pair(name, a, b) + pair(name, a, b), meta)
         reject(binary, base, opt, ["test-linear", name])
         print("T-LORA validation: unsupported targets, missing pairs and duplicate names rejected")
+        if len(binary) > 1:
+            print(f"T-LORA: the {len(binary)} binaries write the same bits")
 
 
 if __name__ == "__main__":

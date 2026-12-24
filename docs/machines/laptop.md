@@ -13,11 +13,15 @@ branch fixed in its source, the program now finds when it starts.
 
 | | |
 |---|---|
-| Processor | Intel Core Ultra 5 225H: 4 performance cores (cpus 0-3), 8 efficiency cores (cpus 4-11), 2 low-power efficiency cores (cpus 12-13); one hardware thread a core |
+| Processor | Intel Core Ultra 5 225H (family 6, model 197, stepping 2, microcode 0x122): 4 performance cores (cpus 0-3), 8 efficiency cores (cpus 4-11), 2 low-power efficiency cores (cpus 12-13); one hardware thread a core |
 | Vector instructions | AVX2, FMA, F16C, BMI2, AVX-VNNI. No AVX-512 |
 | Memory | 32 GB (the system reports 31,574 MiB), one memory node |
 | Graphics | Intel Arc 130T, integrated: its memory is the machine's |
-| System | Linux (Manjaro, kernel 7.3) |
+| Clocks | performance cores up to 4.9 GHz, efficiency cores up to 4.4 GHz, the low-power cores up to 2.5 GHz; the lowest 0.4 GHz. Under a long load of all cores the machine held its performance cores at 1.4 to 1.8 GHz while the efficiency cores stayed at 4.3 GHz (2026-12-11, power profile "balanced") |
+| Caches | of cpu 0, a performance core: L1 data 48 KB, L1 instruction 64 KB, L2 3,072 KB of its own, L3 18,432 KB shared by cpus 0 to 11; the low-power cores do not share the L3. Over the machine `lscpu` reports 22 MB of L2 in 7 instances; how they divide among the efficiency cores was not read |
+| System | Linux (Manjaro, kernel 7.3.9); transparent huge pages `always`, so a private copy of weights gets them without the engine asking (rejected on the server because of its two memory nodes, [hardware.md](../hardware.md); not measured here) |
+| Tools | GNU assembler and linker 2.47, GNU Make 4.4.1, g++ 16.2.1, Python 3.13.12 |
+| Other settings | no hardware threads (`smt/control`: `notsupported`); `perf_event_paranoid` 2 |
 
 ## What the program finds and takes
 
@@ -98,6 +102,26 @@ results below are about correctness, none is a measurement of speed.
 | T-TOK, T-FWD1, T-FWD5, T-FWD5B, T-FWD5F | need a llama.cpp tree that implements the architecture | **not run**: there is none on this machine |
 | The private copy of every matrix on the model | needs 34 GiB | **not run** (the server's arrangement; T-ISA runs it on a small file) |
 | Speed | the branch's build and this one in turn; the three kernel families in turn | see [Speed](#speed): no slower than the branch's build; the families equal in generation; the measurement of prompts is not settled |
+
+### After the merge of the AArch64 branch
+
+On 2026-12-24, with the build of [D89](../decisions.md#d89) and the build before it
+(`8646976`) beside it.
+
+| Check | What ran | Result |
+|---|---|---|
+| Placement | `nm` of the two builds | code before `src/main.s` did not move; code behind it moved by one page, constants by one or two, data by two; five symbols of `src/main.s` itself moved otherwise |
+| The two builds | the logits of 48 tokens, 16 a batch; `gen 48` | the same 47.7 MB; the same state |
+| T-ARGS, T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-TOKFILE, T-LIVE | their `make` targets, with gguf-py installed as a package | pass |
+| T-KFILE | `make check-kfile` | 1,257 products; the same bits with avx, avx2 and vnni kernels and the checksum recorded for the port; fails on each of four faults put in |
+| `make check-a64` | the port assembled by the cross binutils 2.47 and run by `qemu-aarch64-static` 11.1.4, the x86 engine beside it | passes; T-KFILE: 1,659 products, a product of K rows with the same bits in its four runs (three levels of the x86 engine and the port) |
+| T-ISA, T-CHAT, T-TWO | `make check-isa check-chat check-two` | pass; 0 failed; 3 of 3 |
+| T-BATCH | its commands but the one with `-P` | the same logits for batches of 1, 5, 16, 48, and for 100 tokens one at a time, as 64 + 36 and as one batch |
+| The macOS layer | `q4asm-macemu`, the logits of 48 tokens with `Q4ASM_ISA=avx2` | the bytes of the Linux build |
+| T-SPEC | `make check-spec` | 75 cases, 0 failed |
+| Speed of single products | `bench-mv`, the two builds in turn, ten rounds, six products | no difference beyond the spread of either build (the medians differ by 0.1% to 4%, in both directions); the table is in [D89](../decisions.md#d89) |
+| T-SRV | started against the merged build | **not run**: stopped after seven minutes, before it reported anything, at the owner's word (the machine could not be used while it ran) |
+| T-TOK, T-FWD*, T-AGAIN | as above | not run, for the reasons above |
 
 ## Speed
 

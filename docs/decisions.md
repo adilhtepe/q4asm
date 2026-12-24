@@ -3118,3 +3118,137 @@ path now runs against a stand-in for the server in it.
 under arrivals, with and without a long prompt beside a generation, on the server.
 Whether one pass for a part of a prompt and the tokens of the other request would pay
 is a question for that measurement, not for this laptop.
+
+<a id="d89"></a>**D89 - The branch of the AArch64 port merged; of two ports to the laptop, the one that chooses at the start (2026-12-24, on request: go on merging all branches, here and on GitHub).**
+One branch was left outside [D87](#d87): `claude/confident-cannon-r0smfp`, 25 commits on
+`d279755`. It holds two things. The first is the branch `laptop` put on the engine of
+2026-12-20 a second time, by another working session and in another way than D87: a
+table of that machine's cores in `src/thread.s`, 12 threads by default, the expert
+stacks left out of `model_localize`, kernels for K rows in the file's form in a new
+`src/qdotf.s`, and the smaller limits of the old branch in `src/gen.s`. The second is
+built on it: the start of an AArch64 port (`a64/`, [arm64.md](arm64.md)) and nine checks
+that need no model.
+
+**Chosen.** For the laptop, what `main` has: D87 decides when the program starts, in one
+build for every machine, and the branch's port is a build for one. So `src/blas.s`,
+`src/model.s`, `src/thread.s` and `src/gen.s` stay as they were on `main`, `src/qdotf.s`
+is not taken (`src/kfile.inc` has kernels for the same rows, for AVX, AVX2 and AVX-VNNI),
+nor the default of 12 threads, nor `gpu/first-design/` (`main` has the two files as
+`gpu/first/`; the notes the branch put at their heads, that they are not built and why,
+are taken), nor the branch's `docs/machine.md` (its facts about the machine, the model
+of the processor, clocks, caches, settings and tools, are now in
+[machines/laptop.md](machines/laptop.md); its list of the processor's flags is not). Everything else is taken:
+`a64/`, its record, the checks, and what they need in `src/main.s`: `test-math`,
+`test-linear -b N`, and an option without a value as the last word of the line ending
+with the usage text instead of a fault.
+
+| Check | New on `main` | Needs |
+|---|---|---|
+| T-ARGS | 55 command lines: 38 without a command or without the value of an option, which must end with the whole usage text, and 17 complete ones, which must run | nothing |
+| T-LIST, T-DEQUANT, T-LINEAR on files the tests write | the tensor table, every element type, the float kernel | gguf-py |
+| T-EXP, T-MATH | the exponential, and the functions and vector helpers built on it | NumPy |
+| T-KFILE | the integer kernels for rows in the file's form, one activation and several | gguf-py |
+| T-TOKFILE | the tokenizer on a vocabulary the test writes | nothing |
+| T-POOL, and the others for the port | `make check-a64` | the cross binutils and `qemu-aarch64-static` |
+
+**T-KFILE and the kernels of `main`.** The check was written for `src/qdotf.s`. It now
+asks the x86 engine which levels its processor has, and runs it with the weights in
+the file's form (a stack stays in the mapped file, a matrix is copied as it is) and the
+kernels of each (`Q4ASM_ISA`, `Q4ASM_MEM=file`, `Q4ASM_TEST=localize`).
+On the laptop: 1,257 products, each equal to NumPy within 2e-5 of the sum of the
+magnitudes, a batch of up to 40 activations equal to single products bit for bit, and
+every product with the same bits with AVX, AVX2 and AVX-VNNI kernels, with 1, 2 and 4
+threads and in the AArch64 port. The checksum of the outputs that the branch recorded
+for `src/qdotf.s` is the checksum now: five implementations of these kernels, three of
+them never compared with the other two before, write the same bits. T-ISA reaches the
+kernels for several activations only through the model; this check reaches them without
+it. One difference is stated in the check: where the engine places Q8_0 rows as a model
+run does, the large matrix gets a kernel for several activations, which `kern_q8` has
+not, and its sums are formed in another order; those products are compared with NumPy,
+with single products and among the levels, and the Q8_0 rows are run a second time
+unplaced, for the comparison with the port. The check fails on each of four faults put
+in: a wrong scale in the 256-bit loop of the Q4_K and Q5_K kernels for several
+activations (AVX2 and AVX-VNNI fail, AVX passes), a wrong shift in the Q6_K kernel (all
+three), no kernel for several activations chosen in `src/zenv.s`, and the check itself
+asking for AVX under every name.
+
+**Where the code lies.** `src/main.s` lies in the middle of the link, so what it gains
+moves every file behind it; [D87](#d87) put all of its code behind the kernels for that
+reason. The test commands are 1,103 bytes of code and 105 of constants. The `.skip` that
+ends the code of `src/main.s` (it was 18 bytes, there to keep what follows a multiple of
+256 bytes from where it had been measured) is now 3,011, and a second one of 3,991 ends
+its constants, so that each grew by one page exactly. `nm` of the build before and
+after: the 231 symbols of code before `src/main.s` and its own `_start` did not move,
+the 274 behind it moved by 4,096 bytes, and five of `src/main.s` itself by 85 or 1,103;
+of the 444 read-only symbols 261 moved by one page and 183 by two; the 471 of data by
+two. The new constants stand at the end of the file's constants, and the usage text is
+written in two pieces, so that no constant between them moved otherwise. A page keeps
+what a multiple of 256 keeps, and the place of everything within its page as well. What
+it does not keep is the distance between the code before `src/main.s` and the code
+behind it. The build now stops when the code or the constants of `src/main.s` have
+another size than the Makefile names (`MAIN_SIZES`).
+
+**The layout that is kept is not the one that was measured.** The review of this merge
+built the commits before it. The kernels were last measured at `74a29ad`
+([D86](#d86)). The commit after it, `d279755` (2026-12-20, LoRA adapters), added
+`src/lora.s` before `src/main.s` in the link and code to `src/blas.s`, `src/main.s`,
+`src/model.s` and `src/qdot.s`, and left the `.skip` at 18: of the 396 symbols of code
+that both builds have, five kept their place and two moved by a multiple of 256 bytes;
+`kern_q8r` moved by 3,850 bytes, `fwd_batch` by 3,864. No entry here records a
+measurement of that commit. D87 showed that nothing moved against `d279755`, and this
+entry that everything moved by whole pages against it: both are true, and neither says
+that the kernels lie where they were measured. The padding is kept all the same, since
+it adds no second unknown to the first. What follows from it is in "Not done".
+
+**Verified on the laptop**, with the build before the merge (`8646976`) beside the merged
+one: the logits of 48 tokens, 16 a batch, are the same 47.7 MB; `gen 48` ends in the
+same state. T-ISA, T-CHAT, T-TWO (3 of 3), T-BATCH but for its step with `-P` (which
+needs 11 GiB more than is free here), `q4asm-macemu` with the same logits as the Linux
+build, and the eleven checks that need no model pass. `make check-a64` passes with the
+x86 engine of `main` beside the port, as the branch's own tree does on the same machine.
+T-SPEC: 75 cases, 0 failed. T-ARGS fails on the build before the merge (17 of 55).
+
+Single products (`bench-mv`), the two builds in turn, ten rounds, Mcycles of the
+product's jobs per MB of weights, median (least to most): no difference beyond the
+spread of either build.
+
+| Product | Before the merge | Merged |
+|---|---|---|
+| Q8_0 `attn_q`, 128 activations | 1.056 (0.921 to 1.109) | 1.054 (1.005 to 1.076) |
+| Q8_0 `ffn_up_shexp`, 128 | 1.260 (1.214 to 1.496) | 1.306 (1.212 to 1.509) |
+| Q4_K expert stack, 128 | 3.361 (3.216 to 4.080) | 3.364 (3.232 to 3.909) |
+| Q6_K expert stack, 128 | 2.867 (2.734 to 3.192) | 2.833 (2.738 to 3.096) |
+| Q4_K expert stack, 16 | 0.460 (0.428 to 0.525) | 0.443 (0.431 to 0.490) |
+| Q8_0 `attn_q`, 1 | 0.047 (0.047 to 0.052) | 0.049 (0.047 to 0.050) |
+
+These are the laptop's kernels (`src/zk_vnni.s`, behind `src/main.s`, a page further
+than before). They say nothing about the server's, which lie in `src/qdot.s` and moved
+by the same page.
+
+T-SRV was started against the merged build and stopped after seven minutes at the
+owner's word, before it reported anything: the laptop could not be used while it ran.
+It is not run. What it would have covered of this merge is the reading of the options
+in `src/main.s` on the way to `serve`, which T-ARGS covers for every option before
+`test-exp`.
+
+**Review.** A second reader, given the merge, both parents and this entry, and not the
+author's view, found no defect in the merged code or checks, and found the statement
+above about the layout: this entry and the rule in
+[agent-engineering.md](agent-engineering.md) said that the kernels lie where they were
+measured, which has not been so since `d279755`. It also found statements carried from
+the branch that are false on `main` (a file of `src/` that is not there, a count of
+lines, what `test-linear` does not reach), counts in this entry that did not hold (ten
+checks for nine, 232 symbols for 231 and `_start`, "five runs" of products that have
+four), and tables of [testing.md](testing.md), [plan.md](plan.md) and
+agent-engineering.md that the merge had not brought up to date. All are corrected. Two
+of its points changed files: the usage text is written in two pieces and no check
+looked at the second, so T-ARGS now asks for the last line too; and nothing stopped a
+later change of `src/main.s` from breaking the padding, as `d279755` broke the 18
+bytes, so the Makefile now does.
+
+**Not done.** T-SRV and T-AGAIN with this build, anywhere. `make check` on the server and a measurement there, against the build of
+`74a29ad`: that is the comparison which says what `d279755`, D87 and this entry cost or
+gain together, and whether the padding is worth keeping. T-TOK and T-FWD need the
+llama.cpp tree and were not run. The port on a processor: everything ran in an
+emulator. The branch is still on GitHub and may get more commits from the session that
+writes the port; they are merged as these were.

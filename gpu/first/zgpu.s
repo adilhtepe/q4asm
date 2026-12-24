@@ -1,5 +1,14 @@
 # The iGPU as one more worker of large Q8_0 batch products (laptop branch).
 #
+# NOT BUILT.  This is the first design of the GPU work, 30% slower end to end than the
+# CPU alone, and kept as the record of what did not work.  It was written for the engine
+# at fa0f1f3, where a Q8R row was its scales and then its values in order, stored as
+# w + 128; since D68 the values of four blocks are interleaved, so the helper
+# (q4gpu.c beside this file) would read other weights than it expects.  The file lay in
+# src/ and its hooks in blas.s (mv_run: gpu_job), model.s (model_localize: gpu_detect,
+# alloc_shm, gpu_start) and thread.s (the job words as globals) on the branch laptop; its
+# commit a1de6d9 has them.
+#
 # The engine stays what it is: assembly, no libc.  The graphics driver cannot be called from
 # here, so a helper process written in C (tools/q4gpu.c, OpenCL) does the arithmetic, and
 # this file is the engine's side of the conversation:

@@ -5,7 +5,9 @@ renumber. Known deviations at the time of adoption are listed in [plan.md](plan.
 
 <a id="r1"></a>**R1 - Pure assembly engine.** The engine is x86-64 assembly for GNU as in
 Intel syntax, linked statically without libc; it talks to the kernel through system calls
-only. Test and reference tools under `tests/` may be Python or C++.
+only. Test and reference tools under `tests/` may be Python or C++. `a64/` is the same
+engine for AArch64, under the same rule with that processor's assembly
+([arm64.md](arm64.md)); the program under `gpu/` is not part of the engine.
 
 <a id="r2"></a>**R2 - AVX and F16C only.** No AVX2, FMA or AVX-512 instructions. 256-bit
 registers are for floating-point operations; integer vector work stays in 128-bit registers.

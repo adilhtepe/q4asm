@@ -6,7 +6,7 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 |---|---|---|---|
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
-| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; these two checkers not saved |
+| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; both have saved checkers since 2026-12-24 (`make check-exp`; `make check-linear`, on matrices the test writes, the types of the float kernel) |
 | M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
@@ -20,8 +20,9 @@ the machine when it starts. Verified on the laptop (Core Ultra 5 225H): T-ISA an
 checks that need no llama.cpp tree, state in
 [machines/laptop.md](machines/laptop.md#what-is-verified). Open: `make check` on the
 server with this build (T-TOK and T-FWD need its llama.cpp tree) and a measurement there
-against the build before it; the first run on the MacBook (T-MAC); the kernels of D68 to
-D76 for AVX2.
+against the build that was measured last, `74a29ad` ([D89](decisions.md#d89): the commit
+after it moved the kernels, and since D89 the code behind `src/main.s` lies a page further);
+the first run on the MacBook (T-MAC); the kernels of D68 to D76 for AVX2.
 
 ## Speed (2026-12-07, 24 threads, production idle unless noted)
 
@@ -304,17 +305,21 @@ requests at a time.
 - `chat.s` was produced once from a text with shorthand for string literals
   (`build/gen/chat.in`); `chat.s` is the source now.
 
-- `make check` does not run T-LIST, T-DEQUANT, T-LINEAR, T-EXP; the T-LINEAR and T-EXP
-  checkers are not saved.
-- `softplusf` and `sincos` (`src/math2.s`) are verified only through the forward pass, not
-  by a unit check against an oracle.
+- `make check` does not run T-LIST, T-DEQUANT and T-LINEAR on the model's files. (Since
+  2026-12-24 it runs them on files the tests write, and T-EXP.)
+- An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
+  state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
+  A2 (dequantization, `expf`) and A3 (the vector functions, the thread pool, products
+  through the float kernel, adapters) are done, of A4 the integer kernels for rows in
+  the form of the model file, and A5 (the tokenizer).
+- `softplusf`, `sincos` and the other functions of `src/math2.s` and `src/vec.s` have a unit
+  check against an oracle since 2026-12-24: T-MATH (`q4asm test-math`, `make check-math`).
 - Deviations from the rules at adoption:
   - R3: `alloc`, `write_all`, `gguf_load`, `linear`, `linear_at` have no clobber list;
     `exit_ok` has no comment.
   - R4: `linear_at` does not check the row length against its buffer, the tensor type, or
     the block multiple; the GGUF reader does not check the file bounds; buffered output
     ignores write errors.
-- The usage text of `main.s` omits `test-linear` and `test-exp`.
-- `expf` near its upper clamp (about 88.38) and the alignment of `iq4nl_tab` were flagged by
-  reading and are not tested.
+- The alignment of `iq4nl_tab` was flagged by reading and is not tested. (`expf` near its
+  upper clamp, about 88.38, is tested since 2026-12-24: T-EXP runs to 90.)
 - Performance findings PERF-001 to PERF-004: for M7.

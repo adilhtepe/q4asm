@@ -20,7 +20,7 @@ kernels of every level asked for.
 With a directory, token ids and the model's files, the logits of those tokens (16 a
 batch) are then compared, byte for byte, between the machine's own choice and the kernels
 of every level with the experts in the file.  That part covers the kernels for several
-activations, which test-linear does not reach.
+activations on the model; T-KFILE (tests/kfile_check.py) covers them on a written file.
 
 usage: isa_check.py <q4asm> [<directory for the dumps> <id,id,...> <split 1> <split 2>]
 """

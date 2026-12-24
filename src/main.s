@@ -9,6 +9,7 @@
 #                                             test hook: as fwd, with the experts of every block
 #                                             taken from a file (tests/fwd_route.py)
 #   q4asm test-exp                            write exp(x) as raw f32 for x = -90, -89.99, .. 90
+#   q4asm test-math <file>                    the functions of math2.s and vec.s on the floats of a file
 .include "defs.inc"
 
 .section .rodata
@@ -18,6 +19,7 @@ s_usage:    .ascii "usage: q4asm [-t <threads>] [--lora <adapter.gguf> ...] <com
             .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm [--lora-scaled <adapter.gguf> <scale>] <command>\n"
             .asciz "       q4asm test-exp\n"
+.equ s_usage_n, . - s_usage - 1
 s_lora:     .asciz "--lora"
 s_lora_scaled: .asciz "--lora-scaled"
 s_list:     .asciz "list"
@@ -69,6 +71,14 @@ f_50:       .float 50.0
 f_step:     .float 0.01
 f_m90:      .float -90.0
 e_notensor: .asciz "q4asm: no tensor of that name\n"
+# The constants of the test commands that came with D89 stand here, at the end, and the
+# constants of this file fill a whole page more than they did before: the constants of
+# the files behind it lie where they lay in their pages (docs/agent-engineering.md).
+s_usage_tm: .asciz "       q4asm test-math <file of f32>\n"
+s_tmath:    .asciz "test-math"
+s_nomulti:  .ascii "q4asm: these rows have no kernel for several activations\n"
+.equ s_nomulti_n, . - s_nomulti
+.skip 3991, 0
 
 .bss
 .lcomm batch_ids, TMAX*4
@@ -174,6 +184,8 @@ _start:
     jne 5f
     cmp byte ptr [rsi+2], 0
     jne 5f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+dump_logits_only], 1
     add rbp, 8
     dec rbx
@@ -238,6 +250,8 @@ _start:
     jne 65f
     cmp byte ptr [rsi+2], 0
     jne 65f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+tab_mem], 1
     add rbp, 8
     dec rbx
@@ -246,6 +260,8 @@ _start:
     jne 66f
     cmp byte ptr [rsi+2], 0
     jne 66f
+    cmp rbx, 3                      # (a command has to follow)
+    jb .Lusage
     mov qword ptr [rip+smp_plain], 1
     add rbp, 8
     dec rbx
@@ -314,6 +330,10 @@ _start:
     call str_eq
     je .Lcmd_tlookup
     mov rsi, [rbp+8]
+    lea rdi, [rip+s_tmath]
+    call str_eq
+    je .Lcmd_tmath
+    mov rsi, [rbp+8]
     lea rdi, [rip+s_benchmv]
     call str_eq
     je .Lcmd_benchmv
@@ -354,7 +374,13 @@ _start:
     call str_eq
     je .Lcmd_toolcall
 .Lusage:
+    call out_flush
+    mov eax, SYS_write
+    mov edi, 2
     lea rsi, [rip+s_usage]
+    mov edx, s_usage_n
+    syscall
+    lea rsi, [rip+s_usage_tm]       # (the line of test-math: see the end of the constants)
     jmp die
 
 .Lcmd_serve:                        # q4asm serve <port> <files...>
@@ -994,6 +1020,8 @@ read_text:
     jc .Lusage
     cmp rdx, [r13+T_DIMS+8]
     ja .Lusage
+    cmp qword ptr [rip+batch_n], 1
+    ja .Ltest_linear_b
     mov rdi, [r13+T_DIMS]
     shl rdi, 2
     call alloc
@@ -1024,6 +1052,121 @@ read_text:
     mov rsi, r15
     mov rdx, [rip+test_count]
     shl rdx, 2
+    call write_all
+    jmp exit_ok
+
+# test-linear and test-linear-at with -b N, N > 1: the same rows against N activations,
+# activation k being x[i] = ((37 i + 11 k) mod 101 - 50) / (50 + 10 ((i / 256 + 3 k) mod 7)),
+# so that the blocks of 256 and the activations differ in their scales.  First as one
+# product with N pairs (the kernels for several activations), then as N products of one
+# pair.  Writes the N results of the first, then the N of the second; a batch computes
+# what a single pass does, so the two halves must be the same bit for bit (T-KFILE).
+# Where the type of the rows has no kernel for several activations, the first product is
+# N passes too, and a line on standard error says so.  r13 = the tensor.
+.Ltest_linear_b:
+    mov rdi, [r13+T_DIMS]
+    imul rdi, [rip+batch_n]
+    shl rdi, 2
+    call alloc
+    mov r14, rax                    # x of every activation
+    mov rdi, rax
+    xor r12d, r12d                  # k
+1:  xor ecx, ecx
+2:  cmp rcx, [r13+T_DIMS]
+    jae 3f
+    imul rax, rcx, 37
+    imul rdx, r12, 11
+    add rax, rdx
+    xor edx, edx
+    mov esi, 101
+    div rsi
+    sub rdx, 50
+    vcvtsi2ss xmm0, xmm0, rdx
+    mov rax, rcx
+    shr rax, 8
+    lea rdx, [r12+r12*2]
+    add rax, rdx
+    xor edx, edx
+    mov esi, 7
+    div rsi
+    imul rdx, rdx, 10
+    add rdx, 50
+    vcvtsi2ss xmm1, xmm1, rdx
+    vdivss xmm0, xmm0, xmm1
+    vmovss [rdi], xmm0
+    add rdi, 4
+    inc rcx
+    jmp 2b
+3:  inc r12
+    cmp r12, [rip+batch_n]
+    jb 1b
+    mov rdi, [rip+test_count]
+    imul rdi, [rip+batch_n]
+    shl rdi, 3
+    call alloc
+    mov r15, rax                    # y: 2 N vectors
+    mov rdi, r13
+    call mv_begin
+    cmp qword ptr [rip+mv_kern_m], 0
+    jne 40f
+    mov eax, SYS_write
+    mov edi, 2
+    lea rsi, [rip+s_nomulti]
+    mov edx, s_nomulti_n
+    syscall
+40: xor r12d, r12d
+4:  mov rsi, [r13+T_DIMS]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r14
+    mov rdi, r12
+    call mv_act
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 4b
+    mov rdi, r13
+    mov rsi, [rip+test_first]
+    mov rdx, [rip+test_count]
+    call mv_seg
+    xor r12d, r12d
+5:  mov rsi, [rip+test_count]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r15
+    mov rdi, r12
+    call mv_pair
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 5b
+    call mv_run
+    xor r12d, r12d                  # a product for every activation
+6:  mov rdi, r13
+    call mv_begin
+    mov rsi, [r13+T_DIMS]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r14
+    xor edi, edi
+    call mv_act
+    mov rdi, r13
+    mov rsi, [rip+test_first]
+    mov rdx, [rip+test_count]
+    call mv_seg
+    mov rsi, [rip+batch_n]
+    add rsi, r12
+    imul rsi, [rip+test_count]
+    shl rsi, 2
+    add rsi, r15
+    xor edi, edi
+    call mv_pair
+    call mv_run
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 6b
+    mov rsi, r15
+    mov rdx, [rip+test_count]
+    imul rdx, [rip+batch_n]
+    shl rdx, 3
     call write_all
     jmp exit_ok
 
@@ -1177,6 +1320,142 @@ read_text:
     mov edx, 18001*4
     call write_all
     jmp exit_ok
+
+# q4asm test-math <file>: the functions of math2.s and vec.s on the N floats x of a file
+# (N at least 40), for a check against an oracle (T-MATH).  M = N rounded down to a multiple
+# of 8, Q = N / 4 rounded down to one.  Writes, as raw f32 and in this order:
+#   sigmoidf(x[i]), siluf(x[i]), softplusf(x[i])     N values each
+#   sincos(|x[i]|)                                   N pairs: sin, cos
+#   vec_silu, vec_sigmoid of x; swiglu(x, x)         N values each
+#   vec_mul(x, x)                                    M values
+#   vec_scale of x by x[0]                           N values
+#   rms_norm of x[0 .. M) without weights            M values, then the scale it returns
+#   rms_norm of x[0 .. M) with the weights x         M values, then the scale
+#   rms_norm4 of x[0 .. 4Q) with the weights x       4 Q values
+#   f16_round of x[0 .. M)                           M values
+# The norms take eps = 1e-6.
+.Lcmd_tmath:
+    cmp rbx, 3
+    jb .Lusage
+    mov rdi, [rbp+16]
+    call map_file
+    mov r12, rax                    # x
+    mov r13, rdx
+    shr r13, 2                      # N
+    cmp r13, 40
+    jb .Lusage
+    lea rdi, [r13*8+64]
+    call alloc
+    mov r14, rax                    # the results of one function
+    lea r15, [rip+sigmoidf]
+    call tm_scalar
+    lea r15, [rip+siluf]
+    call tm_scalar
+    lea r15, [rip+softplusf]
+    call tm_scalar
+    xor ebx, ebx
+1:  vmovss xmm0, [r12+rbx*4]
+    vandps xmm0, xmm0, [rip+tm_abs]
+    call sincos
+    vmovss [r14+rbx*8], xmm0
+    vmovss [r14+rbx*8+4], xmm1
+    inc rbx
+    cmp rbx, r13
+    jb 1b
+    lea rdx, [r13*8]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, r13
+    call vec_silu
+    lea rdx, [r13*4]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, r13
+    call vec_sigmoid
+    lea rdx, [r13*4]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rdx, r12
+    mov rcx, r13
+    call swiglu
+    lea rdx, [r13*4]
+    call tm_out
+    mov rbp, r13
+    and rbp, -8                     # M
+    call tm_copy
+    mov rsi, r14
+    mov rdx, r12
+    mov rcx, rbp
+    call vec_mul
+    lea rdx, [rbp*4]
+    call tm_out
+    call tm_copy
+    vmovss xmm0, [r12]
+    mov rsi, r14
+    mov rcx, r13
+    call vec_scale
+    lea rdx, [r13*4]
+    call tm_out
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbp
+    xor r8d, r8d
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm
+    vmovss [r14+rbp*4], xmm0
+    lea rdx, [rbp*4+4]
+    call tm_out
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbp
+    mov r8, r12
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm
+    vmovss [r14+rbp*4], xmm0
+    lea rdx, [rbp*4+4]
+    call tm_out
+    mov rbx, r13
+    shr rbx, 2
+    and rbx, -8                     # Q
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbx
+    mov r8, r12
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm4
+    mov rdx, rbx
+    shl rdx, 4
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, rbp
+    call f16_round
+    lea rdx, [rbp*4]
+    call tm_out
+    jmp exit_ok
+# r15 = a function of xmm0: its value for every x, written.  Clobbers what it clobbers, rbx.
+tm_scalar:
+    xor ebx, ebx
+1:  vmovss xmm0, [r12+rbx*4]
+    call r15
+    vmovss [r14+rbx*4], xmm0
+    inc rbx
+    cmp rbx, r13
+    jb 1b
+    lea rdx, [r13*4]
+tm_out:                             # write rdx bytes of the results
+    mov rsi, r14
+    jmp write_all
+tm_copy:                            # x to where the results go
+    mov rdi, r14
+    mov rsi, r12
+    mov rcx, r13
+    jmp vec_copy
+tm_abs:     .long 0x7fffffff, 0, 0, 0
+tm_eps:     .float 1.0e-6
 
 .Lcmd_list:
     mov qword ptr [rip+opt_list], 1
@@ -1376,4 +1655,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 18, 0xcc                      # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 3011, 0xcc                    # keeps the code of the files after this one a whole page (so a multiple of 256 bytes) from where it lay before the test commands above grew (D89); the Makefile checks the size

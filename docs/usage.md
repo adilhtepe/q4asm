@@ -54,7 +54,7 @@ Three variables of the environment are for tests and measurements:
 |---|---|
 | `Q4ASM_ISA=avx`, `avx2` or `vnni` | The kernels of that level instead of the highest. A level the processor does not have is refused |
 | `Q4ASM_MEM=copy` or `file` | Every matrix in the private copy, or the expert stacks in the mapped file, whatever the memory |
-| `Q4ASM_TEST=localize` | `test-linear` and `test-linear-at` place the weights as a model run does before they compute (test T-ISA) |
+| `Q4ASM_TEST=localize` | `test-linear` and `test-linear-at` place the weights as a model run does before they compute (tests T-ISA, T-KFILE) |
 
 ## Server
 
@@ -113,7 +113,7 @@ get slower.
 | Option | Meaning | Default |
 |---|---|---|
 | `-t <n>` | threads | one per core that is not a low-power core: 24 on the development server ([The machine](#the-machine)) |
-| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
+| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128; activations of `test-linear` and `test-linear-at` (several: the product with all of them, then one product for each) | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
@@ -207,6 +207,7 @@ kept conversations stays valid. Another list can be made from other texts with
 | `toolcall <request file> <text file> <files>` | the `tool_calls` element for a tool-call text of the model (tests) |
 | `[-b N] bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work); with `-b N` each product has N activations, as in a batch of N tokens |
 | `list`, `dequant`, `test-linear`, `test-exp` | checks of the early milestones |
+| `test-math <file of f32>` | the functions of `math2.s` and `vec.s` on the numbers of a file (at least 40), as raw f32; the order is above the command in `main.s` (T-MATH) |
 | `test-linear-at <tensor> <first> <count> <files>` | deterministic product for a partial row range in one matrix/expert, including LoRA |
 | `test-lookup <tensor> <row> <files>` | a dequantized embedding row, including LoRA |
 

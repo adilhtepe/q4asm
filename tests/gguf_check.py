@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """T-GGUF: damaged and hostile model files. Writes small GGUF files (one large but sparse)
 into a scratch directory and expects q4asm to stop on each with its message and exit
-status 1, never with a signal. Usage: gguf_check.py <q4asm> <scratch dir>"""
+status 1, never with a signal. Usage: gguf_check.py <q4asm> <scratch dir> [commands]
+With a third argument (commands, comma-separated, e.g. "list") only the files read with
+those commands are tried: for a build that does not have the others yet (the AArch64
+port); the others are counted as not run."""
 import os
 import struct
 import subprocess
 import sys
 
 Q4ASM, TMP = sys.argv[1], sys.argv[2]
+ONLY = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None
 os.makedirs(TMP, exist_ok=True)
 
 U8, U32, U64, STR, ARR = 0, 4, 10, 8, 9
@@ -120,8 +124,11 @@ FWD = ["fwd", "-", "1"]
 case("global tensor of another shape", FWD, model(("output_hc_norm.weight", [4096])), SHAPE)
 case("block tensor of another shape", FWD, model(("blk.0.hc_attn_norm.weight", [4096])), SHAPE)
 
-fails = 0
+fails = skipped = 0
 for i, (name, cmd, (body, size), want) in enumerate(cases):
+    if ONLY is not None and cmd[0] not in ONLY:
+        skipped += 1
+        continue
     path = os.path.join(TMP, f"g{i}.gguf")
     with open(path, "wb") as f:
         f.write(body)
@@ -140,5 +147,9 @@ for i, (name, cmd, (body, size), want) in enumerate(cases):
         fails += 1
         print(f"FAIL {name}: status {status}, stderr {err.strip()[:200]!r}")
     os.remove(path)
-print(f"T-GGUF: {len(cases) - fails}/{len(cases)} files handled as expected")
+tried = len(cases) - skipped
+if not tried:
+    sys.exit(f"T-GGUF: no file is read with {sorted(ONLY)}: nothing was tried")
+print(f"T-GGUF: {tried - fails}/{tried} files handled as expected"
+      + (f"; {skipped} not run (commands other than {', '.join(sorted(ONLY))})" if skipped else ""))
 sys.exit(1 if fails else 0)

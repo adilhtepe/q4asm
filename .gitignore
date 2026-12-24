@@ -2,5 +2,7 @@ build/
 q4asm
 q4asm-macos
 q4asm-macemu
+q4asm-a64
 snapshots/
 local.mk
+__pycache__/

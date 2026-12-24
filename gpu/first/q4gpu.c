@@ -1,4 +1,6 @@
-// q4gpu: the iGPU helper of q4asm (laptop branch).  See src/zgpu.s for the engine's side.
+// q4gpu: the iGPU helper of q4asm (the former laptop branch).  See zgpu.s beside this file
+// for the engine's side.  NOT BUILT, and not usable with the engine as it is: it expects
+// the Q8R rows of fa0f1f3 (see the head of zgpu.s).  Kept as the record of the first design.
 //
 // Maps the engine's copy of the weights (/dev/shm/q4asm-w) and the mailbox
 // (/dev/shm/q4asm-gpu), then answers requests: rows of a Q8R tensor times T activations.

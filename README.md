@@ -191,11 +191,18 @@ on, each with its record:
 The speed of the engine was worked out on the server only; what was taken into account
 for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
 
+An AArch64 port is begun under `a64/`, for an ARM server (2026-12-24). It reads model
+files, dequantizes every element type, has the vector functions, a thread pool, the
+product of a matrix with a vector (with integer kernels for the rows of the model file),
+LoRA adapters and the tokenizer; it does not run the model yet. Plan, conventions and
+what is checked: [docs/arm64.md](docs/arm64.md).
+
 ## Repository layout
 
 | Path | What is there |
 |---|---|
 | `src/` | The engine: 24 assembly files and their shared definitions (`defs.inc`, `kfile.inc`). `zenv.s` finds the machine; the `zk_*.s` files are the kernels for AVX2 and AVX-VNNI |
+| `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests |
 | `docs/` | Documentation (below) and its figures (`docs/img/`) |
 | `SPEC.md` | The mathematics of the model's forward pass |
@@ -215,7 +222,7 @@ for it, and what the other machines get of it, is in [docs/hardware.md](docs/har
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D88) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D89) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
 
