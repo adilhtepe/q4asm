@@ -3,8 +3,9 @@
 
 Writes one GGUF file with a tensor of every element type a model file may hold (F32, F16,
 BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_NL), each of random blocks: every byte random, the
-float16 scales any finite value (zero, negative and subnormal among them; an infinite
-scale would give NaNs, whose bits a processor chooses). `q4asm dequant <tensor> <n>` must
+float16 scales any finite value (zero, negative and subnormal among them; an infinite or
+NaN scale can give a NaN that an operation makes, whose sign a processor chooses).
+`q4asm dequant <tensor> <n>` must
 write the values gguf-py's dequantizer gives, and stop at <n> rounded down to whole
 blocks of 256, or at the end of the tensor. No model needed.
 
@@ -38,7 +39,8 @@ def string(text):
 def finite_half(rng, count):
     bits = rng.integers(0, 1 << 16, size=count, dtype=np.uint16)
     bits[(bits & 0x7c00) == 0x7c00] &= 0xbfff       # exponent 31 (infinity, NaN) -> 15
-    bits[:4] = (0x0000, 0x8000, 0x0001, 0x83ff)     # zero, minus zero, subnormals
+    bits[-4:] = (0x0000, 0x8000, 0x0001, 0x83ff)    # zero, minus zero, subnormals: in the
+    # last blocks: the first ones, which the runs for a part of a tensor read, have other scales
     return bits
 
 

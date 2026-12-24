@@ -77,9 +77,11 @@ the model at a useful speed only on an ARM machine with the memory for it.
   where `src/` uses the 256 bits of a `ymm` register, two of them). Every operation is
   the one of `src/`, in its order, and none is fused into a multiply-add, although the
   processor could: a fused one rounds once instead of twice and gives other bits. So a
-  value that is a number has the bits the x86 engine gives it (T-EXP asks for that). A
-  NaN that an operation makes has another sign bit than on x86; the weights of a model
-  make none.
+  value that is a number has the bits the x86 engine gives it (T-EXP and T-MATH ask for
+  that). Where x86 picks one of two operands by a comparison (`vminss`, `vmaxss`: the
+  second when either is a NaN), the port compares and selects too: `fminnm` and `fmaxnm`
+  would answer otherwise for a signaling NaN. A NaN that an operation makes has another
+  sign bit than on x86; the weights of a model make none.
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -91,7 +93,13 @@ the model at a useful speed only on an ARM machine with the memory for it.
 On an x86-64 machine the Makefile assembles with the cross binutils
 (`binutils-aarch64-linux-gnu`) and runs the binary with `qemu-aarch64-static`
 (`qemu-user-static`); on an AArch64 machine it uses `as` and `ld` and runs the binary as
-it is. `build/a64/run` is the command the checks start.
+it is. `build/a64/run` is the command the checks start. The sources are assembled for
+ARMv8.2 (`-march=armv8.2-a`): the thread pool uses the atomic instructions of ARMv8.1.
+
+Where the port must write the bits of the x86 engine (T-EXP, T-MATH), `make check-a64`
+on an x86-64 machine builds that engine and runs it beside the port. On an AArch64
+machine it cannot be built, and the checksums of its output that the Makefile records
+stand for it.
 
 ## Milestones
 
@@ -159,5 +167,13 @@ Milestone A3 (a), the same day and place:
   the lower, `softplusf` not raising its exponent, the norm leaving out a quarter of the
   squares. While it was written it failed on a real one: the loads of `rms_norm` went
   into a register that held one of its sums.
+
+After a review of A2 (2026-12-24): `expf` and `vexp8` took the bounds of their argument
+with `fminnm` / `fmaxnm` and gave another number than x86 for a signaling NaN. With the
+comparison and selection they have now, both builds were given 92,312 arguments (every
+kind of NaN, infinities, subnormals, random bit patterns, the neighbours of every
+rounding tie, values between -100 and 100) through a driver outside the repository: no
+value differs. No saved check holds this; T-EXP and T-MATH take arguments that are
+numbers.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

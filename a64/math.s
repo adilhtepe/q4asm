@@ -22,14 +22,18 @@ one:        .float 1.0
 
 # s0 = exp(s0) (xmm0 of src/).  Range reduction x = n ln2 + r, degree-5 polynomial (Cephes
 # expf); relative error about 1e-7.  Inputs below -87.3 give 1.2e-38, not 0.  Every
-# operation is the one of src/math.s in its order, none fused: the same bits.
+# operation is the one of src/math.s in its order, none fused: the same bits, also for a
+# NaN, which the two bounds turn into the upper one as vminss and vmaxss do (fminnm and
+# fmaxnm would not for a signaling one).
 # Clobbers eax, s1-s3, s16, t0.
 expf:
     LA t0, exp_c
     ldr s16, [t0, #exp_hi-exp_c]
-    fminnm s0, s0, s16
+    fcmp s0, s16                            // vminss: x where x < bound, else the bound
+    fcsel s0, s0, s16, mi                   // (so for a NaN too, signaling or not)
     ldr s16, [t0, #exp_lo-exp_c]
-    fmaxnm s0, s0, s16
+    fcmp s0, s16                            // vmaxss: x where x > bound, else the bound
+    fcsel s0, s0, s16, gt
     ldr s16, [t0, #log2e-exp_c]
     fmul s1, s0, s16
     frintn s1, s1                           // n, nearest

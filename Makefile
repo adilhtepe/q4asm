@@ -26,20 +26,26 @@ q4asm-a64: $(A64OBJ)
 	$(A64LD) -static -o $@ $(A64OBJ)
 build/a64/%.o: a64/%.s a64/defs.inc
 	@mkdir -p build/a64
-	$(A64AS) -I a64 -o $@ $<
+	$(A64AS) -march=armv8.2-a -I a64 -o $@ $<
 build/a64/run: q4asm-a64
 	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
 	chmod +x $@
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list`, T-LIST
-# and T-DEQUANT on files written by the tests, and T-EXP, where the port must also write
-# the bits the x86 engine writes.  No model needed.
+# and T-DEQUANT on files written by the tests, and T-EXP and T-MATH, where the port must
+# also write the bits the x86 engine writes.  On an x86-64 machine that engine is built
+# and run beside the port; on an AArch64 machine it cannot be, and the checksums below
+# stand for it (the output of the x86 engine on 2026-12-24: when src/math.s, src/math2.s,
+# src/vec.s or the two commands change what they write, they change too).  No model needed.
+A64_X86 := $(if $(A64NATIVE),,./q4asm)
+A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
+A64_MATH_BITS := 166f75c25a8ab421d199cc8d88e59ebc7af25ebc869d63c81f4dee22c3090f0a
 .PHONY: check-a64 check-list
-check-a64: build/a64/run q4asm
+check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
 	python3 tests/list_check.py build/a64/run
 	python3 tests/dequant_file_check.py build/a64/run
-	python3 tests/exp_check.py ./q4asm build/a64/run
-	python3 tests/math_check.py ./q4asm build/a64/run
+	python3 tests/exp_check.py --bits $(A64_EXP_BITS) $(A64_X86) build/a64/run
+	python3 tests/math_check.py --bits $(A64_MATH_BITS) $(A64_X86) build/a64/run
 W ?=
 MODEL ?=
 MTP ?=

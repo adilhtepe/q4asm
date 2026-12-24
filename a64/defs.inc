@@ -70,7 +70,10 @@ t7w .req w17
 .equ SYS_write, 64
 .equ SYS_fstat, 80
 .equ SYS_exit, 94           // exit_group: ends all threads
+.equ SYS_futex, 98
+.equ SYS_setaffinity, 122   // sched_setaffinity
 .equ SYS_munmap, 215
+.equ SYS_clone, 220
 .equ SYS_mmap, 222
 
 # The x86 `syscall` with rax = \nr: the arguments are where they are there (rdi, rsi, rdx,
@@ -125,6 +128,10 @@ t7w .req w17
 .equ T_DATA, 56         // pointer to the tensor data
 .equ T_SHIFT, 6
 .equ MAX_TENSORS, 4096
+.equ TMAX, 128           // tokens per batch
+.equ N_SLOT, 8*TMAX+64   // activation slots of a product: the experts take token * 8 + rank
+.equ MAX_SEG, 1280       // segments of a product: {first row ptr, rows, pairs, first pair ptr}
+.equ MAX_PAIR, 2560      // activation / result pairs of a product: {y, q, d, bs}
 
 # Metadata table entry (32 bytes)
 .equ K_KEY, 0           // pointer to the key bytes
@@ -143,3 +150,11 @@ t7w .req w17
 .equ GT_Q6_K, 14
 .equ GT_IQ4_NL, 20
 .equ GT_BF16, 30
+
+# View a kernel or a post-op gets of one segment / activation pair of a product
+.equ SEG_W, 0                       // kernel view of one segment / activation pair
+.equ SEG_ROWS, 8
+.equ SEG_Y, 16                      // result, one f32 per row
+.equ SEG_Q, 24                      // activation: int8 (float kernel: the f32 vector)
+.equ SEG_D, 32                      // activation scales
+.equ SEG_BS, 40                     // activation sums per 16 (K-quant kernels)

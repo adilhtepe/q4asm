@@ -8,10 +8,13 @@ between -30 and 30, so that softplusf passes its switch at 20 and sincos sees ev
 quadrant, and each result must be within a bound, about twice the error found (1.2e-7 to
 3.5e-7 of the value, 6e-8 for sincos, none for f16_round), of the function as NumPy
 computes it in double precision. With several binaries, their outputs must also
-be the same bit for bit (the AArch64 port against the x86 engine). No model needed.
+be the same bit for bit (the AArch64 port against the x86 engine); `--bits <sha256>` asks
+every binary for the output with that checksum, the one of the x86 engine, where that
+engine cannot be built. No model needed.
 
-Usage: math_check.py <q4asm> [<second q4asm> ...]
+Usage: math_check.py [--bits <sha256>] <q4asm> [<second q4asm> ...]
 """
+import hashlib
 import os
 import subprocess
 import sys
@@ -19,12 +22,17 @@ import tempfile
 
 import numpy as np
 
-binaries = sys.argv[1:]
+binaries, bits = sys.argv[1:], None
+if binaries[:1] == ["--bits"]:
+    bits, binaries = binaries[1], binaries[2:]
 if not binaries:
     sys.exit(__doc__)
-rng = np.random.default_rng(1225)
 N = 805                              # 8 * 100 + 5: the vector loops and their tails
-x = rng.uniform(-30, 30, size=N).astype(np.float32)
+state, values = 1225, []             # the same numbers on every machine and version of NumPy,
+for _ in range(N):                   # so that the checksum of the output can be recorded
+    state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 64)
+    values.append(((state >> 33) % 60001 - 30000) / 1000)
+x = np.array(values, dtype=np.float32)
 x[:8] = (1.7, 0.0, -0.0, 20.0, 20.5, -25.0, 1e-3, 19.999)   # x[0] is the factor of vec_scale
 M, Q = N // 8 * 8, N // 4 // 8 * 8
 X = x.astype(np.float64)
@@ -91,4 +99,11 @@ if len(binaries) > 1 and not failures:
         print("T-MATH: the binaries do not write the same bits")
     else:
         print(f"T-MATH: the {len(binaries)} binaries write the same bits")
+if bits and not failures:
+    for binary, out in zip(binaries, outputs):
+        if hashlib.sha256(out).hexdigest() != bits:
+            failures += 1
+            print(f"T-MATH: {binary}: not the bits of the x86 engine (sha256 {hashlib.sha256(out).hexdigest()})")
+    if not failures:
+        print("T-MATH: the bits of the x86 engine as recorded")
 sys.exit(1 if failures else 0)

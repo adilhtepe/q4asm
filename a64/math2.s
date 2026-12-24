@@ -178,11 +178,15 @@ sincos:
 vexp8:
     LA t0, vexp_c
     ld1r {v16.4s}, [t0], #4
-    fminnm v0.4s, v0.4s, v16.4s
-    fminnm v1.4s, v1.4s, v16.4s
+    fcmgt v17.4s, v16.4s, v0.4s             // vminps: x where x < bound, else the bound (a NaN
+    fcmgt v18.4s, v16.4s, v1.4s             // too)
+    bif v0.16b, v16.16b, v17.16b
+    bif v1.16b, v16.16b, v18.16b
     ld1r {v16.4s}, [t0], #4
-    fmaxnm v0.4s, v0.4s, v16.4s
-    fmaxnm v1.4s, v1.4s, v16.4s
+    fcmgt v17.4s, v0.4s, v16.4s             // vmaxps: x where x > bound, else the bound
+    fcmgt v18.4s, v1.4s, v16.4s
+    bif v0.16b, v16.16b, v17.16b
+    bif v1.16b, v16.16b, v18.16b
     ld1r {v16.4s}, [t0], #4
     fmul v2.4s, v0.4s, v16.4s
     fmul v3.4s, v1.4s, v16.4s
