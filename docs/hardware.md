@@ -10,6 +10,10 @@ files own the numbers. The complete record of the machine itself (what the syste
 reports, its settings, and every constant that was tuned on it) is on the branch
 [`dl360p`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md).
 
+This is the branch `laptop`, which runs the engine on another machine. This page is
+still about the server; what the laptop is, and what was changed for it, is in
+[machine.md](machine.md).
+
 ![The processor as the engine sees it](img/cache.svg)
 
 ## The target

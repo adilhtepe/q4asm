@@ -10,7 +10,8 @@ from scratch in x86-64 assembly: GNU as, Intel syntax, Linux, static, no libc. I
 standalone command-line program. It shares nothing with a llama.cpp installation on the same
 machine, and work here must not stop, restart or reconfigure other services of that machine.
 The rules and the layout of the development server are on the branch `dl360p`
-(`docs/machine.md`).
+(`docs/machine.md`). This is the branch `laptop`: the port to one laptop, recorded in
+[machine.md](machine.md); `make check` has not been run on it yet.
 
 Goal, in order (decided 2026-12-07): first produce the same tokens as llama.cpp;
 after that, reach the speed of llama.cpp on the same model and machine.
@@ -34,6 +35,7 @@ Status and next steps: [plan.md](plan.md).
 | Performance findings of the first version | History of the speed work (milestone M7) | [reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md) |
 | Overviews for readers (no requirements, no numbers of their own) | Introducing the project; keep them in step when the sources above change | [README.md](../README.md), [architecture.md](architecture.md), [model.md](model.md), [hardware.md](hardware.md), [performance.md](performance.md), [testing.md](testing.md); figures: `tools/figures.py` writes `docs/img/` |
 | The development server | Running or measuring there | Branch `dl360p`: `docs/machine.md` (hardware, system, paths, services, rules), `local.mk` |
+| The laptop of this branch | Any change to what differs from `main`; running or measuring there | [machine.md](machine.md) (hardware, system, what differs in the source, what is not checked) |
 
 ## Code map
 
@@ -113,7 +115,7 @@ forward pass is in [plan.md](plan.md).
 ## Environment
 
 - Toolchain: GNU binutils (`as`, `ld`) on Linux x86-64. Processor level: AVX and F16C only
-  ([R2](standards.md#r2)).
+  ([R2](standards.md#r2)); on this branch `src/qdotf.s` also needs AVX2.
 - The model is two GGUF split files outside this directory; their location is passed on the
   command line (`MODEL` of the Makefile for the checks, set in `local.mk`).
 - Measurements need a quiet machine: other programs compete for processors and memory

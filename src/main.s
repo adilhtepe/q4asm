@@ -92,7 +92,7 @@ _start:
     mov qword ptr [rip+batch_n], 1
     mov r14d, 12                    # threads: the P and the E cores of the laptop.  The two
                                     # low-power cores (-t 14) made every product slower as
-                                    # threads of the pool (measured 2026-12-11)
+                                    # threads of the pool (docs/machine.md)
     mov rsi, [rbp+8]
     cmp word ptr [rsi], 0x742d      # "-t"
     jne 1f

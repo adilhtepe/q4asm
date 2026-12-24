@@ -1,5 +1,12 @@
 # q4asm
 
+> **Branch `laptop`, as put on `main` of 2026-12-20 on 2026-12-24.** This is `main` plus a
+> port to one laptop (Intel Core Ultra 5 225H, 32 GB): what differs in the source and why,
+> the machine as the system reports it, and what has been checked are in
+> [docs/machine.md](docs/machine.md). **`make check` has not been run on this state:** it
+> was put together where neither the model nor the laptop was at hand. What is said below
+> about speed and hardware is about the server `main` was written for.
+
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**
 
@@ -165,17 +172,18 @@ Commands, options, limits and the provider entry for an agent framework are in
 |---|---|
 | [`main`](https://github.com/adilhtepe/q4asm/tree/main) | The engine with documentation that does not depend on where it runs. Paths, accounts and services of the development server are left out: the two paths the checks need go into `local.mk`, the systemd unit is a template. |
 | [`dl360p`](https://github.com/adilhtepe/q4asm/tree/dl360p) | `main` plus the complete record of the machine the engine was written and measured on (an HP ProLiant DL360p Gen8): its hardware as the system reports it, memory modules and cache geometry, kernel settings, tool versions, where the model and the reference build are, the services and the rules for working next to them, and a table of every constant in the source that was chosen by a measurement there. Start at [`docs/machine.md`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md). |
-| [`laptop`](https://github.com/adilhtepe/q4asm/tree/laptop) | A port to one laptop (Intel Core Ultra 5 225H, 32 GB, Arc 130T integrated GPU), branched from `main` at `fa0f1f3` (2026-12-10) and not rebased since. The CPU engine has AVX2 and VNNI (`vpdpbusd`) kernels, leaves the expert weights in the mapped file (their 23 GiB copy does not fit beside a desktop in 32 GB) and pins its threads to the P and E cores by a table. The branch also holds `gpu/q4g`, a C host with OpenCL kernels (not assembly) that runs all 40 blocks of a prompt batch on the integrated GPU as one chain of kernels: 512 tokens in 1.40 s (365 tokens/s), the perplexity of the CPU engine within one standard error. Generation stays on the CPU: one token a pass on the GPU is about 5 tokens/s. A first design, the GPU taking a share of the rows of each product, was 30% slower and is kept, switched off, as a record. |
+| [`laptop`](https://github.com/adilhtepe/q4asm/tree/laptop) | A port to one laptop (Intel Core Ultra 5 225H, 32 GB, Arc 130T integrated GPU): `main` at `d279755` (2026-12-20) plus the port, put on that state on 2026-12-24 and not yet checked with the model there. The CPU engine leaves the expert weights in the mapped file (their 20 GiB copy does not fit beside a desktop in 32 GB), reads them with kernels of their own for the form they have in the file (`src/qdotf.s`, AVX2), pins its threads to the P and E cores by a table and runs 12 of them. The branch also holds `gpu/q4g`, a C host with OpenCL kernels (not assembly) that runs all 40 blocks of a prompt batch on the integrated GPU as one chain of kernels: 512 tokens in 1.40 s (365 tokens/s), the perplexity of the CPU engine within one standard error. Generation stays on the CPU: one token a pass on the GPU is about 5 tokens/s. A first design, the GPU taking a share of the rows of each product, was 30% slower and is kept, not built, in `gpu/first-design/`. Start at [`docs/machine.md`](docs/machine.md). |
 
-The source code of `main` and `dl360p` is the same; `laptop` has its own kernels and the
-GPU program. The engine itself stays specific to its processor on `main` too: what that means, and what another machine would need, is in
+The source code of `main` and `dl360p` is the same; `laptop` has kernels of its own for
+the weights it does not copy, and the GPU program. The engine itself stays specific to its processor on `main` too: what that means, and what another machine would need, is in
 [docs/hardware.md](docs/hardware.md).
 
 ## Repository layout
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 17 assembly files and their shared definitions (`defs.inc`) |
+| `src/` | The engine: 17 assembly files and their shared definitions (`defs.inc`); on this branch also `qdotf.s` |
+| `gpu/` | This branch only: the program for the integrated GPU, and the first design of that work |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests |
 | `docs/` | Documentation (below) and its figures (`docs/img/`) |
 | `SPEC.md` | The mathematics of the model's forward pass |

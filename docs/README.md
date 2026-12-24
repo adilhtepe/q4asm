@@ -34,8 +34,10 @@ These are the authoritative sources. The overviews above explain and link to the
 
 ## Branches
 
-`main` holds everything above. The branch `dl360p` adds `docs/machine.md`, the complete
-record of the development server, with its `local.mk` and its service unit; see the
+This is the branch `laptop`: everything above, and [machine.md](machine.md), the record
+of the laptop this branch is a port to: its hardware, what differs from `main` in the
+source and why, and what has been checked. The branch `dl360p` has a `docs/machine.md`
+of its own, the complete record of the development server; see the
 [README](../README.md#branches).
 
 ## Figures
