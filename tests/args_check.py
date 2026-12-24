@@ -3,7 +3,8 @@
 
 Every such line must end with the usage text on standard error and exit status 1, never
 with a signal: an option that is the last word of the line has nothing after it to read.
-Lines that are complete must still do what they did. No model needed.
+Lines that are complete must still run their command (`test-exp`: exit status 0 and the
+size of its output; what an option does is not checked here). No model needed.
 
 Usage: args_check.py <q4asm>
 """
@@ -31,14 +32,17 @@ usage += [SCALED[:1], SCALED[:2], SCALED, [o for option in VALUED[:9] for o in o
 
 failures = 0
 for line in usage:
-    run = subprocess.run([BINARY, *line], capture_output=True)
+    run = subprocess.run([BINARY, *line], capture_output=True, timeout=120)
     if run.returncode != 1 or not run.stderr.startswith(b"usage: q4asm"):
         failures += 1
         print(f"T-ARGS: q4asm {' '.join(line)}: status {run.returncode}, stderr {run.stderr[:60]!r}")
-# complete lines: the options are read and the command runs
+# Complete lines: the options are read and the command runs.  Every option also stands
+# directly before the command, where it has the fewest words after it that it may ask for.
 complete = [["test-exp"], FLAGS + ["test-exp"], ["-t", "2", "-b", "2", "-l", "-P", "-G", "test-exp"]]
+complete += [[flag, "test-exp"] for flag in FLAGS]
+complete += [option + ["test-exp"] for option in VALUED] + [SCALED + ["test-exp"]]
 for line in complete:
-    run = subprocess.run([BINARY, *line], capture_output=True)
+    run = subprocess.run([BINARY, *line], capture_output=True, timeout=120)
     if run.returncode != 0 or len(run.stdout) != 18001 * 4:
         failures += 1
         print(f"T-ARGS: q4asm {' '.join(line)}: status {run.returncode}, {len(run.stdout)} bytes, stderr {run.stderr[:60]!r}")
