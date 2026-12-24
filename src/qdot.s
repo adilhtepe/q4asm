@@ -361,7 +361,10 @@ kern_q8:
 # rows, but vpmaddubsw would saturate on u a (2 * 255 * 127 > 32767).  So w = u - 128 is
 # taken back, the sign of w goes to the activation and |w| <= 128 is multiplied
 # (2 * 128 * 127 < 32768, exact), and dst = eight dwords whose sum is sum(w a) itself;
-# Q8V_BIAS then has nothing to take off.  The block sums are the same integers.
+# Q8V_BIAS then has nothing to take off.  The block sums are the same integers for
+# activation bytes of -127 .. 127, which is what act_q8 gives for finite values.  A byte
+# of -128 (a block with a NaN, an infinity, or nothing above 4e-37) loses its sign under
+# a negative weight, as in the kernel of the main branch, which multiplies the same way.
 # Clobbers ymm1 (and ymm2 with NOVNNI).
 .ifdef NOVNNI
 .macro Q8V_BLK dst, off

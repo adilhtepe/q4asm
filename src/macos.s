@@ -9,8 +9,8 @@
 # stat,ulock}.h, bsd/dev/i386/unix_signal.c, and libpthread-330.250.2 kern/kern_support.c
 # for the two thread calls.  A macOS system call has its arguments where Linux has them
 # (rdi, rsi, rdx, r10, r8, r9), its number in rax with the class 0x2000000, and returns
-# with the carry flag set and the error number in rax when it fails; it overwrites rcx,
-# r11 and rdx.
+# with the carry flag set and the error number in rax when it fails; it overwrites rcx
+# and r11, and rdx when it succeeds.
 #
 # DARWIN_EMU (tests): the macOS call goes to tests/darwin_emu.s, a stand-in for that kernel
 # on Linux, so that `make check` runs this layer on the development machine.
@@ -45,7 +45,6 @@
 .equ F_RET, 72
 
 .lcomm os_reg, 8                    # 1: the thread start routine is registered
-.lcomm os_shut, 8                   # descriptor + 1 of the socket given to shutdown, or 0
 
 .text
 .globl os_call
@@ -136,6 +135,8 @@ os_tab:
 OS_SAME os_read, 3
 OS_SAME os_write, 4
 OS_SAME os_close, 6
+OS_SAME os_poll, 230
+OS_SAME os_accept, 30
 OS_SAME os_munmap, 73
 OS_SAME os_getpid, 20
 OS_SAME os_socket, 97
@@ -189,36 +190,20 @@ os_fstat:
 9:  lea rsp, [rsp+144]              # (lea keeps the carry)
     jmp os_ret_cf
 
-# poll, accept, shutdown.  The server ends by shutting its listening socket down, after
-# which Linux lets poll and accept on it return at once.  macOS refuses to shut a
-# socket down that is not connected, so the descriptor is remembered here and the two
-# calls answer for it themselves: poll with POLLIN | POLLHUP, accept with EINVAL.
-os_poll:
-    mov eax, [rip+os_shut]
-    test eax, eax
-    jz 1f
-    cmp esi, 1
-    jne 1f
-    dec eax
-    cmp eax, [rdi]
-    jne 1f
-    or word ptr [rdi+6], 0x11
-    mov eax, 1
-    jmp os_ret
-1:  DARWIN 230
-    jmp os_ret_cf
-os_accept:
-    lea eax, [rdi+1]
-    cmp eax, [rip+os_shut]
-    jne 1f
-    mov rax, -22
-    jmp os_ret
-1:  DARWIN 30
-    jmp os_ret_cf
+# shutdown.  The server ends by shutting its listening socket down, after which Linux
+# lets poll and accept on it return at once, whenever they are called.  macOS refuses to
+# shut a socket down that is not connected (ENOTCONN) and leaves it as it was.  Such a
+# socket is closed here instead: poll then answers POLLNVAL for the descriptor and accept
+# fails with EBADF, both at once.  That is the kernel's state, as on Linux, so a signal
+# that comes just before the call of accept is not lost.
 os_shutdown:
-    lea eax, [rdi+1]
-    mov [rip+os_shut], eax
+    mov ebx, edi
     DARWIN 134
+    jnc os_zero
+    cmp eax, 57                     # ENOTCONN
+    jne os_zero
+    mov edi, ebx
+    DARWIN 6                        # close
     jmp os_zero
 
 # mmap: MAP_ANONYMOUS is another bit; MAP_SHARED, MAP_PRIVATE and MAP_FIXED are the same.
@@ -231,14 +216,30 @@ os_mmap:
 1:  DARWIN 197
     jmp os_ret_cf
 
-# madvise: MADV_WILLNEED (3) and MADV_DONTNEED (4) are the same; other advice is dropped.
+# madvise: MADV_WILLNEED has the same number; other advice is dropped.  For one call
+# this kernel reads ahead no more than a cluster from the start of the range, 1 MiB, and
+# an eighth of that on a solid-state disk (vm_map_willneed in osfmk/vm/vm_map.c,
+# vm_object_cluster_size in vm_object.c); the rest of the range is not read.  So the range
+# is advised in pieces of 128 KiB.  A piece whose first page is in memory costs a lookup.
+.equ WN_STEP, 0x20000
 os_madvise:
     cmp edx, 3
-    je 1f
-    cmp edx, 4
     jne os_zero
-1:  DARWIN 75
-    jmp os_ret_cf
+    mov rbx, rdi                    # start
+    lea rbp, [rdi+rsi]              # end
+1:  cmp rbx, rbp
+    jae os_zero
+    mov rsi, rbp
+    sub rsi, rbx
+    mov eax, WN_STEP
+    cmp rsi, rax
+    cmova rsi, rax
+    mov rdi, rbx
+    mov edx, 3
+    DARWIN 75
+    jc os_ret_cf
+    add rbx, WN_STEP
+    jmp 1b
 
 # rt_sigaction(edi = signal, rsi = {handler, flags, restorer, mask}): macOS takes
 # {handler, trampoline, mask (32 bits), flags (32 bits)} and enters the trampoline, which

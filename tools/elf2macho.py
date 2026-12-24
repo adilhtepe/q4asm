@@ -57,6 +57,9 @@ def convert(elf):
     loads.sort()
     if not loads or loads[0][1] != 0 or loads[0][0] % PAGE or loads[0][0] < PAGEZERO:
         fail("the first segment must map the start of the file at a page above page zero")
+    if loads[0][2] > phoff + phnum * phentsize or loads[0][3] != loads[0][2]:
+        # Its bytes are replaced by the Mach-O header below: it may hold nothing else.
+        fail("the first segment holds more than the ELF header and the program headers")
 
     cmds = [segment("__PAGEZERO", 0, PAGEZERO, 0, 0, 0)]
     out = bytearray()

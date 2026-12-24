@@ -1,5 +1,5 @@
 # darwin_emu: a stand-in for the kernel of macOS 10.14.6 on Linux, for the tests of the
-# macOS layer (src/macos.s) on the development machine.  The build `make macemu` calls it
+# macOS layer (src/macos.s) on the development machine.  The build `make q4asm-macemu` calls it
 # where the macOS build has its `syscall` instruction.
 #
 # It is written from the kernel's sources (xnu-4903.270.47, libpthread-330.250.2), not
@@ -376,8 +376,7 @@ emu_sig_entry:
     mov r13, rbx
     mov r14, rbx
     mov r15, rbx
-    sub rsp, 8                      # the kernel leaves the stack as after a call
-    jmp rax
+    jmp rax                         # rsp is 8 above a multiple of 16, as the kernel leaves it
 # sigreturn(context, style, token)
 e_sigreturn:
     cmp rdi, [rip+emu_sig_uctx]

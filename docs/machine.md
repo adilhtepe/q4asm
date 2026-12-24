@@ -38,8 +38,9 @@ The model, for scale: its two files are 33.7 GiB, four times the memory.
 ([R1](standards.md#r1)).** Apple asks programs to call the system through its library.
 This build does not: it is made for one release of the system, 10.14.6, and uses the
 system calls of that kernel directly, with the numbers and layouts of its published
-sources. It will not run on another release without being looked at again (the two calls
-that start threads and the form of the signal return changed in 10.15 and later).
+sources. It will not run on another release without being looked at again: the calls
+that start threads and the form of the signal return are private to the system's own
+library and are not kept the same between releases.
 
 **The engine is the Linux program.** Assembled with `MACOS`, the mnemonic `syscall` is a
 macro (`src/defs.inc`): every one of the 81 system call sites of the engine becomes
@@ -51,14 +52,15 @@ Nothing else in the engine knows about the system. What `os_call` translates:
 | read, write, close, munmap, getpid, socket, listen, ftruncate, rename, unlink, exit_group | the same calls | the number |
 | open | open | the bits of `O_CREAT`, `O_TRUNC`, `O_CLOEXEC` |
 | fstat | fstat64 | the layout: the size is at 96 and the modification time at 48, not at 48 and 88 |
-| mmap, madvise | mmap, madvise | the bit of `MAP_ANONYMOUS`; advice other than WILLNEED and DONTNEED is dropped |
+| mmap | mmap | the bit of `MAP_ANONYMOUS` |
+| madvise | madvise, once for every 128 KiB | this kernel reads ahead one cluster for a call, see [below](#what-follows-from-8-gb); advice other than WILLNEED is dropped |
 | clone | bsdthread_register (once), bsdthread_create | the thread starts in a routine of the layer, which puts it where `clone` would have: after the call, on its own stack, with the result 0 |
 | futex wait, wake | ulock_wait, ulock_wake | the same compare-and-wait on a 32-bit word |
 | sched_setaffinity | none | macOS does not pin threads |
 | rt_sigaction, rt_sigreturn | sigaction, sigreturn | a trampoline of the layer calls the handler and returns the kernel's token |
 | gettid, tgkill | none | the workers block SIGINT and SIGTERM, so the main thread gets them |
 | setsockopt, bind, sendto, recvfrom | the same calls | option numbers, the first two bytes of a socket address, the bit of `MSG_DONTWAIT`; there is no `MSG_NOSIGNAL` |
-| shutdown of the listening socket, then poll and accept | answered by the layer | macOS refuses to shut down a socket that is not connected; the layer remembers the socket and lets poll and accept on it return at once |
+| shutdown of the listening socket | shutdown, then close | macOS refuses to shut down a socket that is not connected; closed, the descriptor makes poll and accept return at once, as the shutdown does on Linux |
 | time, clock_gettime | gettimeofday | one call gives the wall clock and `mach_absolute_time`, the monotonic clock |
 
 An error comes back as Linux gives it (a negative number); `EAGAIN`, the one the engine
@@ -79,8 +81,10 @@ them. The program is built on Linux; nothing has to be installed on the MacBook.
 `vpdpbusd`, which the i5-8279U does not have. With `NOVNNI` the same rows are multiplied
 with `vpmaddubsw`: `w` is taken back, its sign goes to the activation and `|w| <= 128` is
 multiplied, which cannot saturate (2 x 128 x 127 < 32768). The block sums are the same
-integers, so every result is the same bit for bit. The kernels of the K formats were AVX2
-already.
+integers for every activation the quantizer makes of finite values, so the results are
+the same bit for bit. (An activation byte of -128, which only a block with a NaN, an
+infinity or nothing above 4e-37 gets, is multiplied as the kernel of `main` multiplies
+it, not as `vpdpbusd` does.) The kernels of the K formats were AVX2 already.
 
 **Four threads, not pinned.** One thread per core is the default of this build (`-t`
 changes it).
@@ -95,10 +99,20 @@ after the system holds the experts of the last tokens, as pages of the file.
 
 **The chosen experts are read ahead.** A token needs 8 experts in each block, 2 MiB each,
 and most are not in memory. Read by page faults, each of the four threads waits for the
-disk a few pages at a time. With `MACOS`, as soon as a pass has chosen its experts, the
+disk a piece at a time. With `MACOS`, as soon as a pass has chosen its experts, the
 engine tells the system which parts of the three stacks it will read (`exp_ahead` in
-`src/model.s`: `madvise`, `MADV_WILLNEED`); the system reads them at once and in large
-pieces while the products are set up. No result changes.
+`src/model.s`: `madvise`, `MADV_WILLNEED`), and the system starts reading them while the
+products are set up. No result changes.
+
+How much that is worth on the MacBook is not known. Linux reads the whole range it is
+told about. The kernel of 10.14.6 reads one cluster from the start of the range and
+drops the rest: at most 1 MiB, and an eighth of that when the disk says it is
+solid-state (`vm_map_willneed`, `vm_object_cluster_size`). The layer therefore gives the
+advice once for every 128 KiB, about 140 calls for the experts of one token in one
+block. The reads are asynchronous, so the whole of the chosen experts is asked for
+before the first product needs it; what each call costs, and what the file system makes
+of it, only the machine can show. `fcntl` with `F_RDADVISE`, which reads a whole range
+of a file ahead in one call, is the thing to try there if this is slow.
 
 **The integrated GPU is not used.** `gpu/q4g` gives the GPU every weight as a buffer in
 memory, which is the whole model, and one token a pass was slower on the Arc 130T than on
@@ -114,12 +128,13 @@ disk are faster than the MacBook's (by how much was not measured): these numbers
 what the MacBook can reach, and they show what the read-ahead is worth.
 
 **Read-ahead.** `gen 40` after a prompt of 20 tokens, the two builds in turn, two runs
-each; all four give the same tokens and the same state checksum.
+each; all four give the same tokens and the same state checksum. This is what Linux
+makes of the advice; see above for why the MacBook's kernel may make less of it.
 
 | | Time for the command | Cycles booked to the expert products |
 |---|---|---|
-| Experts read by page faults | 63.7 s, 61.7 s | 214 and 208 thousand million |
-| Experts read ahead (`exp_ahead`) | 14.0 s, 14.0 s | 18.3 and 17.8 thousand million |
+| Experts read by page faults | 64.4 s, 65.0 s | 216 and 217 thousand million |
+| Experts read ahead (`exp_ahead`, in pieces of 128 KiB) | 13.7 s, 13.8 s | 16.6 and 17.6 thousand million |
 
 The cycles of the first row are not arithmetic: a thread that waits for a page is
 counted as working.
@@ -174,7 +189,7 @@ equal the Linux build's. The first tokens are slow: nothing of the model is in m
 
 | Test | What ran | Result |
 |---|---|---|
-| T-MACEMU | `q4asm-macemu` (the macOS build's engine, the layer, and `tests/darwin_emu.s` as the kernel), 4 threads: `list` against the Linux build; `gen 48` and `gen 40` against the Linux build (token ids, draft counts, state checksum); the logits of 48 positions (`fwd -l`, batches of 1 and of 16) against the Linux build with its VNNI kernel, byte for byte (47.7 MB); `make check-batch check-two Q=./q4asm-macemu` (T-BATCH, T-TWO); the server answering six requests and ending on SIGTERM | all the same; both checks pass |
+| T-MACEMU | `q4asm-macemu` (the macOS build's engine, the layer, and `tests/darwin_emu.s` as the kernel), 4 threads: `list` against the Linux build; `gen 48` and `gen 40` against the Linux build (token ids, draft counts, state checksum); the logits of 48 positions (`fwd -l`, batches of 1 and of 16) against the Linux build with its VNNI kernel, byte for byte (47.7 MB); `make check-batch check-two Q=./q4asm-macemu` (T-BATCH, T-TWO); the server answering requests and ending with exit code 0 on SIGTERM and SIGINT while it waits in `accept`, while it waits in `poll` (`-K`), and during a request | all the same; both checks pass; the server ends within a second |
 | T-MACHO | `llvm-objdump --macho --private-headers q4asm-macos` (LLVM 23): header, the five segments, `LC_UNIXTHREAD` with the entry point, minimum version 10.14; read against the loader's rules | as required |
 | Default build | Code and data of `./q4asm` compared with the `laptop` branch's build (`objcopy -O binary`, `cmp`) | identical |
 | T-MAC | The program on the MacBook | **not run** |
@@ -187,6 +202,20 @@ the layer is consistent with those sources and that the engine runs through it. 
 show that the kernel of the MacBook behaves as its sources read, that the loader accepts
 the file, or how fast the MacBook's disk answers `MADV_WILLNEED`. Those are T-MAC.
 
+**Review (2026-12-24).** A second reader, given the change and the kernel's sources and
+not the author's view of it, read `src/macos.s`, `tools/elf2macho.py`, the kernel without
+VNNI and `exp_ahead` against xnu-4903.270.47 and libpthread-330.250.2: every call number,
+flag and layout, the return convention, thread start, signal delivery and return, the
+clocks, the wait and wake calls, and the loader's rules for the file. Nothing was found
+that would keep the program from loading or running. Five findings were corrected: the
+read-ahead that the kernel cuts to one cluster (now advised in pieces); a signal that came
+between the layer's own test and the call of `accept` and was lost (the socket is now
+closed, which is the kernel's state); the bit-for-bit statement about the kernel without
+VNNI (narrowed, above); the converter overwriting a first segment that held more than
+headers (now refused); and comments. What the sources cannot say: whether the system's
+closed policy extensions accept an unsigned static executable (the kernel itself asks for
+no signature on this processor), and whether the internal disk is marked solid-state.
+
 Not run for this branch: the reference checks against llama.cpp (T-TOK, T-FWD*), which
 need a llama.cpp tree that is not on the development laptop, and T-CHAT, T-SPEC and T-SRV
 through `q4asm-macemu`. `make check` as a whole has therefore not passed here. The Linux
@@ -196,6 +225,5 @@ compared with it as the table says.
 ## Not done
 
 - T-MAC, and with it the speed on the MacBook itself.
-- An independent review of `src/macos.s` against the kernel sources.
 - The monotonic clock assumes `mach_absolute_time` counts nanoseconds, which holds on
   Intel Macs; if the call gives none, the wall clock is used.
