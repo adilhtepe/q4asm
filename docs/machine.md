@@ -230,16 +230,23 @@ Not run for this branch: the reference checks against llama.cpp (T-TOK, T-FWD*),
 need a llama.cpp tree that is not on the development laptop, and T-CHAT and T-SPEC
 through `q4asm-macemu`.
 
-T-SRV through `q4asm-macemu` has not passed as a whole. Run on 2026-12-24 with the
-corrected layer, its first 36 cases passed (routes, streaming, limits, seeds, UTF-8, tool
-calls, the prompt cache and its checkpoints); then a request with a cold prompt of 2,575
-tokens did not answer within the test's 300 s, at a time when the machine was out of
-swap space under other programs and the server generated 0.2 tokens a second, and what
-followed failed with it. The part of T-SRV after that request was run by itself and
-passed: the requests saved by `-L`, the file an idle server writes (`-K`), a kill and a
-restart that brings the conversation back from the file, SIGTERM, and a second restart.
-The cases between (two conversations in turn, requests at the same time, the malformed
-requests) have not run through the layer.
+T-SRV through `q4asm-macemu`, with the corrected layer (2026-12-24), does not pass as it
+is written, and cannot on the development laptop with four threads: its thresholds are
+the server's. What ran, in three runs:
+
+| Part of T-SRV | Result |
+|---|---|
+| The first 41 cases: routes, streaming, limits, seeds, UTF-8, tool calls, stop strings, the grammar of the tool list, the prompt cache and its checkpoints, two conversations in turn, a new conversation that goes back into a long one | pass, with the client's timeout raised from 300 s to 1,500 s: the prompt of 7,041 tokens takes 310 to 420 s here ("a minute and a half" in the test) |
+| The next two cases (a third conversation that goes back to a pinned checkpoint, a request that goes back four turns; prompts of more than 8,000 tokens) | not run |
+| A second connection during a long prompt | the short request goes first and the long one gives its answer: pass. `/health` answered after 18.7 s where the test allows 5: fail |
+| Two and three requests at a time; a client that leaves | pass |
+| The malformed and hostile requests | 53 of 54 pass. After a client left while its prompt was processed, the server answered again after 16.3 s where the test allows 8: fail |
+| The requests saved by `-L`, the file of an idle server (`-K`), a kill and a restart from the file, SIGTERM, a second restart | pass |
+
+Both failures are one fact: the server looks at its socket and at a client that has
+left between the batches of a prompt, and a batch of 256 tokens takes 16 to 19 s here
+where it takes 3 s on the server the test was written on. On the MacBook a batch will
+take longer still.
 
 `make check` as a whole has therefore not passed here. The Linux build its checks cover
 is unchanged in code and data, and the macOS build's engine is compared with it as the
@@ -248,5 +255,7 @@ table says.
 ## Not done
 
 - T-MAC, and with it the speed on the MacBook itself.
+- Smaller prompt batches for this build, so that the server answers a second connection
+  sooner; what size is right depends on the MacBook's disk and was not tried.
 - The monotonic clock assumes `mach_absolute_time` counts nanoseconds, which holds on
   Intel Macs; if the call gives none, the wall clock is used.
