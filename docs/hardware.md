@@ -10,6 +10,11 @@ files own the numbers. The complete record of the machine itself (what the syste
 reports, its settings, and every constant that was tuned on it) is on the branch
 [`dl360p`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md).
 
+This branch (`mbp2019`) also builds the engine for a second machine, a MacBook Pro with
+four cores, AVX2 and 8 GB under macOS 10.14.6. What follows from that machine (the system
+call layer, the kernel without VNNI, a model four times the memory) is in
+[machine.md](machine.md); the rest of this page is about the server.
+
 ![The processor as the engine sees it](img/cache.svg)
 
 ## The target

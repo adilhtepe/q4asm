@@ -34,6 +34,7 @@ Status and next steps: [plan.md](plan.md).
 | Performance findings of the first version | History of the speed work (milestone M7) | [reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md) |
 | Overviews for readers (no requirements, no numbers of their own) | Introducing the project; keep them in step when the sources above change | [README.md](../README.md), [architecture.md](architecture.md), [model.md](model.md), [hardware.md](hardware.md), [performance.md](performance.md), [testing.md](testing.md); figures: `tools/figures.py` writes `docs/img/` |
 | The development server | Running or measuring there | Branch `dl360p`: `docs/machine.md` (hardware, system, paths, services, rules), `local.mk` |
+| The MacBook Pro build (this branch, `mbp2019`) | Any work on `src/macos.s`, `tools/elf2macho.py`, `tests/darwin_emu.s`, or code under `MACOS` / `NOVNNI` | [machine.md](machine.md) |
 
 ## Code map
 
@@ -56,6 +57,9 @@ Status and next steps: [plan.md](plan.md).
 | `src/chat.s` | Chat template, request parameters, prefix reuse, generation loop, tool calls, streaming |
 | `src/http.s` | Socket, request reading, routes |
 | `src/util.s`, `src/io.s` | Strings, numbers, lookup, memory, file mapping; buffered output, `die`, `exit_ok` |
+| `src/macos.s` | Only with `MACOS`: `os_call`, the macOS system call for each Linux call of the engine; thread start and signal trampoline |
+| `tools/elf2macho.py` | The linked ELF file as a static Mach-O executable |
+| `tests/darwin_emu.s` | A stand-in for the macOS kernel on Linux (the build `q4asm-macemu`) |
 | `tests/` | Reference scripts (gguf-py), the llama.cpp reference tool `ref.cpp`, checkers `fwd_check.py`, `fwd_route.py`, `tok_check.py` |
 
 Data flow: `gguf_load` -> `tok_init`, `model_init`, `model_localize` -> (`serve`: request ->
@@ -84,6 +88,10 @@ q4asm itself.
 | T-PPL | Perplexity of a 2600-token text and agreement on the most likely token | llama.cpp with batches of 8 and of 256 (`build/ref ... argmax`) | By hand: `tests/nll_check.py`, result in [plan.md](plan.md); not in `make check` (it writes a 2.6 GB dump) |
 | T-SRV | The server over HTTP: routes, stream against non-stream, limits, seeds, UTF-8, tool calls, cache and checkpoints, and about 45 malformed or hostile requests after which the server must still answer | The protocol and the answers expected from the model | `make check-srv` |
 
+| T-MACEMU | The macOS build's engine (`MACOS`, `NOVNNI`) with `tests/darwin_emu.s` in the place of the kernel: the checks of this table that this machine can run, and the tokens and state checksum of `gen` | The same checks' oracles; for `gen`, the Linux build of the branch | `make check-batch check-two check-srv Q=./q4asm-macemu`; state in [machine.md](machine.md) |
+| T-MACHO | `q4asm-macos` is a Mach-O file the 10.14.6 kernel's loader rules accept: page zero, one readable and executable segment at the start of the file, page-aligned segments, the entry point in an executable segment | `llvm-objdump --macho --private-headers` and the rules in `mach_loader.c` | By hand; state in [machine.md](machine.md) |
+| T-MAC | The program on the MacBook itself | The outputs of the Linux build for the same commands | Not run yet: steps in [machine.md](machine.md) |
+
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
@@ -105,7 +113,9 @@ forward pass is in [plan.md](plan.md).
 ## Environment
 
 - Toolchain: GNU binutils (`as`, `ld`) on Linux x86-64. Processor level: AVX and F16C only
-  ([R2](standards.md#r2)).
+  ([R2](standards.md#r2)); this branch's kernels use AVX2, and AVX-VNNI unless `NOVNNI`.
+- The macOS program is built on Linux with the same tools and Python 3
+  (`make q4asm-macos`); nothing is built on the MacBook.
 - The model is two GGUF split files outside this directory; their location is passed on the
   command line (`MODEL` of the Makefile for the checks, set in `local.mk`).
 - Measurements need a quiet machine: other programs compete for processors and memory

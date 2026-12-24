@@ -83,7 +83,11 @@ _start:
     cmp rbx, 2
     jb .Lusage
     mov qword ptr [rip+batch_n], 1
+.ifdef MACOS
+    mov r14d, 4                     # threads: one per core of the MacBook Pro (i5-8279U)
+.else
     mov r14d, 24                    # threads: one per core of this server
+.endif
     mov rsi, [rbp+8]
     cmp word ptr [rsi], 0x742d      # "-t"
     jne 1f

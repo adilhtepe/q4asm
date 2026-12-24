@@ -128,8 +128,10 @@ Commands, options, limits and the provider entry for an agent framework are in
 |---|---|
 | [`main`](https://github.com/adilhtepe/q4asm/tree/main) | The engine with documentation that does not depend on where it runs. Paths, accounts and services of the development server are left out: the two paths the checks need go into `local.mk`, the systemd unit is a template. |
 | [`dl360p`](https://github.com/adilhtepe/q4asm/tree/dl360p) | `main` plus the complete record of the one machine the engine was written and measured on (an HP ProLiant DL360p Gen8): its hardware as the system reports it, memory modules and cache geometry, kernel settings, tool versions, where the model and the reference build are, the services and the rules for working next to them, and a table of every constant in the source that was chosen by a measurement there. Start at [`docs/machine.md`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md). |
+| [`laptop`](https://github.com/adilhtepe/q4asm/tree/laptop) | A port to one laptop (Intel Core Ultra 5 225H, 32 GB, Arc 130T): AVX2 and VNNI kernels, the expert weights left in the mapped file, and `gpu/q4g`, which runs prompt batches on the integrated GPU. Branched from `main` at `fa0f1f3`. |
+| [`mbp2019`](https://github.com/adilhtepe/q4asm/tree/mbp2019) | This branch: `laptop` plus a build for one MacBook Pro (13-inch, 2019: Core i5-8279U, 8 GB, macOS 10.14.6). The same engine as a static Mach-O program whose system calls go through a macOS layer (`src/macos.s`), a Q8_0 kernel for AVX2 without VNNI, and read-ahead of the chosen experts, because the model is four times the memory. Built on Linux (`make q4asm-macos`). Start at [docs/machine.md](docs/machine.md). |
 
-The source code is the same on both branches. The engine itself stays specific to its
+The source code is the same on `main` and `dl360p`. The engine itself stays specific to its
 processor on `main` too: what that means, and what another machine would need, is in
 [docs/hardware.md](docs/hardware.md).
 

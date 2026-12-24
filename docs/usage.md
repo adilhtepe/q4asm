@@ -3,6 +3,9 @@
 Build: `make` in the directory of the Makefile (needs GNU `as` and `ld` only). The checks
 need two paths, see [testing.md](testing.md#what-the-suite-needs).
 
+For the MacBook Pro of this branch: `make q4asm-macos` (on Linux), then
+[machine.md](machine.md#on-the-macbook).
+
 Model files: the two splits of Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL, given on every
 command line as `<split 1> <split 2>`.
 

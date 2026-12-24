@@ -1579,6 +1579,52 @@ hc_combine:
     pop rbp
     ret
 
+.ifdef MACOS
+# The MacBook Pro has 8 GB for a model of 34 GiB: the expert stacks (20.4 GiB) stay in the
+# mapped file and most of what a token needs of them is not in memory.  Read by page
+# faults, a thread waits for the disk a few pages at a time.  So as soon as the experts of
+# a pass are chosen (ex_cnt), the system is told which parts of the three stacks will be
+# read (madvise, MADV_WILLNEED): it reads them ahead, all at once and in large pieces,
+# while the products of gate and up are set up and run.  Changes no result.
+# Keeps rbx, rbp, r12 .. r15; clobbers the other registers.
+exp_ahead:
+    push rbx
+    push r12
+    push r13
+    push r14
+    xor r12d, r12d                  # expert
+1:  lea rax, [rip+ex_cnt]
+    cmp dword ptr [rax+r12*4], 0
+    je 4f
+    mov r13d, X_FGE                 # gate, up, down
+2:  mov rbx, [rip+cur_lt]
+    mov rbx, [rbx+r13*8]
+    mov edi, [rbx+T_TYPE]
+    mov rsi, [rbx+T_DIMS]
+    call type_row_bytes
+    imul rax, [rbx+T_DIMS+8]        # bytes of one expert
+    mov rdi, rax
+    imul rdi, r12
+    add rdi, [rbx+T_DATA]
+    lea rsi, [rdi+rax]
+    and rdi, -4096
+    sub rsi, rdi
+    mov edx, 3                      # MADV_WILLNEED
+    mov eax, 28                     # madvise; a refusal changes nothing
+    syscall
+    inc r13d
+    cmp r13d, X_FDE
+    jbe 2b
+4:  inc r12d
+    cmp r12d, 256
+    jb 1b
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.endif
+
 # Feed-forward half (SPEC.md 6) for every token: xm -> bo.
 # Clobbers all caller-saved registers.
 ffn:
@@ -1718,6 +1764,9 @@ ffn:
     cmp ecx, 256
     jb 2b
     mov [rdi+256*4], eax
+.ifdef MACOS
+    call exp_ahead                  # 8 GB: the chosen experts are read from the disk
+.endif
     TLOOP
     xor ecx, ecx
 3:  mov eax, [rbp+O_top_i+rcx*4]

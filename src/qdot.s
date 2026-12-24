@@ -38,6 +38,11 @@
 q_abs:      .fill 8, 4, 0x7fffffff
 .balign 16
 q_ones:     .fill 8, 2, 1
+.ifdef NOVNNI
+.balign 32
+q_ones32:   .fill 16, 2, 1           # the same for a 256-bit vpmaddwd
+q_x80:      .fill 32, 1, 0x80        # u -> w
+.endif
 .balign 4
 q_127:      .float 127.0
 
@@ -351,6 +356,26 @@ kern_q8:
 # taken off for eight blocks at once by Q8V_BIAS.  All of it is exact integer arithmetic,
 # so the block sums are those of the kernel that multiplied |w| by a with the sign of w.
 # dst = eight dwords whose sum is sum(u a).
+#
+# NOVNNI (a processor with AVX2 and no AVX-VNNI, the MacBook Pro's i5-8279U): the same
+# rows, but vpmaddubsw would saturate on u a (2 * 255 * 127 > 32767).  So w = u - 128 is
+# taken back, the sign of w goes to the activation and |w| <= 128 is multiplied
+# (2 * 128 * 127 < 32768, exact), and dst = eight dwords whose sum is sum(w a) itself;
+# Q8V_BIAS then has nothing to take off.  The block sums are the same integers.
+# Clobbers ymm1 (and ymm2 with NOVNNI).
+.ifdef NOVNNI
+.macro Q8V_BLK dst, off
+    vmovdqu ymm1, [r11+\off]
+    vpxor ymm1, ymm1, [rip+q_x80]    # w = u - 128
+    vmovdqu ymm2, [r8+\off]
+    vpsignb ymm2, ymm2, ymm1        # a with the sign of w, 0 where w = 0
+    vpabsb ymm1, ymm1
+    vpmaddubsw ymm1, ymm1, ymm2
+    vpmaddwd \dst, ymm1, [rip+q_ones32]
+.endm
+.macro Q8V_BIAS bs
+.endm
+.else
 .macro Q8V_BLK dst, off
     vmovdqu ymm1, [r11+\off]
     vpxor \dst, \dst, \dst
@@ -362,6 +387,7 @@ kern_q8:
     vpslld ymm3, ymm3, 7
     vpsubd ymm8, ymm8, ymm3
 .endm
+.endif
 # ymm8 .. ymm15 (eight blocks, eight dwords each) -> ymm8 = the eight block sums in order.
 .macro Q8V_SUMS
     vphaddd ymm8, ymm8, ymm9

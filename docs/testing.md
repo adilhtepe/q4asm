@@ -87,6 +87,7 @@ Run by hand, not part of `make check`:
 
 | Test | What it proves |
 |---|---|
+| T-MACEMU, T-MACHO, T-MAC | This branch: the macOS build run on Linux with a stand-in for the macOS kernel, the form of the Mach-O file, and the run on the MacBook itself (not done yet), see [machine.md](machine.md#what-is-verified) |
 | T-LIST, T-DEQUANT | The tensor table and one tensor per weight format, bit for bit, against gguf-py |
 | T-PPL | Perplexity and agreement on a 2600-token text against llama.cpp with two batch sizes (`tests/nll_check.py`; it writes a 2.6 GB dump) |
 
