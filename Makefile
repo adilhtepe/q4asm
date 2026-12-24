@@ -32,7 +32,8 @@ build/a64/run: q4asm-a64
 	chmod +x $@
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list`, T-LIST
 # and T-DEQUANT on files written by the tests, and T-EXP and T-MATH, where the port must
-# also write the bits the x86 engine writes.  On an x86-64 machine that engine is built
+# also write the bits the x86 engine writes, and T-LINEAR (for the float types the bits of
+# the x86 engine too, where it is there).  On an x86-64 machine that engine is built
 # and run beside the port; on an AArch64 machine it cannot be, and the checksums below
 # stand for it (the output of the x86 engine on 2026-12-24: when src/math.s, src/math2.s,
 # src/vec.s or the two commands change what they write, they change too).  No model needed.
@@ -46,6 +47,7 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/dequant_file_check.py build/a64/run
 	python3 tests/exp_check.py --bits $(A64_EXP_BITS) $(A64_X86) build/a64/run
 	python3 tests/math_check.py --bits $(A64_MATH_BITS) $(A64_X86) build/a64/run
+	python3 tests/linear_check.py $(A64_X86) --float-kernel build/a64/run
 W ?=
 MODEL ?=
 MTP ?=
@@ -139,7 +141,11 @@ check-list: q4asm
 	python3 tests/list_check.py ./q4asm
 # T-DEQUANT on a file written by the test (every element type, bit for bit against gguf-py)
 # and T-EXP (test-exp against NumPy).  No model needed.
-.PHONY: check-dequant check-exp check-math
+.PHONY: check-dequant check-exp check-math check-linear
+# T-LINEAR on a file written by the test: the products of the float types against NumPy
+# (the quantized types go through other kernels here: T-KFILE).  No model needed.
+check-linear: q4asm
+	python3 tests/linear_check.py ./q4asm
 # T-MATH: the functions of math2.s and vec.s (test-math) against NumPy.  No model needed.
 check-math: q4asm
 	python3 tests/math_check.py ./q4asm
@@ -161,7 +167,7 @@ check-kfile: q4asm
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-args check-gguf check-list check-dequant check-exp check-math check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check

@@ -6,7 +6,7 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 |---|---|---|---|
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
-| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; T-EXP has a saved checker since 2026-12-24 (`make check-exp`), T-LINEAR has none |
+| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; both have saved checkers since 2026-12-24 (`make check-exp`; `make check-linear`, on matrices the test writes, float types) |
 | M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
@@ -296,12 +296,12 @@ requests at a time.
 - `chat.s` was produced once from a text with shorthand for string literals
   (`build/gen/chat.in`); `chat.s` is the source now.
 
-- `make check` does not run T-LIST and T-DEQUANT on the model's files, nor T-LINEAR, whose
-  checker is not saved. (Since 2026-12-24 it runs T-LIST and T-DEQUANT on files the tests
-  write, and T-EXP.)
+- `make check` does not run T-LIST, T-DEQUANT and T-LINEAR on the model's files. (Since
+  2026-12-24 it runs them on files the tests write, and T-EXP.)
 - An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
   state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
-  and A2 (dequantization, `expf`) are done.
+  and A2 (dequantization, `expf`) are done, and of A3 the vector functions, the thread
+  pool and the products through the float kernel.
 - `softplusf`, `sincos` and the other functions of `src/math2.s` and `src/vec.s` have a unit
   check against an oracle since 2026-12-24: T-MATH (`q4asm test-math`, `make check-math`).
 - Deviations from the rules at adoption:

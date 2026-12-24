@@ -6,11 +6,12 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestones A1 and A2 of eight, and the first part of A3.** The port reads model
-files, prints their tensor table (`q4asm-a64 list`), dequantizes every element type
-(`dequant`) and has the exponential and the functions and vector helpers built on it
-(`test-exp`, `test-math`). It has no threads and no products yet, and does not run the
-model.
+**State: milestones A1 and A2 of eight, and parts (a) and (b) of A3.** The port reads
+model files, prints their tensor table (`q4asm-a64 list`), dequantizes every element type
+(`dequant`), has the exponential and the functions and vector helpers built on it
+(`test-exp`, `test-math`), a thread pool, and the product of a matrix with a vector
+through the float kernel (`test-linear`). It has no integer kernels, no adapters, and
+does not run the model.
 
 ## The machine it was begun for
 
@@ -82,6 +83,21 @@ the model at a useful speed only on an ARM machine with the memory for it.
   second when either is a NaN), the port compares and selects too: `fminnm` and `fmaxnm`
   would answer otherwise for a signaling NaN. A NaN that an operation makes has another
   sign bit than on x86; the weights of a model make none.
+- **The thread pool is written anew.** `src/thread.s` is the most machine-bound file of
+  the engine: two memory nodes of twelve cores, shares and chunks tuned to them, threads
+  without work fetching the weights of the next product, two helper threads for short
+  calls, words laid out against one processor's prefetcher. It also takes for granted the
+  order in which an x86 processor makes the stores of one thread visible to another,
+  which an ARM processor does not keep. `a64/thread.s` has the same entry points with the
+  same contracts on a plainer pool, in which every word that two threads read and write
+  without a job between them is read with `ldar` and written with `stlr` or an atomic
+  instruction; its head says how a job is announced and how rows are handed out. A row
+  is the same whichever thread computes it, so the results do not depend on the pool.
+- **Products.** `a64/blas.s` and `a64/qdot.s` follow their originals for what a product
+  is (segments, activations, pairs, the row job, the float kernel) and leave out what
+  `src/` does for its server between two products: the list for the idle threads, the
+  timers per element type, the choice of chunks by the size of the job. So far
+  `mv_begin` picks the float kernel for every type; the integer kernels are A4.
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -108,7 +124,7 @@ stand for it.
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `test-linear`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (850), `blas.s` (618), the row job and the float kernels of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR. (c) T-LORA | (a) **done 2026-12-24**, under emulation. (b), (c) open |
+| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (850; not line by line, see below), `blas.s` (618), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test. (c) T-LORA | (a), (b) **done 2026-12-24**, under emulation. (c) open |
 | A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
@@ -189,5 +205,29 @@ through `test-math`: the same bits in both builds. What the review could not tel
 by any value: the terms of the series that lie below single precision (the first
 coefficient of the logarithm, of the sine and of the cosine, the low part of pi/2); for
 those the evidence is that the lines read the same.
+
+Milestone A3 (b), the same day and place:
+
+- T-LINEAR on a file written by the test (`tests/linear_check.py`): matrices of the three
+  float types (rows whose length is no multiple of 16, a matrix of 4,096 rows for many
+  chunks, a stack of three) and of the five quantized types. Every product of
+  `test-linear` and `test-linear-at`, of a whole matrix and of a part, with 1 to 4
+  threads and with 1 and 3 activations, is within 1e-5 of NumPy's on the weights as
+  gguf-py dequantizes them; a batch equals single products bit for bit; and for the
+  float types the port writes the bits of the x86 engine, with any number of threads.
+  264 products. (The x86 engine multiplies the quantized types with a quantized
+  activation, other arithmetic; the port will when it has the integer kernels.)
+- The pool: the same product 360 times with 1 to 64 threads, each time 41 row jobs over
+  2,000 rows: no run hung and every output was the same.
+- T-LINEAR fails on faults put into `a64/`: the dot product leaving out a quarter of its
+  sums; the second half of the threads ending where the first does.
+- **Not checked:** `pool_run`, `pool_pair` and `part_range`, which nothing calls yet. And
+  the pool where it matters: the emulator runs on an x86 processor and keeps that
+  processor's order of stores, so it cannot show a missing `ldar` or `stlr`. Only an ARM
+  processor can, and a race there shows rarely.
+- A whole matrix is not split between the two halves of the threads by these commands
+  (its split is `model_localize`'s, which they do not run, in `src/` neither): all its
+  rows are the second half's, and the first half takes them over. Both halves at work on
+  their own rows is what the products of a part of a matrix check.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.
