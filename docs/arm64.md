@@ -374,7 +374,7 @@ Milestone A4 (a), the same day and place:
   in both builds); a product of several segments (as before); rows of more than 1,024
   elements; a Q8_0 product for a block quantized to -128, where the builds differ.
 
-Milestone A5, the same day and place (the check as it stands after the three reviews below):
+Milestone A5, the same day and place (the check as it stands after the reviews below):
 
 - T-TOKFILE (`tests/tokfile_check.py`, new, for both builds; `make check-tokfile` runs
   it for the x86 engine in `make check`). It writes a file that holds only a tokenizer:
@@ -396,8 +396,9 @@ Milestone A5, the same day and place (the check as it stands after the three rev
   part and a right part of a merge. A lookup that compares none of the bytes, or only
   the first, the last or both, finds it; one that compares any byte in which the two
   differ does not. One word that is not there differs from a token only in its first
-  byte: such keys never have the same slot, so the token is one that stands in the
-  slot after its own, where the lookup of the word comes by it.
+  byte: such keys never have the same slot. The token stands in its own slot, which is
+  the one after the slot of the word, and another token holds the slot of the word, so
+  the lookup of the word goes on to it. No token is moved from its slot for this.
 - 81 texts: contractions before a blank and between letters, white space, code,
   numbers, CJK, emoji, combining marks, characters of two, three and four bytes that
   end the text, long pieces without a break, six pieces longer than the 65,536 symbols
@@ -473,16 +474,26 @@ Milestone A5, the same day and place (the check as it stands after the three rev
   and fail now: at most two or three CR / LF, or no CR, taken after a run of other
   characters; a number of four bytes taken as shorter; `'vr` and `'ld` as
   contractions; a sequence of three bytes in a vocabulary string read as one of the
-  encoding; a first byte C0 or F5 to F7, a low surrogate, and an overlong form of
+  encoding; a first byte C0 or F5, a low surrogate, and an overlong form of
   three or four bytes of an ASCII letter, each read otherwise than the x86 engine
   reads it; a lookup of a token that leaves out the first byte.
+- A fourth review, of those changes, confirmed the counts of this page against the
+  test and found no fault in the engine and nothing broken. It found four statements
+  of this page inexact, which are corrected here without a change to the check: the
+  arrangement for the first byte of a token was described as a token moved from its
+  slot; the number of tokens in a row for the last byte was given as 434; the count of
+  runs that do not finish was given as fixed; and one fault that changes nothing was
+  counted among those that cannot be reached. It also named three narrower faults that
+  pass, which "Not checked" lists now.
 - Faults put into `a64/tok.s`, the port run alone with the checksum: 217, the lists of
   the author and of the second and third review together (a few are in more than
   one). 169 fail the check: 143 against the tokenizer in Python alone, 20 through the
   checksum only (all in how bytes that are no UTF-8 and vocabulary strings cut short
   are read), and 6 did not finish in the 60 s given to a run here (stopped; the check
-  itself stops a text after 120 s). 48 pass:
-  - 25 change nothing that can be written, by a reading of the code: masks and limits
+  itself stops a text after 120 s). How many do not finish depends on the load of the
+  machine: in the run of the fourth review one of the six finished and failed against
+  the tokenizer in Python, 144, 20 and 5 there. 48 pass:
+  - 26 change nothing that can be written, by a reading of the code: masks and limits
     that keep the same bits or the same sequences; a letter or a mark counted among the
     characters that may not stand before a word (the next test takes it); a blank at
     the end of the text tested as a character; marks of unchanged symbols left set; the
@@ -493,11 +504,12 @@ Milestone A5, the same day and place (the check as it stands after the three rev
     value between its halves (the same for storing and for looking up); a length
     compared in 32 bits; a repeated token stored without a look for the first, or over
     it; a line without a blank stored as a merge with an empty right part, and a line
-    split at its last blank (the encoding leaves no blank inside a part).
-  - 6 cannot be reached through `tokenize`: the three checks of the end of the text (a
-    zero byte follows the argument), the two checks of the room for ids (no argument
-    is long enough to fill it), and the character of the encoding for byte 0 (no
-    argument holds it).
+    split at its last blank (the encoding leaves no blank inside a part); the
+    character of the encoding for byte 0 stored without the subtraction of 256 (the
+    byte that is written is 0 all the same).
+  - 5 cannot be reached through `tokenize`: the three checks of the end of the text (a
+    zero byte follows the argument) and the two checks of the room for ids (no argument
+    is long enough to fill it).
   - 1 is caught by T-GGUF, not here: the bound of the byte pool for tokens left out.
   - 16 are faults no saved check sees. 13 are lookups that compare only some of the
     bytes of a key: the last byte of a token left out; the first two bytes, the first
@@ -518,8 +530,14 @@ Milestone A5, the same day and place (the check as it stands after the three rev
   the bytes of a key. Such a lookup passes whenever it still compares one byte in which
   the key that is there and the one that is not differ, and the keys of the test
   differ in several. Two keys of one length that differ in one byte never have the
-  same slot, so a lookup that leaves out one byte shows only where a key was moved on
-  by others. The test arranges that for the first byte of a token; for the last byte
-  it would take 434 tokens in a row, and for the parts of a merge it is not arranged.
+  same slot, so a lookup that leaves out one byte shows only where the search for a
+  key that is not there goes on, past other keys, to the slot of a key that differs
+  from it in that byte. The test arranges that for the first byte of a token, with
+  keys of five bytes: a lookup that leaves out the first byte only of keys of
+  six bytes or more passes. For the last byte it would take 435 tokens in a row, and
+  for the parts of a merge it is not arranged. Three more faults of the fourth review
+  pass, each narrower than one that fails: the first bytes F6 and F7 refused (the test
+  has F5 alone), values from 0x180000 refused (from 0x140000 fails), and at most five
+  CR / LF taken after a run of other characters (at most four fails).
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

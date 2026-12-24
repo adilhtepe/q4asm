@@ -396,8 +396,8 @@ def main():
     # and a word that is not there and differs only in its first byte from one that is:
     # the two never have the same slot, but `nwiys` has the slot after that of `awiys`,
     # which `ceql` holds, so the lookup of `awiys` comes by it.
-    moved = (b"ceql", b"nwiys", b"awiys")
-    assert token_slot(moved[0]) == token_slot(moved[2]) == token_slot(moved[1]) - 1
+    passed_by = (b"ceql", b"nwiys", b"awiys")
+    assert token_slot(passed_by[0]) == token_slot(passed_by[2]) == token_slot(passed_by[1]) - 1
     # Merges, each first in the list so that no learned merge takes its letters:
     # (Xyz, r) twice, with left parts of equal length and other bytes;
     pairs = collision([((a + b + c).encode(), d.encode()) for a in "QX" for b in abc for c in abc for d in abc],
@@ -449,12 +449,12 @@ def main():
                      "y" * MAX_SYM + twins[1].decode(),
                      "\n".join(k.decode() for k in (there, absent, absent + there, (lefts[0][0] + b"Y") * 2,
                                                     lefts[1][0] + b"Y", (b"W" + others[0][1]) * 2, b"W" + others[1][1],
-                                                    moved[2], moved[1], moved[0]))]
+                                                    passed_by[2], passed_by[1], passed_by[0]))]
     must[len(TEXTS)] = twins + longer
     must[len(TEXTS) + 1] = tuple(joined)
     must[len(TEXTS) + 2] = (b"odd", b"ddq", b"oddr", b"hqz", b"qzw")
     must[len(TEXTS) + 3] = twins[1:]
-    must[len(TEXTS) + 4] = (there, lefts[0][0] + b"Y", b"W" + others[0][1], moved[0], moved[1])
+    must[len(TEXTS) + 4] = (there, lefts[0][0] + b"Y", b"W" + others[0][1], passed_by[0], passed_by[1])
     must[TEXTS.index("a\n\u0e01\u0e32")] = ("\u0e01\u0e32".encode(),)
     must[TEXTS.index("x;\r\ny x;\ry")] = (b";\r",)
     must[TEXTS.index("ZZZ ZZZZZ")] = (b"ZZ",)
@@ -469,7 +469,7 @@ def main():
     probes = "é\u0663\u0301\u00a0×你\u2167\u3000€\u0e31１😀\U0001d7d9\U00010348\U000e0100\U00044e00\U00104e00"
     beside = [form.format(c).encode() for c in probes for form in (" {}", "x{}", "{}x", "x{}x", "#{}")]
     texts += ["\n".join(b.decode() for b in beside), " ".join(b.decode() for b in beside) + probes]
-    raw = singles + made + words + list(twins) + list(longer) + [there, moved[0], moved[1]] + beside + ODD
+    raw = singles + made + words + list(twins) + list(longer) + [there, passed_by[0], passed_by[1]] + beside + ODD
     file_tokens = [mapped(t) for t in raw]
     raw += CUT                                      # copied as they are
     file_tokens += CUT
@@ -481,7 +481,7 @@ def main():
     tokens = {}
     for i, t in enumerate(raw):
         tokens.setdefault(t, i)
-    assert absent not in tokens and moved[2] not in tokens and lefts[1] not in merges and others[1] not in merges
+    assert absent not in tokens and passed_by[2] not in tokens and lefts[1] not in merges and others[1] not in merges
     entries = list(merges)
     entries.insert(40, None)                        # a line that is no merge: skipped
     lines = [b"nospace" if e is None else mapped(e[0]) + b" " + mapped(e[1]) for e in entries]
