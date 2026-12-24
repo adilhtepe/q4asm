@@ -1,7 +1,9 @@
 # q4asm entry point, AArch64 port.  Follows src/main.s; the commands that are ported:
 #   q4asm list <files...>                     print the tensor table
-# Every other command of src/main.s ends with the usage text (docs/arm64.md says what is
-# ported and what is next).
+# Every other command of src/main.s ends with the usage text, and so does an option before
+# the command (-t, -b, --lora, ...: none is read yet).  The usage text names what this
+# build has, so it is not the one of src/main.s.  docs/arm64.md says what is ported and
+# what is next.
 .include "defs.inc"
 
 .section .rodata

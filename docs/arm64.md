@@ -45,7 +45,7 @@ the model at a useful speed only on an ARM machine with the memory for it.
 
 - **Same files, same routines, same order.** `a64/io.s` is `src/io.s`, `gguf_load` is
   `gguf_load`. A change to `src/` is carried over where it was made.
-- **The registers keep their x86 names.** `a64/defs.inc` gives sixteen AArch64 registers
+- **The registers keep their x86 names.** `a64/defs.inc` gives fifteen AArch64 registers
   the names of the x86-64 registers they stand for (`rdi` is `x0`, `rax` is `x6`, `rbx`
   is `x19`, ...), so that the contract above every routine ("rdi = path -> rax =
   address, clobbers rcx, rdx") is the one of `src/`, word for word, and a routine can be
@@ -67,7 +67,9 @@ the model at a useful speed only on an ARM machine with the memory for it.
   | comments after `#` | `//` after an instruction (`#` begins an immediate) |
 
 - **Messages, exit statuses and output are those of `src/`,** byte for byte, so the
-  checks of the engine are the checks of the port.
+  checks of the engine are the checks of the port. The one exception while the port is
+  not whole: the usage text names what the build has, and anything it has not (a command,
+  or an option before the command such as `-t`) ends with that text and exit status 1.
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -83,7 +85,7 @@ it is. `build/a64/run` is the command the checks start.
 
 ## Milestones
 
-| | What | Files of `src/` (lines) | Checks | State |
+| | What | Files of `src/` (lines on `main` at `d279755`) | Checks | State |
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization, `expf` and the vector functions; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53), `math2.s` (206), `vec.s` (247) | T-DEQUANT (bit for bit against gguf-py), T-EXP | Open |
@@ -92,7 +94,7 @@ it is. `build/a64/run` is the command the checks start.
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
 | A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
-| A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), the rest of `main.s` (1,378) | T-CHAT, T-SRV, T-AGAIN | Open |
+| A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), `main.s` (1,378; its entry is in A1) | T-CHAT, T-SRV, T-AGAIN | Open |
 
 From A5 on the checks need the model, and from A6 a machine that holds it. The
 development server holds it and can run an AArch64 binary under `qemu-aarch64-static`,
@@ -114,11 +116,13 @@ assembled by GNU as 2.42:
 - T-GGUF, the 24 of its 29 files that are read with `list`: each stopped with its message
   and exit status 1, the valid one listed. The other five need `tokenize` and `fwd`.
 - T-LIST on two files written by the test (`tests/list_check.py`): ten tensors of every
-  element type a file may hold, metadata of every value type with arrays, a second file
-  with `general.alignment` 64. The table is what gguf-py reads; the x86 engine prints
-  the same.
-- Both fail when a fault is put into `a64/gguf.s`: without the test for a key length
+  element type a file may hold, metadata of every value type with arrays, the first file
+  with `general.alignment` 64 and the second without, both with headers that end where
+  the two alignments give different offsets. The table is what gguf-py reads; the x86
+  engine prints the same.
+- They fail when a fault is put into `a64/gguf.s`: without the test for a key length
   that wraps, T-GGUF fails one file; without the step to the next aligned offset, T-LIST
-  and T-GGUF fail.
+  and T-GGUF fail; with `general.alignment` not stored, or not set back to 32 for the
+  next file, T-LIST fails.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

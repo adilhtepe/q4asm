@@ -148,6 +148,8 @@ for i, (name, cmd, (body, size), want) in enumerate(cases):
         print(f"FAIL {name}: status {status}, stderr {err.strip()[:200]!r}")
     os.remove(path)
 tried = len(cases) - skipped
+if not tried:
+    sys.exit(f"T-GGUF: no file is read with {sorted(ONLY)}: nothing was tried")
 print(f"T-GGUF: {tried - fails}/{tried} files handled as expected"
       + (f"; {skipped} not run (commands other than {', '.join(sorted(ONLY))})" if skipped else ""))
 sys.exit(1 if fails else 0)

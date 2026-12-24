@@ -296,8 +296,12 @@ requests at a time.
 - `chat.s` was produced once from a text with shorthand for string literals
   (`build/gen/chat.in`); `chat.s` is the source now.
 
-- `make check` does not run T-LIST, T-DEQUANT, T-LINEAR, T-EXP; the T-LINEAR and T-EXP
-  checkers are not saved.
+- `make check` does not run T-LIST on the model's files, T-DEQUANT, T-LINEAR, T-EXP; the
+  T-LINEAR and T-EXP checkers are not saved. (T-LIST on files the test writes is in it
+  since 2026-12-24.)
+- An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
+  state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
+  is done.
 - `softplusf` and `sincos` (`src/math2.s`) are verified only through the forward pass, not
   by a unit check against an oracle.
 - Deviations from the rules at adoption:

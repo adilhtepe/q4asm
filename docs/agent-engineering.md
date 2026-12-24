@@ -98,8 +98,8 @@ Test IDs are stable: keep an ID when a test moves or is renamed, retire it expli
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
 `make check` runs T-GGUF, T-LIST on written files, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
-25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
-T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
+25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST
+on the model's own files, T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
 the context limit or anything sized by it changes.
 

@@ -4,7 +4,10 @@
 Writes two GGUF files (as a split model has) with metadata of every value type, arrays
 among them, a `general.alignment` of 64 in one, and tensors of every element type a file
 may hold with one to four dimensions; `q4asm list <first> <second>` must print what
-gguf-py's reader gives for name, type, dimensions and file offset. No model needed.
+gguf-py's reader gives for name, type, dimensions and file offset. The file with
+alignment 64 comes first, and both headers end where the two alignments give different
+offsets: a reader that ignored the key, or kept it for the next file, prints another
+table. No model needed.
 
 Usage: list_check.py <q4asm> [<second q4asm> ...]   (every binary is checked the same way)
 """
@@ -33,6 +36,21 @@ def kv(key, vtype, payload):
 
 
 def write(path, kvs, tensors, align):
+    """Writes the file so that its header ends 1 to 32 bytes after a multiple of 64 (a
+    padding string in the metadata sees to that): the data then starts at another offset
+    with alignment 32 than with 64, and a reader that used the wrong one of the two
+    prints another table."""
+    for pad in range(64):
+        body, start = layout(kvs + [kv("a.pad", 8, s("x" * pad))], tensors, align)
+        if 1 <= start % 64 <= 32:
+            break
+    else:
+        raise AssertionError("no padding gives the header the length the test needs")
+    with open(path, "wb") as f:
+        f.write(body)
+
+
+def layout(kvs, tensors, align):
     infos, data = b"", b""
     for name, ttype, dims in tensors:
         elems, size = BLOCK[ttype]
@@ -44,9 +62,8 @@ def write(path, kvs, tensors, align):
         infos += struct.pack("<IQ", ttype, len(data))
         data += bytes(count // elems * size)
     body = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs)) + b"".join(kvs) + infos
-    body += b"\0" * (-len(body) % align) + data
-    with open(path, "wb") as f:
-        f.write(body)
+    start = len(body)
+    return body + b"\0" * (-len(body) % align) + data, start
 
 
 def reference(paths):
@@ -59,6 +76,8 @@ def reference(paths):
 
 def main():
     binaries = sys.argv[1:]
+    if not binaries:
+        sys.exit(__doc__)
     scalars = [kv("general.architecture", 8, s("qwen4exp")), kv("a.u8", 0, b"\x07"), kv("a.i8", 1, b"\xf9"),
                kv("a.u16", 2, struct.pack("<H", 513)), kv("a.i16", 3, struct.pack("<h", -2)),
                kv("a.u32", 4, struct.pack("<I", 70000)), kv("a.i32", 5, struct.pack("<i", -3)),
@@ -76,8 +95,8 @@ def main():
     failures = 0
     with tempfile.TemporaryDirectory() as tmp:
         paths = [os.path.join(tmp, "one.gguf"), os.path.join(tmp, "two.gguf")]
-        write(paths[0], scalars, first, 32)
-        write(paths[1], [kv("general.alignment", 4, struct.pack("<I", 64))] + scalars[:3], second, 64)
+        write(paths[0], [kv("general.alignment", 4, struct.pack("<I", 64))] + scalars[:3], second, 64)
+        write(paths[1], scalars, first, 32)
         want = reference(paths)
         assert len(want) == len(first) + len(second)
         for binary in binaries:
