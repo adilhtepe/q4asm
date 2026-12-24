@@ -432,8 +432,10 @@ tok_piece:
 # Character at r8 of a text ending at r13: eax = code point, ecx = bytes, edx = class
 # (CL_END with ecx = 0 at the end).  A byte that begins no sequence, and the first byte
 # of a sequence that is cut short, count as one character of no class.  A sequence of
-# the right form is read by its value, also where UTF-8 does not allow it: overlong
-# forms, surrogates, and a first byte above F7 as the first of four.
+# the right form is one character also where UTF-8 does not allow it (overlong forms,
+# surrogates, values above U+10FFFF, a first byte above F7 as the first of four); its
+# class is that of its value in uni_rng, which begins at U+0085, so an overlong form
+# of an ASCII character has no class.
 # Clobbers r10, r11, t0-t3.
 cls_at:
     cmp r8, r13
