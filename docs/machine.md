@@ -154,11 +154,21 @@ and reads its own eight experts a block from the disk, so here drafts are worth 
 and cost nothing that this measurement resolves; the default stays. A start takes 3 s.
 The server ends on SIGTERM as on Linux.
 
-Two things this does not show. The first request of a server that ran next to other
-programs reading the disk took four times as long (generation at 1.1 tokens/s): the speed
-is the disk's. And a prompt longer than a few hundred tokens chooses most of the 256
-experts of every block, 20 GiB in all, which do not fit: long prompts are expected to be
-slow on this machine in a way the short ones above do not show. That was not measured.
+**A long prompt.** `gen 4` after a prompt of 1,290 tokens, which chooses most of the 256
+experts of every block (20 GiB in all, far more than fits), the two builds in turn:
+
+| | Time for the command |
+|---|---|
+| Experts read by page faults | 114 s, 146 s |
+| Experts read ahead | 95 s, 130 s |
+
+That is 9 to 14 tokens a second, the start of the program and the four tokens included:
+long prompts are slow here, and read-ahead shortens them by 17% and 11%. The second pair
+ran while other programs used the machine's memory.
+
+What these numbers depend on: the first request of a server that ran next to other
+programs reading the disk took four times as long (generation at 1.1 tokens/s). The
+speed is the disk's and the memory's, not the processor's.
 
 ## Building and what is in the build
 
@@ -217,10 +227,23 @@ closed policy extensions accept an unsigned static executable (the kernel itself
 no signature on this processor), and whether the internal disk is marked solid-state.
 
 Not run for this branch: the reference checks against llama.cpp (T-TOK, T-FWD*), which
-need a llama.cpp tree that is not on the development laptop, and T-CHAT, T-SPEC and T-SRV
-through `q4asm-macemu`. `make check` as a whole has therefore not passed here. The Linux
-build those checks cover is unchanged in code and data, and the macOS build's engine is
-compared with it as the table says.
+need a llama.cpp tree that is not on the development laptop, and T-CHAT and T-SPEC
+through `q4asm-macemu`.
+
+T-SRV through `q4asm-macemu` has not passed as a whole. Run on 2026-12-24 with the
+corrected layer, its first 36 cases passed (routes, streaming, limits, seeds, UTF-8, tool
+calls, the prompt cache and its checkpoints); then a request with a cold prompt of 2,575
+tokens did not answer within the test's 300 s, at a time when the machine was out of
+swap space under other programs and the server generated 0.2 tokens a second, and what
+followed failed with it. The part of T-SRV after that request was run by itself and
+passed: the requests saved by `-L`, the file an idle server writes (`-K`), a kill and a
+restart that brings the conversation back from the file, SIGTERM, and a second restart.
+The cases between (two conversations in turn, requests at the same time, the malformed
+requests) have not run through the layer.
+
+`make check` as a whole has therefore not passed here. The Linux build its checks cover
+is unchanged in code and data, and the macOS build's engine is compared with it as the
+table says.
 
 ## Not done
 
