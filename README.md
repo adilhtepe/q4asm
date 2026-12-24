@@ -9,8 +9,8 @@
 >
 > **Also here: the start of an AArch64 port** (`a64/`), begun on 2026-12-24 for an ARM
 > server. It reads model files, dequantizes every element type, has the vector functions,
-> a thread pool and the product of a matrix with a vector; it has no integer kernels yet
-> and does not run the model. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
+> a thread pool, the product of a matrix with a vector and LoRA adapters; it has no
+> integer kernels yet and does not run the model. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
 
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**

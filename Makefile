@@ -32,8 +32,8 @@ build/a64/run: q4asm-a64
 	chmod +x $@
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list`; T-LIST
 # and T-DEQUANT on files written by the tests; T-EXP, T-MATH and T-LINEAR (its float
-# types), where the port must also write the bits the x86 engine writes; and T-POOL, the
-# thread pool against itself.  On an x86-64 machine the x86 engine is built and run
+# types), where the port must also write the bits the x86 engine writes; T-POOL, the
+# thread pool against itself; and T-LORA (beside the x86 engine: its bits too).  On an x86-64 machine the x86 engine is built and run
 # beside the port; on an AArch64 machine it cannot be, and the checksums below stand for
 # its output (of 2026-12-24: when src/math.s, src/math2.s, src/vec.s, the float kernel or
 # the commands change what they write, they change too; `LINEAR_BITS=1 python3
@@ -51,6 +51,7 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/math_check.py --bits $(A64_MATH_BITS) $(A64_X86) build/a64/run
 	python3 tests/linear_check.py --bits $(A64_LINEAR_BITS) $(A64_X86) --float-kernel build/a64/run
 	python3 tests/pool_check.py build/a64/run
+	python3 tests/lora_check.py $(A64_X86) build/a64/run
 W ?=
 MODEL ?=
 MTP ?=

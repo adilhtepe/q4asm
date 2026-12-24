@@ -6,11 +6,11 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestones A1 and A2 of eight, and parts (a) and (b) of A3.** The port reads
-model files, prints their tensor table (`q4asm-a64 list`), dequantizes every element type
-(`dequant`), has the exponential and the functions and vector helpers built on it
-(`test-exp`, `test-math`), a thread pool, and the product of a matrix with a vector
-through the float kernel (`test-linear`). It has no integer kernels, no adapters, and
+**State: milestones A1 to A3 of eight.** The port reads model files, prints their tensor
+table (`q4asm-a64 list`), dequantizes every element type (`dequant`), has the exponential
+and the functions and vector helpers built on it (`test-exp`, `test-math`), a thread
+pool, the product of a matrix with a vector through the float kernel (`test-linear`) and
+LoRA adapters (`--lora`, `--lora-scaled`, `test-lookup`). It has no integer kernels and
 does not run the model.
 
 ## The machine it was begun for
@@ -126,7 +126,7 @@ stand for it.
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test. (c) T-LORA | (a), (b) **done 2026-12-24**, under emulation. (c) open |
+| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
@@ -260,5 +260,22 @@ order of accesses and found no fault in it or in the products:
 - In both builds a row of F16 values whose length is no multiple of 8, or of BF16 values
   no multiple of 4, loses its last values in a product (the dequantizer converts whole
   groups). The model has no such row.
+
+Milestone A3 (c), the same day and place:
+
+- T-LORA (`tests/lora_check.py`, the test of the x86 engine, now for any number of
+  binaries): adapters of F16, F32 and BF16 values and of ranks from 1 to 32 on a matrix,
+  two scaled adapters on one matrix, a zero scale, the three matrices of a stack with a
+  part of their rows, rows of the two lookup tables, the two convolution weights, and
+  five adapters that must be refused. Every result of the port is NumPy's within the
+  test's bound, and it is the result of the x86 engine bit for bit (the base matrices of
+  the test are F32, which both builds multiply through the float kernel).
+- It fails on faults put into `a64/lora.s`: two sums of the F16 dot product added in the
+  other order (only the comparison of the bits sees it), every matrix of a stack
+  projected with the first one's A, alpha / rank not applied.
+- Nine command lines with `--lora` and `--lora-scaled` that are incomplete, not numbers,
+  not finite, or one adapter too many: the status and message of the x86 engine.
+- On an AArch64 machine T-LORA runs against NumPy only: its matrices come from NumPy's
+  random numbers, so no checksum of the x86 engine's output is recorded for it.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

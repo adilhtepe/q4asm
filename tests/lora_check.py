@@ -1,4 +1,9 @@
-"""T-LORA: check native GGUF LoRA against independent NumPy calculations."""
+"""T-LORA: check native GGUF LoRA against independent NumPy calculations.
+
+Usage: lora_check.py <q4asm> [<second q4asm> ...]
+With several binaries every command is run by each, each result is checked against NumPy,
+and the results must be the same bit for bit (the AArch64 port against the x86 engine:
+the base matrices here are F32, which both multiply through the float kernel)."""
 import struct
 import subprocess
 import sys
@@ -36,9 +41,15 @@ def floats(matrix):
 
 
 def run(binary, base, options, command):
-    result = subprocess.run([binary, "-t", "2", *options, *command, str(base)],
-                            capture_output=True, check=True)
-    return np.frombuffer(result.stdout, dtype="<f4")
+    first = None
+    for one in binary:
+        result = subprocess.run([one, "-t", "2", *options, *command, str(base)],
+                                capture_output=True, check=True)
+        if first is None:
+            first = result.stdout
+        elif result.stdout != first:
+            raise AssertionError(f"{one} does not write the bits of {binary[0]}: {' '.join(command)}")
+    return np.frombuffer(first, dtype="<f4")
 
 
 def pair(name, a, b):
@@ -54,16 +65,19 @@ def close(actual, expected):
 
 
 def reject(binary, base, options, command):
-    try:
-        run(binary, base, options, command)
-    except subprocess.CalledProcessError as failure:
-        assert failure.returncode == 1 and b"invalid or unsupported LoRA" in failure.stderr
-    else:
-        raise AssertionError("invalid adapter accepted")
+    for one in binary:
+        try:
+            run([one], base, options, command)
+        except subprocess.CalledProcessError as failure:
+            assert failure.returncode == 1 and b"invalid or unsupported LoRA" in failure.stderr
+        else:
+            raise AssertionError("invalid adapter accepted")
 
 
 def main():
-    binary = sys.argv[1]
+    binary = sys.argv[1:]
+    if not binary:
+        sys.exit(__doc__)
     rng = np.random.default_rng(22)
     meta = (("general.architecture", 8, "qwen4exp"), ("adapter.type", 8, "lora"),
             ("adapter.lora.alpha", 6, 16.0))
@@ -164,6 +178,8 @@ def main():
         gguf(adapter, pair(name, a, b) + pair(name, a, b), meta)
         reject(binary, base, opt, ["test-linear", name])
         print("T-LORA validation: unsupported targets, missing pairs and duplicate names rejected")
+        if len(binary) > 1:
+            print(f"T-LORA: the {len(binary)} binaries write the same bits")
 
 
 if __name__ == "__main__":

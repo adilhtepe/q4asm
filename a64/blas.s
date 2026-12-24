@@ -1,6 +1,7 @@
 # Vector kernels and the matrix-vector product on quantized tensors.  AArch64; follows
-# src/blas.s.  So far every product goes through the float kernel (mv_begin picks no
-# other), and what src/ does for its server between two products is left out: the list of
+# src/blas.s, with its calls into the adapters (lora.s).  So far every product goes
+# through the float kernel (mv_begin picks no other), and what src/ does for its server
+# between two products is left out: the list of
 # what the idle threads fetch, the timers per element type, the choice of chunks by the
 # size of the job (a row is the same whichever thread computes it).
 .include "defs.inc"
@@ -121,6 +122,8 @@ linear_at:
 # rdi = tensor entry.  Clobbers rax, rcx, rdx, rsi.
 mv_begin:
     stp x30, rdi, [sp, #-16]!
+    LA t0, lora_any
+    str xzr, [t0]
     LA t0, mv_nseg
     str xzr, [t0]
     LA t0, mv_post
@@ -163,7 +166,17 @@ mv_act:
 # rdi = tensor entry, rsi = first row, rdx = row count.  Clobbers rax, rcx, rsi.
 mv_seg:
     PUSH x30
-    LA t0, mv_nseg
+    LA t0, lora_count
+    ldr t0, [t0]
+    cbz t0, 1f
+    sub sp, sp, #32
+    stp rdi, rsi, [sp]
+    str rdx, [sp, #16]
+    bl lora_segment
+    ldr rdx, [sp, #16]
+    ldp rdi, rsi, [sp]
+    add sp, sp, #32
+1:  LA t0, mv_nseg
     ldr rax, [t0]
     cmp rax, #MAX_SEG
     b.hs 3f
@@ -245,14 +258,33 @@ mv_pair:
     ldr t1, [rdx, #16-32]
     add t1, t1, #1
     str t1, [rdx, #16-32]
-    ret
+    LA t0, lora_count
+    ldr t0, [t0]
+    cbz t0, 2f
+    sub sp, sp, #32
+    stp x30, rsi, [sp]
+    str rdi, [sp, #16]
+    LA rax, slot_x
+    ldr rdi, [rax, rdi, lsl #3]
+    LA t0, mv_npair
+    ldr rsi, [t0]
+    sub rsi, rsi, #1
+    bl lora_record
+    ldr rdi, [sp, #16]
+    ldp x30, rsi, [sp]
+    add sp, sp, #32
+2:  ret
 3:  LA rsi, e_seg
     b die
 
 # Run the current product on all threads.  Clobbers all caller-saved registers.
 mv_run:
     PUSH x30
-    LA t0, mv_total
+    LA t0, lora_any
+    ldr t0, [t0]
+    cbz t0, 4f
+    bl lora_prepare
+4:  LA t0, mv_total
     ldp rsi, rdx, [t0]
     add rax, rsi, rdx
     LA t0, pool_n
