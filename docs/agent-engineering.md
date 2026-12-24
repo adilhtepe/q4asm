@@ -100,6 +100,7 @@ q4asm itself.
 | T-GGUF | 29 model files with one fault each (lengths, counts and offsets past the end or wrapping, alignment, tensor types, data outside the file, tokenizer sizes, tensor shapes): the message and exit status 1, never a signal | The fault each file was written with (`tests/gguf_check.py`) | `make check-gguf` |
 | T-LORA | GGUF F16/F32/BF16 adapters, arbitrary ranks, stacked and scaled adapters, expert row ranges, embedding lookups, convolution weights, and invalid pairs against independent NumPy calculations | NumPy | `make check-lora` |
 | T-ISA | Every choice of kernels (`Q4ASM_ISA`: avx, avx2, vnni, as far as the processor goes) and of the form of the weights (`Q4ASM_MEM`: copy, file) gives the same products: a file with one matrix of each of Q8_0, Q4_K, Q5_K, Q6_K, four stacks of experts and a Q8_0 matrix whose rows are not whole blocks of 256; then the logits of 48 tokens of the model with the kernels of each level and the experts in the file | NumPy on the blocks decoded as the GGML formats define them, with the activation quantized as the engine does; among the choices and against the machine's own, the same bytes (a stack of Q8_0 experts: among the choices with the same copy) | `make check-isa` (`tests/isa_check.py`) |
+| T-LIVE | `tests/bench_live.py`, the benchmark of requests that arrive while others run, against itself: its arithmetic, its request path against a stand-in for the server, its file of rows and its table (`make check-live`, no model) |
 | T-MACEMU | The macOS build's engine (`MACOS`) with `tests/darwin_emu.s` in the place of the kernel: the checks of this table that this machine can run, and the tokens and state checksum of `gen` | The same checks' oracles; for `gen`, the Linux build | `make check-batch check-two check-srv Q=./q4asm-macemu`; state in [machines/mbp2019.md](machines/mbp2019.md) |
 | T-MACHO | `q4asm-macos` is a Mach-O file the 10.14.6 kernel's loader rules accept: page zero, one readable and executable segment at the start of the file, page-aligned segments, the entry point in an executable segment | `llvm-objdump --macho --private-headers` and the rules in `mach_loader.c` | By hand; state in [machines/mbp2019.md](machines/mbp2019.md) |
 | T-MAC | The program on the MacBook itself | The outputs of the Linux build for the same commands | Not run yet: steps in [machines/mbp2019.md](machines/mbp2019.md) |
@@ -107,7 +108,7 @@ q4asm itself.
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-GGUF, T-LORA, T-ISA, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
+`make check` runs T-LIVE, T-GGUF, T-LORA, T-ISA, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
 T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when

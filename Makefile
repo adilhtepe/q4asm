@@ -120,6 +120,10 @@ check-batch: $(Q) need-model
 # T-SPEC: speculative decoding leaves tokens and state as plain decoding does (about 15 minutes).
 check-spec: $(Q) need-model
 	python3 tests/spec_check.py $(Q) $(GGUF) $(if $(MTP),-M $(MTP)) -F data/draft-ids.txt
+# T-LIVE: tests/bench_live.py against itself and a stand-in for the server; needs no model.
+check-live:
+	python3 tests/bench_live.py selftest
+.PHONY: check-live
 # T-SRV: the server through HTTP, with the malformed requests.  Starts its own server.
 PORT ?= 8197
 check-srv: $(Q) need-model
@@ -150,7 +154,7 @@ check-lora: $(Q)
 # not part of `make check`.  Starts its own server.
 check-ctx: $(Q) need-model
 	python3 tests/ctx_check.py $(PORT) $(Q) $(GGUF)
-check: check-gguf check-lora check-isa check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-live check-gguf check-lora check-isa check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-macos q4asm-macemu
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check check-isa q4g

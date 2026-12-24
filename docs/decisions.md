@@ -3047,3 +3047,74 @@ code of those four files lies and, by 16 bytes, where 110 constants lie; no othe
 moves. The checks above ran on the build of `en_US.UTF-8`. Which order the server's
 builds had is not known from here, so the order was not fixed in the Makefile: fixing
 it to the wrong one would move those constants on the server.
+
+<a id="d88"></a>**D88 - What mini-vllm does; requests that arrive while others run, measured (2026-12-24, on request: take what is useful from it).** mini-vllm
+(`kishorhange111/mini-vllm`, read at `bf1af35`, MIT) is a serving engine of 535 lines of
+Python around a hand-written GPT-2 pass, with benchmarks of as many lines again, built to show three ideas of vLLM and to measure
+each: paged key/value memory, continuous batching with chunked prefill and preemption,
+and prefix caching. vLLM itself was gone through in [D32](#d32); what this adds is the
+measurements, and one thing the engine did not have.
+
+| mini-vllm | Here |
+|---|---|
+| The key/value cache as a pool of reference-counted blocks of 16 tokens; a sequence grows a block at a time; a full block is found again by the hash of its tokens and of all before it | Not taken. The state of this model is more than keys and values: linear attention keeps 2 MB a block, in 17 sets of 66 MB, and a prompt can only start from a saved copy of a set, which is what the checkpoints are ([D49](#d49), [D50](#d50)). The attention cache is address space taken at the start that the system fills as it is written, so it grows by pages already. What blocks would save is the copy when a conversation is left and brought back ([D25](#d25)), a second or two |
+| Every step gives each running sequence the tokens it still needs within a budget, so a part of a prompt and the next tokens of other sequences share one pass | Partly there. Two requests that generate share a pass; a prompt is not merged with a generation, they take turns, 32 prompt tokens and then eight passes of the generation ([D35](#d35)). One pass for both is the step this engine has not taken; it changes the delta rule's job for a batch ([D77](#d77)) and would be measured on the server with the benchmark below |
+| When the pool is full the newest sequence gives its blocks back and is computed again later | Not needed: all memory is taken at the start, and of the kept conversations the oldest gives way |
+| As many sequences at a time as it is told (64 unless told; measured with 32 and 128) | Two, and a queue of eight. Each sequence has its own state sets |
+| Tested to give, token for token, what one sequence at a time gives, also under preemption | The same rule here: T-TWO, and the two and three requests at a time of T-SRV |
+| The benchmark: a seeded set of requests, all waiting at the start or arriving at random at a multiple of what the same machine completes; time to the first token and between tokens as p50 and p99; every request's timings in a file and the tables made from that file | **Taken**: `tests/bench_live.py` |
+| Its published rows, a test that makes the published tables from them again, and a correction of an earlier headline kept in the README | Not yet: nothing measured with the benchmark is published here but the first run below, whose rows are not in the repository |
+
+Its own numbers are worth keeping beside [D35](#d35): continuous batching gave 1.21
+times the tokens per second of batches that wait for each other, and took the 99th
+percentile of the time to the first token from 3.34 s to 0.04 s (at 0.75 of the load the
+waiting batches complete). The larger gain is in the wait, as here (15 to 23% more
+tokens per second for two requests, and the second starts at once). The token budget of
+a step made little difference at its load: with the smallest, 256 tokens, the 99th
+percentile of the time to the first token was 0.10 s against 0.04 to 0.05 s with more.
+
+**`tests/bench_live.py`.** `burst` sends a seeded set of requests at once (half ask
+about a document of their own, half ask for a text; temperature 0); `live --load x`
+sends the same set at random moments (Poisson), at x times the requests per second the
+bursts of the same name completed; `report` makes the table from the rows in
+`build/bench-live.jsonl`, pooling the requests of the seeds; a run whose row is there
+with no failed request is not run again, and a run with a failed request stays out of
+the figures. T-LIVE (`make check-live`, in `make check`, no model) is its `selftest`:
+the arrivals, the percentiles, the interval of a mean, the lines of a stream, four
+requests against a stand-in for the server, the keys, the options, the table on rows
+written by hand; it fails with each of 24 errors put into the file. The time to the
+first piece and the gaps between pieces are those of the stream: a piece holds several
+tokens where drafts were accepted.
+
+**A first run, on the laptop** (the build of [D87](#d87), 12 threads, next to a desktop;
+a fresh server for each run, 8 requests a run, seeds 0 and 1). It shows that the
+benchmark runs against the server and what it reports; the numbers are that machine's on
+that afternoon and say nothing about the server.
+
+| | First piece p50 | p99 | Gap p50 | p99 | Tokens/s | Mean latency |
+|---|---|---|---|---|---|---|
+| All 8 waiting at the start | 64.0 s | 102.8 s | 87 ms | 1,761 ms | 3.3 ± 1.5 | 61.0 s |
+| Arriving at 0.75 of what the bursts completed (0.064 requests/s) | 3.8 s | 16.9 s | 74 ms | 485 ms | 2.0 ± 0.6 | 8.6 s |
+
+No request failed and no prompt token came from the cache. The first runs of the first
+version corrected the benchmark itself, which no check of its arithmetic would have
+found: the share of the two kinds of request followed the seed (seven texts and a
+document with one seed, the reverse with the next, 6.8 against 0.8 tokens/s), and a
+`live` run on the server that had just served the burst took 1,024 of its prompt tokens
+from the conversations that server kept. The share is now the same for every seed, the
+table has a column for the cache, and every run starts a server.
+
+**Review.** A second reader, given the file, the clone of mini-vllm and this entry, and
+not the author's view, found that a run in which requests failed counted as done and
+went into the means, that the key of a `live --load` run held the rate, which changes
+when a burst is added, and that two rows of one seed counted as two runs; that a line
+cut off in the file stopped every later command and a line of the stream in another
+form lost the run; and four statements about mini-vllm above that its sources do not
+bear (its size, its number of sequences, the token budget, what was taken). All are
+corrected. Its count of what `selftest` caught, 32 of 60 errors, is why the request
+path now runs against a stand-in for the server in it.
+
+**Not done.** The measurement this was taken for: the server's two requests at a time
+under arrivals, with and without a long prompt beside a generation, on the server.
+Whether one pass for a part of a prompt and the tokens of the other request would pay
+is a question for that measurement, not for this laptop.
