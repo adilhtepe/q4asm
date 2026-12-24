@@ -165,6 +165,21 @@ mv_begin:
     cmp eax, GT_Q6KP
     cmove rdx, rcx
     cmove r8, r9
+    lea rcx, [rip+kern_q4k_f]       # laptop: rows that are read from the mapped file (the
+    lea r9, [rip+kern_q4k_fm]       # expert stacks, which model_localize does not copy here)
+    cmp eax, GT_Q4_K                # have the K forms of the file: the kernels of qdotf.s
+    cmove rdx, rcx
+    cmove r8, r9
+    lea rcx, [rip+kern_q5k_f]
+    lea r9, [rip+kern_q5k_fm]
+    cmp eax, GT_Q5_K
+    cmove rdx, rcx
+    cmove r8, r9
+    lea rcx, [rip+kern_q6k_f]
+    lea r9, [rip+kern_q6k_fm]
+    cmp eax, GT_Q6_K
+    cmove rdx, rcx
+    cmove r8, r9
     lea r9, [rip+kern_q8r_w]
     cmp eax, GT_Q8R
     cmove r8, r9
@@ -290,6 +305,8 @@ mv_act:
     je act_q8r
     cmp qword ptr [rip+mv_type], GT_N6
     jae act_q8
+    cmp qword ptr [rip+mv_type], GT_Q6_K
+    jbe act_q8k                     # laptop: the K forms of the file (qdotf.s)
     jmp act_q8kp                    # (the kernels that are left read the private K forms)
 2:  ret
 
@@ -524,8 +541,8 @@ mv_run:
 5:
     mov rbx, [rip+mv_type]
     lea rax, [rbx-20]               # the lossy types 32 .. 34 are counted in the slots of the
-    cmp rbx, 32                     # file's K types, 12 .. 14, which model_localize leaves
-    cmovae rbx, rax                 # none of
+    cmp rbx, 32                     # file's K types, 12 .. 14 (laptop: where the expert
+    cmovae rbx, rax                 # stacks are counted too; the timers of -q then mix them)
     imul rbx, rbx, 24
     lea rax, [rip+prof2]
     add rbx, rax

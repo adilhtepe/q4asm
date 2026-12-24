@@ -99,11 +99,17 @@ check-gguf: q4asm
 .PHONY: check-lora
 check-lora: q4asm
 	python3 tests/lora_check.py ./q4asm
+# T-KFILE (laptop): the kernels for K rows in the file's form (the expert stacks stay in the
+# mapped file here) against NumPy on gguf-py weights; no model needed, gguf-py from GGUF_PY
+# or an installed gguf package.
+.PHONY: check-kfile
+check-kfile: q4asm
+	python3 tests/kfile_check.py ./q4asm
 # T-CTX: a conversation beyond 98,304 tokens, the limit before D82.  About 25 minutes, so
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-gguf check-lora check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-gguf check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check

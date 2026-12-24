@@ -928,7 +928,11 @@ model_localize:
     je 2f
     cmp rbx, [rip+g_tab+40]
     je 2f
-    call loc_type
+    cmp qword ptr [rbx+T_DIMS+16], 1 # laptop: the expert stacks (20.4 GiB of the 23) are not
+    ja 2f                           # copied; they are read from the mapped file in the form
+    call loc_type                   # they have there, by the kernels of qdotf.s (blas.s,
+                                    # mv_begin), so the private copy is the 2.3 GiB every
+                                    # pass reads
     mov edi, eax
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes

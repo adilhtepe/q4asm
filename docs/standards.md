@@ -9,6 +9,8 @@ only. Test and reference tools under `tests/` may be Python or C++.
 
 <a id="r2"></a>**R2 - AVX and F16C only.** No AVX2, FMA or AVX-512 instructions. 256-bit
 registers are for floating-point operations; integer vector work stays in 128-bit registers.
+The branch `laptop` has one exception: `src/qdotf.s`, the kernels for K rows in the file's
+form, multiplies in 256-bit integers (AVX2), which that machine's processor has.
 
 <a id="r3"></a>**R3 - Documented contracts.** Every routine exported with `.globl` states in
 the comment above it its inputs, its outputs and the registers it clobbers. Routines that

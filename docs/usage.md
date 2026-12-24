@@ -62,8 +62,8 @@ get slower.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-t <n>` | threads | 24 (one per core of the target server) |
-| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
+| `-t <n>` | threads, 1 to 14 on the branch `laptop` (thread i runs on processor i: 4 P cores, 8 E cores, 2 low-power cores) | 12 on the branch `laptop`: the P and the E cores. On `main`: 24, one per core of the server |
+| `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128; activations of `test-linear` and `test-linear-at` (several: the product with all of them, then one product for each) | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |

@@ -90,7 +90,9 @@ _start:
     cmp rbx, 2
     jb .Lusage
     mov qword ptr [rip+batch_n], 1
-    mov r14d, 24                    # threads: one per core of this server
+    mov r14d, 12                    # threads: the P and the E cores of the laptop.  The two
+                                    # low-power cores (-t 14) made every product slower as
+                                    # threads of the pool (measured 2026-12-11)
     mov rsi, [rbp+8]
     cmp word ptr [rsi], 0x742d      # "-t"
     jne 1f
@@ -993,6 +995,8 @@ read_text:
     jc .Lusage
     cmp rdx, [r13+T_DIMS+8]
     ja .Lusage
+    cmp qword ptr [rip+batch_n], 1
+    ja .Ltest_linear_b
     mov rdi, [r13+T_DIMS]
     shl rdi, 2
     call alloc
@@ -1023,6 +1027,101 @@ read_text:
     mov rsi, r15
     mov rdx, [rip+test_count]
     shl rdx, 2
+    call write_all
+    jmp exit_ok
+
+# test-linear and test-linear-at with -b N, N > 1: the same rows against N activations,
+# activation k being x[i] = ((37 i + 11 k) mod 101 - 50) / 50.  First as one product with
+# N pairs (the kernels for several activations), then as N products of one pair.  Writes
+# the N results of the first, then the N of the second; a batch computes what a single
+# pass does, so the two halves must be the same bit for bit (T-KFILE).  r13 = the tensor.
+.Ltest_linear_b:
+    mov rdi, [r13+T_DIMS]
+    imul rdi, [rip+batch_n]
+    shl rdi, 2
+    call alloc
+    mov r14, rax                    # x of every activation
+    mov rdi, rax
+    xor r12d, r12d                  # k
+1:  xor ecx, ecx
+2:  cmp rcx, [r13+T_DIMS]
+    jae 3f
+    imul rax, rcx, 37
+    imul rdx, r12, 11
+    add rax, rdx
+    xor edx, edx
+    mov esi, 101
+    div rsi
+    sub rdx, 50
+    vcvtsi2ss xmm0, xmm0, rdx
+    vdivss xmm0, xmm0, [rip+f_50]
+    vmovss [rdi], xmm0
+    add rdi, 4
+    inc rcx
+    jmp 2b
+3:  inc r12
+    cmp r12, [rip+batch_n]
+    jb 1b
+    mov rdi, [rip+test_count]
+    imul rdi, [rip+batch_n]
+    shl rdi, 3
+    call alloc
+    mov r15, rax                    # y: 2 N vectors
+    mov rdi, r13
+    call mv_begin
+    xor r12d, r12d
+4:  mov rsi, [r13+T_DIMS]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r14
+    mov rdi, r12
+    call mv_act
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 4b
+    mov rdi, r13
+    mov rsi, [rip+test_first]
+    mov rdx, [rip+test_count]
+    call mv_seg
+    xor r12d, r12d
+5:  mov rsi, [rip+test_count]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r15
+    mov rdi, r12
+    call mv_pair
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 5b
+    call mv_run
+    xor r12d, r12d                  # a product for every activation
+6:  mov rdi, r13
+    call mv_begin
+    mov rsi, [r13+T_DIMS]
+    shl rsi, 2
+    imul rsi, r12
+    add rsi, r14
+    xor edi, edi
+    call mv_act
+    mov rdi, r13
+    mov rsi, [rip+test_first]
+    mov rdx, [rip+test_count]
+    call mv_seg
+    mov rsi, [rip+batch_n]
+    add rsi, r12
+    imul rsi, [rip+test_count]
+    shl rsi, 2
+    add rsi, r15
+    xor edi, edi
+    call mv_pair
+    call mv_run
+    inc r12
+    cmp r12, [rip+batch_n]
+    jb 6b
+    mov rsi, r15
+    mov rdx, [rip+test_count]
+    imul rdx, [rip+batch_n]
+    shl rdx, 3
     call write_all
     jmp exit_ok
 
