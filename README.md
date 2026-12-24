@@ -1,19 +1,19 @@
 # q4asm
 
-> **Branch `dl360p`.** This is `main` plus the complete record of the machine the engine
-> was written and measured on: [docs/machine.md](docs/machine.md) (hardware, system
-> settings, paths, services, rules, and every constant tuned there), the machine's
-> [`local.mk`](local.mk) and its [service unit](deploy/q4asm.service). The source code is
-> the same as on `main`.
-
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 19,000 lines of GNU
-assembler, links to nothing, and builds into a static binary of 185 KB. On that server it
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 27,000 lines of GNU
+assembler, links to nothing, and builds into a static binary of 280 KB. On that server it
 generates text 1.5 to 2 times as fast as llama.cpp does with the same model file, and
 produces text of the same quality.
+
+The server is the machine the engine was written and measured on, and every number on this
+page is from it. The same build also runs elsewhere: when it starts it asks the processor
+and the system what they are (AVX, AVX2 or AVX-VNNI; cores and memory nodes; memory) and
+takes the kernels, the threads and the form of the weights that fit
+([Machines](#machines)).
 
 ![From a chat request to the two processor sockets](docs/img/overview.svg)
 
@@ -165,29 +165,43 @@ the last conversation, so a request that continues it pays only for the new toke
 Commands, options, limits and the provider entry for an agent framework are in
 [docs/usage.md](docs/usage.md); `deploy/q4asm.service` is a systemd unit.
 
-## Branches
+## Machines
 
-| Branch | What it is |
+One branch, `main`, and one build. Until 2026-12-24 there were four branches, one for each
+machine; they are merged ([D87](docs/decisions.md#d87)), and the program now finds the
+machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
+
+| What it finds | What it takes |
 |---|---|
-| [`main`](https://github.com/adilhtepe/q4asm/tree/main) | The engine with documentation that does not depend on where it runs. Paths, accounts and services of the development server are left out: the two paths the checks need go into `local.mk`, the systemd unit is a template. |
-| [`dl360p`](https://github.com/adilhtepe/q4asm/tree/dl360p) | `main` plus the complete record of the one machine the engine was written and measured on (an HP ProLiant DL360p Gen8): its hardware as the system reports it, memory modules and cache geometry, kernel settings, tool versions, where the model and the reference build are, the services and the rules for working next to them, and a table of every constant in the source that was chosen by a measurement there. Start at [`docs/machine.md`](https://github.com/adilhtepe/q4asm/blob/dl360p/docs/machine.md). |
-| [`laptop`](https://github.com/adilhtepe/q4asm/tree/laptop) | A port to one laptop (Intel Core Ultra 5 225H, 32 GB, Arc 130T): AVX2 and VNNI kernels, the expert weights left in the mapped file, and `gpu/q4g`, which runs prompt batches on the integrated GPU. Branched from `main` at `fa0f1f3`. |
-| [`mbp2019`](https://github.com/adilhtepe/q4asm/tree/mbp2019) | This branch: `laptop` plus a build for one MacBook Pro (13-inch, 2019: Core i5-8279U, 8 GB, macOS 10.14.6). The same engine as a static Mach-O program whose system calls go through a macOS layer (`src/macos.s`), a Q8_0 kernel for AVX2 without VNNI, and read-ahead of the chosen experts, because the model is four times the memory. Built on Linux (`make q4asm-macos`). Start at [docs/machine.md](docs/machine.md). |
+| AVX | The kernels the engine was written with, on private forms of the weights (`src/qdot.s`); with too little memory for those, AVX kernels on the experts as the file holds them |
+| AVX2, or AVX2 with AVX-VNNI | Kernels of 256 bits on the weights in the order of the file (`src/kfile.inc`): Q8_0 rows through `vpdpbusd` where the processor has it |
+| Memory of 1.5 times the weights or more, and a use for it | A private copy of every matrix, each half on the memory node that reads it |
+| Less memory | The expert stacks, nine tenths of the bytes, stay in the mapped file; where the model does not fit into memory at all, the experts a pass has chosen are read ahead |
+| Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together (`-t` sets the number) |
 
-The source code is the same on `main` and `dl360p`. The engine itself stays specific to its
-processor on `main` too: what that means, and what another machine would need, is in
-[docs/hardware.md](docs/hardware.md).
+Every choice computes the same numbers for this model, bit for bit (test T-ISA; the two exceptions it does not meet are in [docs/usage.md](docs/usage.md#the-machine)). The machines it has run
+on, each with its record:
+
+| Machine | Record |
+|---|---|
+| HP ProLiant DL360p Gen8: 2 x Xeon E5-2697 v2 (AVX), 128 GB on two nodes. The machine the engine was written, tuned and measured on | [docs/machines/dl360p.md](docs/machines/dl360p.md): hardware as the system reports it, settings, paths, services and the rules for working next to them, every constant chosen by a measurement there; its `local.mk` and service unit are in [`deploy/dl360p/`](deploy/dl360p/) |
+| A laptop: Core Ultra 5 225H (AVX2, AVX-VNNI), 32 GB, Arc 130T | [docs/machines/laptop.md](docs/machines/laptop.md): what the build chooses there, and `gpu/q4g`, a program of its own that runs prompt batches on the integrated GPU |
+| MacBook Pro 13-inch 2019: Core i5-8279U (AVX2), 8 GB, macOS 10.14.6 | [docs/machines/mbp2019.md](docs/machines/mbp2019.md): a second build target, `make q4asm-macos` (made on Linux), the same engine as a static Mach-O program whose system calls go through `src/macos.s`. Not run on the MacBook yet |
+
+The speed of the engine was worked out on the server only; what was taken into account
+for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
 
 ## Repository layout
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 17 assembly files and their shared definitions (`defs.inc`) |
+| `src/` | The engine: 24 assembly files and their shared definitions (`defs.inc`, `kfile.inc`). `zenv.s` finds the machine; the `zk_*.s` files are the kernels for AVX2 and AVX-VNNI |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests |
 | `docs/` | Documentation (below) and its figures (`docs/img/`) |
 | `SPEC.md` | The mathematics of the model's forward pass |
 | `tools/` | `membw.c` measures what the memory of a machine delivers, `figures.py` draws the figures, `snap.sh` packs the sources before scripted edits |
-| `deploy/` | The systemd unit |
+| `deploy/` | The systemd unit as a template; `deploy/dl360p/` holds the unit and the `local.mk` of the development server |
+| `gpu/` | `q4g`, a program of its own that runs the forward pass on an integrated GPU (`make q4g`); `gpu/first/` is the record of an earlier design |
 | `Makefile` | `make` builds, `make check` runs the test suite |
 
 ## Documentation

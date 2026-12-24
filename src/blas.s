@@ -206,7 +206,7 @@ mv_begin:
     ja 3f
     push rdi
     mov edi, eax
-    call type_row_bytes
+    call env_mv_fix                 # type_row_bytes, and the kernels of the machine (zenv.s)
     mov [rip+mv_rb], rax
     pop rdi
     ret
@@ -290,7 +290,8 @@ mv_act:
     je act_q8r
     cmp qword ptr [rip+mv_type], GT_N6
     jae act_q8
-    jmp act_q8kp                    # (the kernels that are left read the private K forms)
+    jmp env_act                     # (the kernels that are left read K blocks: act_q8kp for
+                                    # their private forms, or as zenv.s has it)
 2:  ret
 
 # Open a segment of the current product: rows first .. first + count - 1 of a tensor.
@@ -523,9 +524,9 @@ mv_run:
 62: mov [r9], rdx
 5:
     mov rbx, [rip+mv_type]
-    lea rax, [rbx-20]               # the lossy types 32 .. 34 are counted in the slots of the
-    cmp rbx, 32                     # file's K types, 12 .. 14, which model_localize leaves
-    cmovae rbx, rax                 # none of
+    lea rax, [rbx-20]               # the private types 32 .. 34 are counted in the slots of
+    cmp rbx, 32                     # the file's K types, 12 .. 14: a run has the one kind or
+    cmovae rbx, rax                 # the other of a K matrix (env_policy, zenv.s)
     imul rbx, rbx, 24
     lea rax, [rip+prof2]
     add rbx, rax

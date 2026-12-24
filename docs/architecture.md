@@ -51,20 +51,33 @@ flowchart TB
 
 ## Start-up
 
+0. `zenv.s` is where the program starts: it asks the processor for its instructions,
+   finds the cpus with their cores and memory nodes and the size of the memory, and
+   decides which kernels run and how many threads there are by default
+   ([hardware.md](hardware.md#running-it-on-another-machine)). Then `main.s` reads the
+   options and the command.
 1. `gguf.s` maps the two split files and fills a table of tensors and metadata. Nothing
    is read yet.
 2. `tok.s` builds the tokenizer from the vocabulary and merge tables in the file.
 3. `model.s` looks up the tensors of every block by name and checks their shapes and
    types. A missing or misshapen tensor ends the program with a message
    ([R4](standards.md#r4)).
-4. `thread.s` starts 23 worker threads and pins all 24 to their cores.
-5. `model_localize` copies the weights that products read (10.5 GB) into private memory.
+4. `thread.s` starts the worker threads (23 on the server) and pins every thread to
+   the cpu `zenv.s` found for it.
+5. `model_localize` copies the weights that products read (22.7 GiB) into private memory.
+   That is the server; on a machine with less memory, or with AVX2, see the end of this
+   step.
    Each thread copies the rows it will later read, so the pages land on its socket; Q8_0
    rows are rearranged on the way: scales first, the values of every four blocks
    interleaved (see [hardware.md](hardware.md), [D68](decisions.md#d68)); K blocks get
    the weights of every two sub-blocks interleaved ([D70](decisions.md#d70)). The two lookup tables
    (token embeddings and the n-gram table) stay in the mapped file, or with `-P` are
-   copied too ([D54](decisions.md#d54)).
+   copied too ([D54](decisions.md#d54)). Where the memory is less than 1.5 times the
+   copy, or the processor has AVX2 and one memory node (a copy would then change neither
+   the form nor the place of the experts), the expert stacks (20.4 GiB) stay in the
+   mapped file as well and 2.3 GiB are copied. With AVX2 the weights keep the order of the file: Q8_0 rows become their
+   scales and then their values, K blocks are not changed, and the kernels are those of
+   `kfile.inc`.
 6. A pass of 16 tokens that leaves nothing behind runs once (`tab_local`): the state
    sets, workspaces and caches are first written by the threads that will use them, so
    their pages lie on the right socket before anything else takes its memory.

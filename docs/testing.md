@@ -1,6 +1,6 @@
 # Testing
 
-How it is known that 19,000 lines of assembly compute the same model as llama.cpp. This
+How it is known that 27,000 lines of assembly compute the same model as llama.cpp. This
 page explains the approach. The table of test identities with their state is in
 [agent-engineering.md](agent-engineering.md#verification), the acceptance criteria of the
 forward pass and their measured results are in [plan.md](plan.md), and those files own
@@ -71,6 +71,7 @@ make check
 | Test | What it proves | Against |
 |---|---|---|
 | T-GGUF | 29 model files with one fault each: lengths, counts and offsets past the end of the file or wrapping, `general.alignment`, tensor types the engine does not read, data that is not whole blocks or not aligned or past the end, too many tokens or merges, strings past the byte pool, tensors of another shape; each must stop the program with its message and exit status 1, never a signal (one file is sparse, 11.5 GB on paper) | the fault each file was written with |
+| T-ISA | The kernels and the form of the weights are chosen when the program starts ([hardware.md](hardware.md#running-it-on-another-machine)); every choice the processor can run gives the same products. A file with one matrix of every integer type (Q8_0, Q4_K, Q5_K, Q6_K), four stacks of experts and a Q8_0 matrix whose rows are not whole blocks of 256, multiplied with each of AVX, AVX2 and AVX-VNNI kernels, with the weights copied and with the experts left in the file: within 2e-4 of the expected products, and the same bytes among the choices (the stack of Q8_0 experts among the choices with the same copy: [usage.md](usage.md#the-machine)). Then the logits of 48 tokens of the model with the kernels of each level and the experts in the file: the same bytes as with the machine's own choice. Not covered: the model with a private copy of every matrix, on a machine that does not choose it itself | NumPy: the blocks decoded as the GGML formats define them, the activation quantized as the engine quantizes it; q4asm with its own choice (which the tests below tie to llama.cpp) |
 | T-TOK | The tokenizer on 32 texts: Turkish, code, white space, numbers, CJK, emoji, long pieces without a break | llama.cpp's tokenizer |
 | T-CHAT | The prompt that 33 chat requests become, among them every way a request names a reasoning effort ([D83](decisions.md#d83)); which of 60 tool-call parameter values are sent as JSON | the model file's own template rendered by jinja2; llama.cpp's parsing rule |
 | T-FWD1 | One token: the intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps |
@@ -89,7 +90,7 @@ Run by hand, not part of `make check`:
 
 | Test | What it proves |
 |---|---|
-| T-MACEMU, T-MACHO, T-MAC | This branch: the macOS build run on Linux with a stand-in for the macOS kernel, the form of the Mach-O file, and the run on the MacBook itself (not done yet), see [machine.md](machine.md#what-is-verified) |
+| T-MACEMU, T-MACHO, T-MAC | The macOS build: run on Linux with a stand-in for the macOS kernel (`make check-batch check-two check-srv Q=./q4asm-macemu`), the form of the Mach-O file, and the run on the MacBook itself (not done yet), see [machines/mbp2019.md](machines/mbp2019.md#what-is-verified) |
 | T-LIST, T-DEQUANT | The tensor table and one tensor per weight format, bit for bit, against gguf-py |
 | T-PPL | Perplexity and agreement on a 2600-token text against llama.cpp with two batch sizes (`tests/nll_check.py`; it writes a 2.6 GB dump) |
 | T-CTX | A conversation beyond 98,304 tokens, the limit before [D82](decisions.md#d82) (`make check-ctx`, `tests/ctx_check.py`, about 25 minutes): the project's documents, about 111,000 tokens, with a code word in the first lines and one behind position 98,304; the answer names both; the server, ended and started again without drafts, takes the prompt from the file of kept conversations and gives the same answer; a prompt beyond 131,072 tokens is refused with status 400 |
@@ -102,9 +103,9 @@ Run by hand, not part of `make check`:
   it, and `make refs` writes the reference dumps once (it loads the model in llama.cpp,
   about two minutes).
 - Both paths go on the command line (`make check MODEL=... W=...`) or into `local.mk`
-  (copy `local.mk.example`). The branch `dl360p` carries the `local.mk` of the development
-  server.
-- Python 3. T-CHAT installs jinja2 into a private environment under `build/`.
+  (copy `local.mk.example`). The `local.mk` of the development server is
+  [`deploy/dl360p/local.mk`](../deploy/dl360p/local.mk).
+- Python 3 with NumPy (T-LORA, T-ISA). T-CHAT installs jinja2 into a private environment under `build/`.
 - T-SRV starts a server of its own on port 8197 (`PORT=` changes it). Only one q4asm
   should run at a time: two do not fit the memory of one socket.
 

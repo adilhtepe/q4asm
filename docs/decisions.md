@@ -2932,3 +2932,118 @@ with the rest, not apart.
 text and count, on eight prompts of 1,024 tokens, sixteen copies and rewrites, eight prompts with structured
 output and Turkish with code, four requests on a conversation of about 100,000 characters, and eight
 prompts asked two at a time in two pairings. Two independent reviews by reading found no defect.
+
+<a id="d87"></a>**D87 - One branch; the program finds the machine when it starts (2026-12-24).**
+Asked for on that day: all branches merged into `main`, and a program that turns on what
+suits the machine it runs on by itself.
+
+**Before.** Four branches. `main` and `dl360p` (the same source, the second with the
+server's record) were for the server: AVX kernels, a private copy of every matrix, 24
+threads on fixed cpus. `laptop`, branched at `fa0f1f3` (2026-12-10) and 44 commits behind,
+had AVX2 and AVX-VNNI kernels in the place of the AVX ones, left the expert stacks in the
+mapped file, and pinned its threads by a table for a Core Ultra 5 225H. `mbp2019` added
+`NOVNNI` and `MACOS` to the assembler's command line for a Core i5-8279U under macOS.
+What a build did was fixed when it was assembled, by the branch and by symbols.
+
+**Decided.** One branch and one build. `src/zenv.s` is the entry point and asks: CPUID for
+AVX2 and AVX-VNNI; the cpus the process may use, each asked on itself for its core, its
+kind and its memory node; `sysinfo` for the memory. From that it takes
+
+- the kernels: for AVX those of `qdot.s` on the private forms; for AVX2 and for AVX-VNNI
+  those of the two branches, now `src/kfile.inc`, assembled once for each level, on Q8_0
+  rows in the order of the file (plus 128 for `vpdpbusd`) and on K blocks as the file
+  holds them;
+- the copy: every matrix when the memory is 1.5 times the copy and the copy has a use
+  (the private K forms, which only the AVX kernels read, or a second memory node);
+  otherwise the expert stacks stay in the file. An AVX machine without that memory reads
+  them with the K kernels the engine had at `fa0f1f3`, which are the third assembly of
+  `kfile.inc`. Below the copy plus 4 GiB the experts of a pass are read ahead, which was
+  the `MACOS` build's alone;
+- the threads: one per core that is not a low-power core, and their cpus.
+
+`Q4ASM_ISA` and `Q4ASM_MEM` override the first two, for the checks.
+
+**What was not taken from the branches.** The laptop's limits (256 tokens a batch, 8
+checkpoints, 2 kept conversations, 4 ends of prompts): `main`'s stay, and a machine with
+little memory keeps more state than it would choose. The first design for the integrated
+GPU (`zgpu.s`, the helper `q4gpu.c`), which the branch had measured 30% slower and left off:
+kept in `gpu/first/` as the record, not built, and its hooks in `blas.s`, `model.s` and
+`thread.s` are not in `main`. `gpu/q4g` is as it was, a program of its own (`make q4g`):
+the engine does not start it, and whether a prompt goes to the GPU is still the user's
+step. The option of the laptop branch to put the main thread on efficiency cores
+(`PIN_E_FIRST`, off there) is gone.
+
+**The code of the server does not move.** How the kernels of `qdot.s` lie on the cache
+lines was measured ([D86](#d86) is the one change that moved some). So nothing was
+inserted into a file that is linked before them. The new files sort last (`z*.s`) and are
+linked last; their constants are in `.text` and their variables in a section after
+`.bss`, so that `.rodata`, `.data` and `.bss` keep their sizes. The other files reach
+them through eleven instructions that replace instructions of the same length:
+
+| Where | Was | Is |
+|---|---|---|
+| `mv_begin` (`blas.s`) | `call type_row_bytes` | `call env_mv_fix`, which sets the kernels of `kfile.inc` where they are in use and goes on to `type_row_bytes` |
+| `mv_act` (`blas.s`) | `jmp act_q8kp` | `jmp env_act`: the activation in the order the kernel reads |
+| `model_localize`, `loc_job` (`model.s`) | `call loc_type` (4) | `call env_loc_type`; in the loop that sizes the copy `call env_loc_pick`, which leaves an expert stack out |
+| `loc_job` | the first two instructions of the Q8_0 copy | `jmp env_q8copy` and three bytes of filling: the rows in the order of the file, or back to the copy for `qdot.s` |
+| `model_localize` | `call tab_local` | `call env_tab_local` (the same, but for `Q4ASM_TEST=localize`) |
+| `ffn` (`model.s`) | `mov rbp, [rip+ws_base]` | `call env_ffn` and a two-byte no-op: the read-ahead, then the same load |
+| `pin_self` (`thread.s`) | 69 bytes that computed the server's cpu | `jmp env_pin` and 64 bytes of filling |
+| test-linear (`main.s`) | `call find_tensor` | `call env_find_tensor` (the same, but for `Q4ASM_TEST=localize`) |
+
+The entry point is given to the linker (`-e env_start`); `_start` is unchanged and gets
+the default number of threads as `-t n` in front of its arguments. Checked: the `.text`
+sections of `blas.o`, `model.o` and `thread.o` have the sizes they had; of the 409
+symbols of `.text` in the build of `d279755` none has another address in this build; every
+symbol of `.rodata`, `.data` and `.bss` lies 8 pages (32,768 bytes) on, so its place in
+its page and its cache line is the same.
+
+On the server the program finds AVX, two nodes and 128 GB, and so runs the instructions
+it ran, at the addresses they had, on the same forms of the weights, with 24 threads on
+the same cpus. What is new on that path: a compare and a jump in `mv_begin`, `mv_act` and
+`ffn` (a few a product, 40 a pass), and at the start about a hundred system calls that
+visit every cpu once (two for each of 48). **That the speed there is what it was is expected from this and not
+measured**: the merge was made on the laptop.
+
+**Checks (on the laptop, Core Ultra 5 225H, while another session ran its own checks of
+the model on the same machine).** T-ISA, new: a file with one matrix of each of Q8_0,
+Q4_K, Q5_K, Q6_K, four stacks of experts and a Q8_0 matrix whose rows are not whole
+blocks of 256, multiplied with every choice of kernels and
+of the copy (avx, avx2, vnni; copy, file): within 2e-4 of NumPy on the decoded blocks
+with the activation quantized as the engine does, and the same bytes among the six. One
+exception came out of the check: a stack of experts in Q8_0 that stays in the file is
+multiplied by `kern_q8`, a block at a time, and its copy eight blocks a step, so the last
+bits differ between file and copy. This model's expert stacks are K types; it is left so
+and the check compares that case among the choices with the same copy. The
+copy for the AVX kernels on their private forms is the server's path, so the server's
+kernels and placement code ran here on that file. With the VNNI bias shifted by 6 bits
+instead of 7 the check fails. On the model, the logits of 48 tokens (47.7 MB) are the
+same bytes in seven runs: AVX-VNNI with batches of 16, 1 and 5, AVX2 with 16 and 48, AVX
+with 16 and 1. The state of the other checks on this machine is in
+[machines/laptop.md](machines/laptop.md#what-is-verified). **Not run**: T-TOK and T-FWD
+(no llama.cpp tree on the laptop), so the tie of this build to llama.cpp rests on those
+runs of `d279755` and on the bytes above; `make check` on the server; the model with a
+private copy of every matrix, which needs the server's memory; anything on the MacBook.
+
+**Speed on the laptop (the same day, after the checks;
+[machines/laptop.md](machines/laptop.md#speed)).** In turn with the `laptop` branch's
+build on 12 threads, this build is no slower on any of three commands (a prompt of 677
+tokens one token a pass: 57 to 64 s against 62 to 82 s). The three kernel families
+against each other, which the branch had not recorded: in generation they are equal
+(14,116 to 14,303 Mcycles for 96 tokens, medians of eight rounds with a warm page
+cache); on single products of a prompt batch AVX-VNNI needs 11% and 15% fewer cycles
+than AVX on Q8_0 matrices and the same or fewer on the experts, so the choice for this
+machine stands. The AVX2 kernel for Q8_0 without VNNI needs 24% and 11% more than the
+AVX kernel here; whether that holds on a processor without efficiency cores, the
+MacBook's, is open, and `Q4ASM_ISA=avx` is the way to see it there. Whole prompts in
+batches of 128 did not settle anything on a machine whose page cache cannot hold the
+experts beside a desktop. The branch's build from a clean checkout starts 24 threads on
+this machine's 14 cpus (48 tokens in 62 s, 4 s with `-t 12`); this build starts 12.
+
+**The order of the files in the link is the locale's.** `$(wildcard src/*.s)` gives
+`math2.o` before `math.o` (and `zk_avx2.o` before `zk_avx.o`) under `en_US.UTF-8` and
+after it under `C`; it was so before this decision. The two orders differ in where the
+code of those four files lies and, by 16 bytes, where 110 constants lie; no other code
+moves. The checks above ran on the build of `en_US.UTF-8`. Which order the server's
+builds had is not known from here, so the order was not fixed in the Makefile: fixing
+it to the wrong one would move those constants on the server.

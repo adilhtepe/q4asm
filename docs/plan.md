@@ -15,6 +15,14 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 
 Goal: [D7](decisions.md#d7).
 
+Other machines ([D87](decisions.md#d87), 2026-12-24): one branch and one build, which finds
+the machine when it starts. Verified on the laptop (Core Ultra 5 225H): T-ISA and the
+checks that need no llama.cpp tree, state in
+[machines/laptop.md](machines/laptop.md#what-is-verified). Open: `make check` on the
+server with this build (T-TOK and T-FWD need its llama.cpp tree) and a measurement there
+against the build before it; the first run on the MacBook (T-MAC); the kernels of D68 to
+D76 for AVX2.
+
 ## Speed (2026-12-07, 24 threads, production idle unless noted)
 
 | Step | Generation, tokens/s |

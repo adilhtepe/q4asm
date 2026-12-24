@@ -23,7 +23,7 @@ ExecStart=/home/claude/.local/lib/q4asm/q4asm -s gain -k /home/claude/.local/sta
 # (single copy requests 5% behind to 13% ahead).  -s auto (D81) is the setting before it;
 # without -s the engine drafts with its fixed thresholds.
 # -P keeps the two lookup tables (10.5 GB) in memory: on this server's filesystem a row
-# read from the file costs most of a millisecond (docs/machine.md).
+# read from the file costs most of a millisecond (docs/machines/dl360p.md).
 TimeoutStartSec=180
 TimeoutStopSec=120
 Restart=on-failure

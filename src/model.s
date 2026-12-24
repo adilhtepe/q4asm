@@ -452,6 +452,7 @@ o_logits:   .quad O_logits
 .text
 .globl mtp_follow, par_copy
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
+.globl loc_type, loc_skip, loc_q8_main, loc_next, g_tab, cur_lt, ex_cnt, X_FGE, X_FDE, tab_local   # zenv.s
 .globl fwd_batch2, model_swap
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
 .globl n_vocab, n_past, ws_base, model_reset, state_save, state_restore, state_size, state_hash
@@ -874,7 +875,7 @@ model_localize:
     jne 91f
     cmp qword ptr [rbx+T_DIMS+24], 1
     jne 91f
-    call loc_type
+    call env_loc_type
     mov edi, eax
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
@@ -928,8 +929,8 @@ model_localize:
     je 2f
     cmp rbx, [rip+g_tab+40]
     je 2f
-    call loc_type
-    mov edi, eax
+    call env_loc_pick               # loc_type, or on to loc_skip: an expert stack that
+    mov edi, eax                    # stays in the mapped file (zenv.s)
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
     imul rax, [rbx+T_DIMS+8]
@@ -941,6 +942,7 @@ model_localize:
     add r13, rax
     add r13, 4095
     and r13, -4096
+loc_skip:
 2:  inc r12
     jmp 1b
 3:  mov rdi, r13
@@ -975,7 +977,7 @@ model_localize:
     shl rbx, T_SHIFT
     lea rax, [rip+tensors]
     add rbx, rax
-    call loc_type
+    call env_loc_type
     mov [rbx+T_DATA], rdx
     mov [rbx+T_TYPE], eax
 8:  inc r12
@@ -987,7 +989,7 @@ model_localize:
     mov eax, SYS_munmap
     syscall
     mov qword ptr [rip+mtp_tmp], 0
-11: call tab_local
+11: call env_tab_local              # tab_local (not under Q4ASM_TEST=localize, zenv.s)
     pop r13
     pop r12
     pop rbx
@@ -1368,7 +1370,7 @@ loc_job:
     mov rsi, [rbx+T_DIMS]
     call type_row_bytes
     mov [rsp+8], rax
-    call loc_type
+    call env_loc_type
     mov [rsp+32], rax
     mov edi, eax
     mov rsi, [rbx+T_DIMS]
@@ -1416,9 +1418,10 @@ loc_job:
     mov rcx, rdx
     rep movsb
     jmp 6f
-12: mov r8, [rbx+T_DIMS]            # Q8_0 -> scales first, then values: of every four
-    shr r8, 5                       # blocks, four values of each in turn (kern_q8r)
-13: lea r11, [rdi+r8*2]
+12: jmp env_q8copy                  # Q8_0: r8 = the blocks of a row, and here again for
+    .skip 3, 0x90                   # the kernels of qdot.s (zenv.s) -> scales first, then
+loc_q8_main:                        # values: of every four blocks, four values of each in
+13: lea r11, [rdi+r8*2]             # turn (kern_q8r)
     xor ecx, ecx
 14: movzx eax, word ptr [rsi]
     mov [rdi+rcx*2], ax
@@ -1523,6 +1526,7 @@ loc_job:
     shr rcx, 8                      # interleaved (k_perm)
     imul rcx, rdx
     call k_perm
+loc_next:
 6:  mov rax, [rbx+T_DIMS+8]
     add [rsp+16], rax
     dec r13
@@ -2049,7 +2053,10 @@ ffn:
     cmp ecx, 256
     jb 2b
     mov [rdi+256*4], eax
-    TLOOP
+    xor r12d, r12d                  # TLOOP, its "mov rbp, [rip+ws_base]" in env_ffn, which
+    call env_ffn                    # reads the experts of the pass ahead on a machine the
+    .byte 0x66, 0x90                # model does not fit into (zenv.s)
+77:
     xor ecx, ecx
 3:  mov eax, [rbp+O_top_i+rcx*4]
     lea r8, [rip+ex_fill]

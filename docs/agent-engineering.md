@@ -7,9 +7,13 @@ Purpose: find the current project authorities. This map grants no execution perm
 
 An inference engine for one model, Qwen4-35B-A3B (GGUF, architecture `qwen4exp`), written
 from scratch in x86-64 assembly: GNU as, Intel syntax, Linux, static, no libc. It is a
-standalone command-line program. It shares nothing with a llama.cpp installation on the same
+standalone command-line program. It was written for and measured on one server; since
+[D87](decisions.md#d87) the same build finds the processor, the cores and the memory of
+the machine it starts on and chooses its kernels, threads and the form of its weights
+(`src/zenv.s`), and a second target builds it for macOS. It shares nothing with a llama.cpp installation on the same
 machine, and work here must not stop, restart or reconfigure other services of that machine.
-The rules and the layout of the development server are in [machine.md](machine.md).
+The rules and the layout of the development server are in
+[machines/dl360p.md](machines/dl360p.md).
 
 Goal, in order (decided 2026-12-07): first produce the same tokens as llama.cpp;
 after that, reach the speed of llama.cpp on the same model and machine.
@@ -34,6 +38,8 @@ Status and next steps: [plan.md](plan.md).
 | Overviews for readers (no requirements, no numbers of their own) | Introducing the project; keep them in step when the sources above change | [README.md](../README.md), [architecture.md](architecture.md), [model.md](model.md), [hardware.md](hardware.md), [performance.md](performance.md), [testing.md](testing.md); figures: `tools/figures.py` writes `docs/img/` |
 | The development server | Running or measuring there | [machines/dl360p.md](machines/dl360p.md) (hardware, system, paths, services, rules), [`deploy/dl360p/`](../deploy/dl360p/) |
 | The macOS build | Any work on `src/macos.s`, `tools/elf2macho.py`, `tests/darwin_emu.s`, or code under `MACOS` | [machines/mbp2019.md](machines/mbp2019.md) |
+| The laptop, and the GPU program | Running or measuring there; any work on `gpu/` | [machines/laptop.md](machines/laptop.md) |
+| What the program finds on a machine and chooses | Any work on `src/zenv.s`, `src/kfile.inc`, or on a place in another file that calls into them | [hardware.md](hardware.md#running-it-on-another-machine), [D87](decisions.md#d87) |
 
 ## Code map
 
@@ -57,9 +63,12 @@ Status and next steps: [plan.md](plan.md).
 | `src/chat.s` | Chat template, request parameters, prefix reuse, generation loop, tool calls, streaming |
 | `src/http.s` | Socket, request reading, routes |
 | `src/util.s`, `src/io.s` | Strings, numbers, lookup, memory, file mapping; buffered output, `die`, `exit_ok` |
+| `src/zenv.s` | The entry point `env_start`: the processor's instructions, the cpus with their cores and memory nodes, the memory; from them the kernels, the default of `-t`, the cpu of every thread (`env_pin`), whether the expert stacks are copied and which form the weights get (`env_policy`), read-ahead of the chosen experts (`exp_ahead`); `q4asm env`. Linked last, as every `z*.s` file: no code before it moves |
+| `src/kfile.inc`, `src/zk_avx.s`, `src/zk_avx2.s`, `src/zk_vnni.s` | Kernels for the weights in the layout of the file: Q8_0 rows and K blocks with AVX2 and with AVX-VNNI, K blocks with AVX. One source, assembled three times; each object exports the table of its kernels |
 | `src/macos.s` | Only with `MACOS`: `os_call`, the macOS system call for each Linux call of the engine; thread start and signal trampoline |
 | `tools/elf2macho.py` | The linked ELF file as a static Mach-O executable |
 | `tests/darwin_emu.s` | A stand-in for the macOS kernel on Linux (the build `q4asm-macemu`) |
+| `gpu/q4g.c`, `gpu/q4g.cl` | A program of its own, not part of q4asm: the forward pass on an integrated GPU through OpenCL (`make q4g`). `gpu/first/` is the record of an earlier design that was slower; it is not built |
 | `tests/` | Reference scripts (gguf-py), the llama.cpp reference tool `ref.cpp`, checkers `fwd_check.py`, `fwd_route.py`, `tok_check.py` |
 
 Data flow: `gguf_load` -> `tok_init`, `model_init`, `model_localize` -> (`serve`: request ->
@@ -90,15 +99,15 @@ q4asm itself.
 | T-AGAIN | A request asked again of a server with each of `-s 0`, `-s 3`, `-s auto` and `-s gain`: the same answer both times and as without drafts, and the second answer mostly accepted drafts (the copy from what was generated before); skipped without `MTP` | q4asm without drafts (which T-FWD* tie to llama.cpp) | `make check-again` |
 | T-GGUF | 29 model files with one fault each (lengths, counts and offsets past the end or wrapping, alignment, tensor types, data outside the file, tokenizer sizes, tensor shapes): the message and exit status 1, never a signal | The fault each file was written with (`tests/gguf_check.py`) | `make check-gguf` |
 | T-LORA | GGUF F16/F32/BF16 adapters, arbitrary ranks, stacked and scaled adapters, expert row ranges, embedding lookups, convolution weights, and invalid pairs against independent NumPy calculations | NumPy | `make check-lora` |
-
-| T-MACEMU | The macOS build's engine (`MACOS`, `NOVNNI`) with `tests/darwin_emu.s` in the place of the kernel: the checks of this table that this machine can run, and the tokens and state checksum of `gen` | The same checks' oracles; for `gen`, the Linux build of the branch | `make check-batch check-two check-srv Q=./q4asm-macemu`; state in [machine.md](machine.md) |
-| T-MACHO | `q4asm-macos` is a Mach-O file the 10.14.6 kernel's loader rules accept: page zero, one readable and executable segment at the start of the file, page-aligned segments, the entry point in an executable segment | `llvm-objdump --macho --private-headers` and the rules in `mach_loader.c` | By hand; state in [machine.md](machine.md) |
-| T-MAC | The program on the MacBook itself | The outputs of the Linux build for the same commands | Not run yet: steps in [machine.md](machine.md) |
+| T-ISA | Every choice of kernels (`Q4ASM_ISA`: avx, avx2, vnni, as far as the processor goes) and of the form of the weights (`Q4ASM_MEM`: copy, file) gives the same products: a file with one matrix of each of Q8_0, Q4_K, Q5_K, Q6_K, four stacks of experts and a Q8_0 matrix whose rows are not whole blocks of 256; then the logits of 48 tokens of the model with the kernels of each level and the experts in the file | NumPy on the blocks decoded as the GGML formats define them, with the activation quantized as the engine does; among the choices and against the machine's own, the same bytes (a stack of Q8_0 experts: among the choices with the same copy) | `make check-isa` (`tests/isa_check.py`) |
+| T-MACEMU | The macOS build's engine (`MACOS`) with `tests/darwin_emu.s` in the place of the kernel: the checks of this table that this machine can run, and the tokens and state checksum of `gen` | The same checks' oracles; for `gen`, the Linux build | `make check-batch check-two check-srv Q=./q4asm-macemu`; state in [machines/mbp2019.md](machines/mbp2019.md) |
+| T-MACHO | `q4asm-macos` is a Mach-O file the 10.14.6 kernel's loader rules accept: page zero, one readable and executable segment at the start of the file, page-aligned segments, the entry point in an executable segment | `llvm-objdump --macho --private-headers` and the rules in `mach_loader.c` | By hand; state in [machines/mbp2019.md](machines/mbp2019.md) |
+| T-MAC | The program on the MacBook itself | The outputs of the Linux build for the same commands | Not run yet: steps in [machines/mbp2019.md](machines/mbp2019.md) |
 
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-GGUF, T-LORA, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
+`make check` runs T-GGUF, T-LORA, T-ISA, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
 T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
@@ -118,7 +127,18 @@ forward pass is in [plan.md](plan.md).
 ## Environment
 
 - Toolchain: GNU binutils (`as`, `ld`) on Linux x86-64. Processor level: AVX and F16C only
-  ([R2](standards.md#r2)); this branch's kernels use AVX2, and AVX-VNNI unless `NOVNNI`.
+  ([R2](standards.md#r2)), but for the kernels that `src/zk_avx2.s` and `src/zk_vnni.s`
+  assemble from `src/kfile.inc`, which run only where the processor reports AVX2 or
+  AVX-VNNI. (`src/zk_avx.s` assembles its K kernels within the rule, for an AVX machine
+  whose experts stay in the file.)
+- Code placement: the kernels of `src/qdot.s` and the code around them were measured where
+  they lie, to the byte. A change for another machine goes into a `z*.s` file (linked
+  last) and reaches the other files through instructions that replace instructions of the
+  same length; `nm` of the build before and after shows that no symbol of `.text` moved,
+  and that data moved by whole pages only. Compare builds made under the same locale: the
+  files are linked in the order `$(wildcard)` gives, which is the locale's (`math2.o`
+  before `math.o` under `en_US.UTF-8`, after it under `C`), and the other order moves the
+  code of `math.s`, `math2.s`, `zk_avx.s` and `zk_avx2.s`, and 110 constants by 16 bytes.
 - The macOS program is built on Linux with the same tools and Python 3
   (`make q4asm-macos`); nothing is built on the MacBook.
 - The model is two GGUF split files outside this directory; their location is passed on the
@@ -134,7 +154,7 @@ forward pass is in [plan.md](plan.md).
 - Requirements owner: SPEC.md for mathematics, plan.md for milestones. No hosted tracker.
 - Version control: this directory is its own git repository, `build/` excluded
   ([D4](decisions.md#d4)), branch `main`, published on GitHub since 2026-12-08
-  ([D23](decisions.md#d23)). Commit every step that passes `make check` (decided 2026-12-08) and push it, `main` and the rebased `dl360p`, without asking (decided the same day); no pull requests. Commit trailers and documents
+  ([D23](decisions.md#d23)). Commit every step that passes `make check` (decided 2026-12-08) and push it without asking (decided the same day); no pull requests. One branch, `main`: the branches of the machines were merged into it on 2026-12-24 ([D87](decisions.md#d87)). Commit trailers and documents
   name the tool as "Claude Code" only.
 - Before an edit made by a script, run `tools/snap.sh <label>`: it packs the sources into
   `snapshots/`, so that work since the last commit survives a script that goes wrong.

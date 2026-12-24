@@ -1,7 +1,9 @@
-# Worker threads: raw clone, pinned to the cores of this server, spin-then-sleep dispatch.
-# Topology is fixed for the target machine (2 x Xeon E5-2697 v2): node 0 = cpus 0-11 and
-# their siblings 24-35, node 1 = cpus 12-23 and their siblings 36-47.  The first half of
-# the threads runs on node 0, the second half on node 1.
+# Worker threads: raw clone, pinned to the cores of the machine, spin-then-sleep dispatch.
+# The first half of the threads runs on the first memory node, the second half on the
+# others; which cpu a thread takes is found when the program starts (zenv.s, env_pin).  On
+# the server the engine was written on (2 x Xeon E5-2697 v2) that is node 0 = cpus 0-11 and
+# their siblings 24-35, node 1 = cpus 12-23 and their siblings 36-47, as it was when the
+# order was fixed in this file.  A machine with one node has all its threads in one memory.
 .include "defs.inc"
 
 .equ SYS_clone, 56
@@ -97,29 +99,12 @@ e_nthr:     .asciz "q4asm: thread count must be 1 to 48\n"
 .endm
 
 # Pin the calling thread to the cpu of thread index rdi.  Clobbers rax, rcx, rdx, rsi, rdi, r11.
+# The cpu comes from the order zenv.s found for this machine (env_pin).  The routine keeps
+# the 69 bytes it had when the cpus of the server were computed here, so that the code
+# after it stays where it was measured.
 pin_self:
-    mov rax, [rip+pool_n]
-    inc rax
-    shr rax, 1                      # threads on node 0
-    xor ecx, ecx
-    cmp rdi, rax
-    jb 1f
-    sub rdi, rax
-    mov ecx, 12
-1:  cmp rdi, 12                     # second round: the hyper-thread siblings
-    jb 2f
-    add rdi, 12
-2:  add rcx, rdi                    # cpu number
-    mov eax, 1
-    shl rax, cl
-    push rax
-    mov eax, SYS_setaffinity
-    xor edi, edi
-    mov esi, 8
-    mov rdx, rsp
-    syscall
-    pop rax
-    ret
+    jmp env_pin
+    .skip 64, 0xcc
 
 # Start the pool.  rdi = number of threads (1 .. 48).  Call once.
 # Clobbers all caller-saved registers.

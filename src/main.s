@@ -975,7 +975,8 @@ read_text:
 .Ltest_linear:
     call load_files
     mov rsi, [rbp+16]
-    call find_tensor
+    call env_find_tensor            # find_tensor; with Q4ASM_TEST=localize the weights are
+                                    # placed first, as a model run places them (zenv.s)
     test rax, rax
     jz .Lnotensor
     mov r13, rax

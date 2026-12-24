@@ -1,9 +1,17 @@
 # q4asm: Qwen4 inference engine in x86-64 assembly (GNU as, Intel syntax, no libc)
 SRC := $(wildcard src/*.s)
 OBJ := $(SRC:src/%.s=build/%.o)
+INC := $(wildcard src/*.inc)
+# The entry point is env_start (src/zenv.s): it finds the machine, then goes to _start.
+# The z*.s files sort last and so are linked last: no code of the files before them moves.
+# The order of the others is the one $(wildcard) gives, which follows the locale of the
+# shell that builds: math2.o before math.o and zk_avx2.o before zk_avx.o under en_US.UTF-8,
+# after them under C.  The two orders give programs that differ in where the code of
+# those four files lies and, by 16 bytes, where 110 constants lie; no other code moves.
+LDFLAGS := -static -e env_start
 q4asm: $(OBJ)
-	ld -static -o $@ $(OBJ)
-build/%.o: src/%.s src/defs.inc
+	ld $(LDFLAGS) -o $@ $(OBJ)
+build/%.o: src/%.s $(INC)
 	@mkdir -p build
 	as --64 -I src -o $@ $<
 # The macOS build (docs/machines/mbp2019.md): the same sources with MACOS (every system
@@ -13,20 +21,27 @@ MACDEF := --defsym MACOS=1
 q4asm-macos: build/mac/q4asm.elf tools/elf2macho.py
 	python3 tools/elf2macho.py $< $@
 build/mac/q4asm.elf: $(SRC:src/%.s=build/mac/%.o)
-	ld -static -o $@ $^
-build/mac/%.o: src/%.s src/defs.inc
+	ld $(LDFLAGS) -o $@ $^
+build/mac/%.o: src/%.s $(INC)
 	@mkdir -p build/mac
 	as --64 -I src $(MACDEF) -o $@ $<
 # The same build with tests/darwin_emu.s in the place of the macOS kernel: a Linux program
 # that runs the macOS layer.  `make check-... Q=./q4asm-macemu` runs a check through it.
 q4asm-macemu: $(SRC:src/%.s=build/macemu/%.o) build/macemu/darwin_emu.o
-	ld -static -o $@ $^
-build/macemu/%.o: src/%.s src/defs.inc
+	ld $(LDFLAGS) -o $@ $^
+build/macemu/%.o: src/%.s $(INC)
 	@mkdir -p build/macemu
 	as --64 -I src $(MACDEF) --defsym DARWIN_EMU=1 -o $@ $<
 build/macemu/darwin_emu.o: tests/darwin_emu.s
 	@mkdir -p build/macemu
 	as --64 -o $@ $<
+# gpu/q4g: the whole forward pass on an integrated GPU, a program of its own in C and
+# OpenCL (docs/machines/laptop.md).  Not part of q4asm and not built by default; needs a
+# C compiler and the OpenCL library.
+q4g: build/q4g
+build/q4g: gpu/q4g.c gpu/q4g.cl
+	@mkdir -p build
+	gcc -O2 -o $@ gpu/q4g.c -l:libOpenCL.so.1 -lm
 # The program the checks run.
 Q ?= ./q4asm
 # Paths of the machine: W = a built llama.cpp tree that implements qwen4exp (for the
@@ -118,6 +133,15 @@ check-two: $(Q) need-model
 # one scratch file is sparse, 11.5 GB on paper).
 check-gguf: $(Q)
 	python3 tests/gguf_check.py $(Q) build/gguf-tmp
+# T-ISA: every choice of kernels and of the form of the weights that the processor can
+# run (src/zenv.s) gives the same products: a small file with one matrix of every integer
+# type against NumPy and among the choices (no model needed), then the logits of 48 tokens
+# of the model, 16 a batch, with the kernels of every level and the experts in the file
+# against the machine's own choice.
+# The check asks the program which levels the processor has (`q4asm env`) when it runs.
+check-isa: $(Q) need-model
+	@mkdir -p build
+	python3 tests/isa_check.py $(Q) build $(IDS48) $(GGUF)
 # T-LORA: synthetic GGUF adapter checked against NumPy.
 .PHONY: check-lora
 check-lora: $(Q)
@@ -126,7 +150,7 @@ check-lora: $(Q)
 # not part of `make check`.  Starts its own server.
 check-ctx: $(Q) need-model
 	python3 tests/ctx_check.py $(PORT) $(Q) $(GGUF)
-check: check-gguf check-lora check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-gguf check-lora check-isa check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-macos q4asm-macemu
-.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check
+.PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check check-isa q4g

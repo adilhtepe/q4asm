@@ -1,19 +1,15 @@
 # The machine q4asm is written for
 
-q4asm is not a portable engine. It is written for one server, and most of its design follows
-from what that server can and cannot do. This page describes the processor, what was taken
-into account for each of its properties, and what would have to change on another machine.
+q4asm is written for one server, and most of its design follows from what that server can
+and cannot do. This page describes the processor, what was taken into account for each of
+its properties, and, at the end, what the program finds and chooses when it starts on
+another machine.
 
 The measurements quoted here are recorded, with their dates and conditions, in
 [decisions.md](decisions.md) (D8, D9, D12, D20, D21, D22, D24) and [plan.md](plan.md); those
 files own the numbers. The complete record of the machine itself (what the system
-reports, its settings, and every constant that was tuned on it) is in
-[machine.md](machine.md) on this branch.
-
-This branch (`mbp2019`) also builds the engine for a second machine, a MacBook Pro with
-four cores, AVX2 and 8 GB under macOS 10.14.6. What follows from that machine (the system
-call layer, the kernel without VNNI, a model four times the memory) is in
-[machine.md](machine.md); the rest of this page is about the server.
+reports, its settings, and every constant that was tuned on it) is
+[machines/dl360p.md](machines/dl360p.md).
 
 ![The processor as the engine sees it](img/cache.svg)
 
@@ -238,25 +234,49 @@ show it at all ([D54](decisions.md#d54)).
 
 ## What follows from "no libc"
 
-The program is a static binary of about 185 KB that talks to the kernel through system
+The program is a static binary of about 280 KB that talks to the kernel through system
 calls only (`mmap`, `clone`, `futex`, `sched_setaffinity`, sockets, files). There is no
 allocator, no runtime and no start-up code that the project does not own. This was asked for ([D1](decisions.md#d1), [D7](decisions.md#d7)); its practical side is that
 every instruction on the path of a token is in `src/`.
 
 ## Running it on another machine
 
-It runs unchanged on a Linux x86-64 machine with AVX, F16C, SSSE3 and SSE4.1, enough
-memory for the model (about 11 GB for the private copy, 22 GB with `-P`, on top of the mapped file) and the
-same processor numbering: logical processors 0 to 11 on the first node, 12 to 23 on the
-second, hardware-thread siblings from 24 up. `-t` sets the number of threads.
+Until 2026-12-24 a build was for one machine, and each machine had a branch. Now the
+program asks when it starts (`src/zenv.s`, [D87](decisions.md#d87)), and `q4asm env`
+prints the answers ([usage.md](usage.md#the-machine)). It needs Linux on x86-64 with AVX
+and F16C, or macOS 10.14 through the second build target; without AVX it ends with a
+message.
 
-What a different machine would ask for:
+| What it asks | How | What follows |
+|---|---|---|
+| The instructions | CPUID: AVX2 (leaf 7), AVX-VNNI (leaf 7, subleaf 1) | The kernels. AVX: those of `src/qdot.s`, written and placed for the server, on private forms of the weights. AVX2: kernels that multiply 32 bytes an instruction, on the weights in the order of the file (`src/kfile.inc`). AVX-VNNI: the same with `vpdpbusd` for the Q8_0 rows, one instruction for multiply and add, on values stored plus 128 |
+| The cpus the process may use, and for each its core, its kind and its memory node | `sched_getaffinity`; then, on each cpu in turn, CPUID leaf 0xB (the core), leaf 0x1A (an efficiency core) and leaf 4 (a third-level cache: the low-power cores of a Core Ultra have none), and `getcpu` (the node) | The default of `-t`: one thread per core, low-power cores left out. The cpu of every thread: the first half of the threads on the first node, the second half on the others; within a node the performance cores first, then the efficiency cores, the second hardware threads last. On the server that is the order `pin_self` had fixed |
+| The memory | `sysinfo` | Whether the private copy holds every matrix (memory of 1.5 times the copy or more, and a use for it: the private K forms of the AVX kernels, or a second node), or the expert stacks stay in the mapped file (nine tenths of the bytes; an AVX machine then reads them with AVX kernels for the file's layout). Below the copy plus 4 GiB the experts of a pass are read ahead |
 
-| Machine | What to change |
+The same three machines, as the rules above sort them:
+
+| Machine | Kernels | Weights | Threads |
+|---|---|---|---|
+| The server (2 x Xeon E5-2697 v2, 128 GB, two nodes) | AVX, `qdot.s`: unchanged | every matrix copied and placed by node, 22.7 GiB: unchanged | 24, pinned as before |
+| A laptop (Core Ultra 5 225H, 32 GB) | AVX-VNNI | 2.3 GiB copied, the experts (20.4 GiB) in the page cache | 12 of 14 cores (the two low-power cores are left out) |
+| MacBook Pro 2019 (Core i5-8279U, 8 GB, macOS) | AVX2 | 2.3 GiB copied, the experts read ahead from the disk | 4, not pinned |
+
+What stays written for the server. The kernels of `qdot.s` and every constant of the
+table in [machines/dl360p.md](machines/dl360p.md#constants-chosen-on-this-machine) were
+chosen by measurements there, and the code of the server's path was not moved by a byte
+when the other paths were added. The kernels for AVX2 and AVX-VNNI are those of the
+former branches for the laptop and the MacBook: they have the methods the engine had on
+2026-12-10 and not the later ones for a round of drafts and for prompt batches
+([D68](decisions.md#d68) to [D76](decisions.md#d76)), which were worked out on the
+server's processor and are not carried over. Limits are the server's too: 128 tokens a
+batch, 16 checkpoints of the state and 4 kept conversations, which is more memory than a
+machine with 8 GB has to give.
+
+| Machine | What it would still gain |
 |---|---|
-| Other core counts or numbering | `pin_self` and the node split in `src/thread.s`, which are fixed for 2 x 12 |
-| One socket | Nothing has to change, but the split of every matrix in two halves buys nothing |
-| AVX2 | 256-bit integer kernels in `src/qdot.s`: half the instructions per byte. On this server it would not help, because the bus is the limit; on a machine with faster memory it would |
-| AVX-512 with VNNI | The same, with one instruction for the multiply-and-add |
-| Faster memory, or more channels | Nothing; this is where the engine would gain most |
+| AVX2 or AVX-VNNI | The methods of D68 to D76 in 256-bit kernels: weights loaded once for two and four activations, the float part of a step moved behind the next. Measured there, not assumed |
+| AVX-512 with VNNI | 512-bit kernels; none are written |
+| More than two memory nodes | The matrices are split in two parts; nodes after the first share the second |
+| Little memory | Fewer checkpoints and kept conversations (`N_CK`, `N_PARK` in `src/gen.s`), which are fixed sizes |
+| Faster memory, or more channels | Nothing; this is where the engine gains most |
 | Another model | The forward pass in `src/model.s` follows one architecture ([SPEC.md](../SPEC.md)). The kernels, the thread pool, the tokenizer and the server are general |

@@ -3,11 +3,58 @@
 Build: `make` in the directory of the Makefile (needs GNU `as` and `ld` only). The checks
 need two paths, see [testing.md](testing.md#what-the-suite-needs).
 
-For the MacBook Pro of this branch: `make q4asm-macos` (on Linux), then
-[machine.md](machine.md#on-the-macbook).
+The program finds the machine when it starts and takes the kernels, the threads and the
+form of the weights that fit it; see [The machine](#the-machine) below.
+
+For macOS 10.14: `make q4asm-macos` (on Linux), then
+[machines/mbp2019.md](machines/mbp2019.md#on-the-macbook).
 
 Model files: the two splits of Qwen4-35B-A3B-Uncensored-Heretic-UD-Q4_K_XL, given on every
 command line as `<split 1> <split 2>`.
+
+## The machine
+
+    ./q4asm env
+
+prints what the program found and what it takes from it. On a laptop with a Core Ultra 5
+225H:
+
+    processor: AVX2 and AVX-VNNI
+    kernels:   vnni (kfile.inc)
+    memory:    31574 MiB
+    weights:   decided when a model is loaded, by its size
+    nodes:     1
+    threads:   12
+    cpus:      0 1 2 3 4 5 6 7 8 9 10 11 12 13
+
+The development server has AVX, two nodes and 128 GB: by the rules below its lines are
+`avx`, 2 nodes, 24 threads, and the cpus `0 .. 11 24 .. 35 | 12 .. 23 36 .. 47`, the
+order that was fixed in the source before (not printed there yet).
+
+| Line | What it is, and what follows |
+|---|---|
+| `processor` | The highest of AVX, AVX2, AVX2 and AVX-VNNI that the processor and the system support. Without AVX and F16C the program ends with a message |
+| `kernels` | The kernels that go with it: `avx` are those of `src/qdot.s`, on Q8_0 rows and K blocks in private forms (where the experts stay in the file, the AVX kernels of `src/kfile.inc` for the K blocks); `avx2` and `vnni` are those of `src/kfile.inc`, on the weights in the order of the file. All give the same results, bit for bit, on this model. Two exceptions that it does not meet: a block of an activation with a NaN, an infinity or no value above 4e-37 is multiplied differently by `vpdpbusd`; and a stack of experts in Q8_0 (this model's are K types) is summed in another order when it stays in the file than when it is copied, so its last bits differ between the two. The timers that some commands print count Q8_0 rows in the order of the file as type 8, the rows of `qdot.s` as type 31 |
+| `memory`, `weights` | When a model is loaded: with memory of 1.5 times the private copy of all weights (34 GiB for the 22.7 GiB of this model) and a use for the copy (the private K forms of the `avx` kernels, or a second memory node), every matrix is copied. Otherwise the expert stacks (20.4 GiB) stay in the mapped file and the copy is 2.3 GiB. With memory below the copy plus 4 GiB, the experts a pass has chosen are also read ahead (`madvise`) |
+| `nodes` | 1, or 2 when the cpus lie on more than one memory node. With 2, the first half of the threads and of every matrix belongs to the first node |
+| `threads` | The default of `-t`: the cores, without the second hardware thread of a core and without low-power cores (the cores of a Core Ultra that have no third-level cache), 48 at most |
+| `cpus` | Thread i runs on the i-th cpu of this list; after a bar, the cpus of the second half of the threads. Only cpus the process may run on are used (`taskset`, control groups). On macOS threads are not pinned |
+
+What the program does not adjust to, and does not announce: with two groups each takes half
+the threads whatever its size, so a mask that leaves two cpus of one node and twelve of
+the other puts seven threads on the two (give `-t`, or a mask within one node); nodes
+after the first share the second half. On a system with more than 256 possible cpus
+the cpus are not found: threads are not pinned and their number is the cores of one
+package. On a processor without CPUID leaf 0xB every hardware thread counts as a core. Where the system does not tell the memory, it counts as short. `q4asm env`
+shows each of these.
+
+Three variables of the environment are for tests and measurements:
+
+| Variable | Effect |
+|---|---|
+| `Q4ASM_ISA=avx`, `avx2` or `vnni` | The kernels of that level instead of the highest. A level the processor does not have is refused |
+| `Q4ASM_MEM=copy` or `file` | Every matrix in the private copy, or the expert stacks in the mapped file, whatever the memory |
+| `Q4ASM_TEST=localize` | `test-linear` and `test-linear-at` place the weights as a model run does before they compute (test T-ISA) |
 
 ## Server
 
@@ -65,7 +112,7 @@ get slower.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-t <n>` | threads | 24 (one per core of the target server) |
+| `-t <n>` | threads | one per core that is not a low-power core: 24 on the development server ([The machine](#the-machine)) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |

@@ -9,6 +9,12 @@ only. Test and reference tools under `tests/` may be Python or C++.
 
 <a id="r2"></a>**R2 - AVX and F16C only.** No AVX2, FMA or AVX-512 instructions. 256-bit
 registers are for floating-point operations; integer vector work stays in 128-bit registers.
+One exception since [D87](decisions.md#d87): the kernels of `src/kfile.inc` that
+`src/zk_avx2.s` and `src/zk_vnni.s` assemble may use AVX2 and AVX-VNNI. The program runs
+them only on a processor that reports those instructions (`src/zenv.s`), and they compute
+what the AVX kernels compute, bit for bit on this model (test T-ISA; the exceptions,
+which it does not meet, are in [usage.md](usage.md#the-machine)). Every other file keeps to the
+rule, so the program still runs on a processor with AVX and F16C alone.
 
 <a id="r3"></a>**R3 - Documented contracts.** Every routine exported with `.globl` states in
 the comment above it its inputs, its outputs and the registers it clobbers. Routines that
