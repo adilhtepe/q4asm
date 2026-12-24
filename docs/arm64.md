@@ -6,9 +6,11 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestones A1 and A2 of eight.** The port reads model files, prints their
-tensor table (`q4asm-a64 list`), dequantizes every element type (`dequant`) and has the
-exponential (`test-exp`). It does not run the model.
+**State: milestones A1 and A2 of eight, and the first part of A3.** The port reads model
+files, prints their tensor table (`q4asm-a64 list`), dequantizes every element type
+(`dequant`) and has the exponential and the functions and vector helpers built on it
+(`test-exp`, `test-math`). It has no threads and no products yet, and does not run the
+model.
 
 ## The machine it was begun for
 
@@ -97,7 +99,7 @@ it is. `build/a64/run` is the command the checks start.
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A3 | Threads, products, the float kernel; `test-linear`. The functions built on `expf` and the vector functions, which no command of `src/` writes out: they need one, in both builds, before they can be checked | `thread.s` (850), `blas.s` (618), the float kernels of `qdot.s`, `lora.s` (889), `math2.s` (206), `vec.s` (247) | T-LINEAR, T-LORA; for `math2.s` and `vec.s` NumPy and the bits of the x86 engine | Open |
+| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `test-linear`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (850), `blas.s` (618), the row job and the float kernels of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR. (c) T-LORA | (a) **done 2026-12-24**, under emulation. (b), (c) open |
 | A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
@@ -145,5 +147,17 @@ Milestone A2, the same day and place:
 - They fail when a fault is put into `a64/`: the upper two bits of Q6_K from the wrong
   place and the upper nibble of IQ4_NL shifted by 3 (T-DEQUANT, half of the values);
   `expf` rounding its exponent down (T-EXP, the bound and the bits).
+
+Milestone A3 (a), the same day and place:
+
+- T-MATH (`tests/math_check.py`): `test-math` on 805 values between -30 and 30. The
+  thirteen results (sigmoid, SiLU, softplus, sine and cosine, their vector forms with the
+  tails, `swiglu`, `vec_mul`, `vec_scale`, the RMS norm without and with weights and four
+  at a time, rounding to half precision) are within their bounds of NumPy, 1.6e-7 at
+  worst, and they are the bits the x86 engine writes, 11,247 values.
+- It fails on faults put into `a64/`: the upper half of `vexp8` taking the remainder of
+  the lower, `softplusf` not raising its exponent, the norm leaving out a quarter of the
+  squares. While it was written it failed on a real one: the loads of `rms_norm` went
+  into a register that held one of its sums.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

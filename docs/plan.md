@@ -302,8 +302,8 @@ requests at a time.
 - An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
   state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
   and A2 (dequantization, `expf`) are done.
-- `softplusf` and `sincos` (`src/math2.s`) are verified only through the forward pass, not
-  by a unit check against an oracle.
+- `softplusf`, `sincos` and the other functions of `src/math2.s` and `src/vec.s` have a unit
+  check against an oracle since 2026-12-24: T-MATH (`q4asm test-math`, `make check-math`).
 - Deviations from the rules at adoption:
   - R3: `alloc`, `write_all`, `gguf_load`, `linear`, `linear_at` have no clobber list;
     `exit_ok` has no comment.

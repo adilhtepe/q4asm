@@ -23,43 +23,43 @@ one:        .float 1.0
 # s0 = exp(s0) (xmm0 of src/).  Range reduction x = n ln2 + r, degree-5 polynomial (Cephes
 # expf); relative error about 1e-7.  Inputs below -87.3 give 1.2e-38, not 0.  Every
 # operation is the one of src/math.s in its order, none fused: the same bits.
-# Clobbers eax, s1-s4 (v1-v4), t0.
+# Clobbers eax, s1-s3, s16, t0.
 expf:
     LA t0, exp_c
-    ldr s4, [t0, #exp_hi-exp_c]
-    fminnm s0, s0, s4
-    ldr s4, [t0, #exp_lo-exp_c]
-    fmaxnm s0, s0, s4
-    ldr s4, [t0, #log2e-exp_c]
-    fmul s1, s0, s4
+    ldr s16, [t0, #exp_hi-exp_c]
+    fminnm s0, s0, s16
+    ldr s16, [t0, #exp_lo-exp_c]
+    fmaxnm s0, s0, s16
+    ldr s16, [t0, #log2e-exp_c]
+    fmul s1, s0, s16
     frintn s1, s1                           // n, nearest
-    ldr s4, [t0, #ln2_hi-exp_c]
-    fmul s2, s1, s4
+    ldr s16, [t0, #ln2_hi-exp_c]
+    fmul s2, s1, s16
     fsub s0, s0, s2
-    ldr s4, [t0, #ln2_lo-exp_c]
-    fmul s2, s1, s4
+    ldr s16, [t0, #ln2_lo-exp_c]
+    fmul s2, s1, s16
     fsub s0, s0, s2                         // r
     ldr s2, [t0, #exp_p0-exp_c]
     fmul s2, s2, s0
-    ldr s4, [t0, #exp_p1-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #exp_p1-exp_c]
+    fadd s2, s2, s16
     fmul s2, s2, s0
-    ldr s4, [t0, #exp_p2-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #exp_p2-exp_c]
+    fadd s2, s2, s16
     fmul s2, s2, s0
-    ldr s4, [t0, #exp_p3-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #exp_p3-exp_c]
+    fadd s2, s2, s16
     fmul s2, s2, s0
-    ldr s4, [t0, #exp_p4-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #exp_p4-exp_c]
+    fadd s2, s2, s16
     fmul s2, s2, s0
-    ldr s4, [t0, #exp_p5-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #exp_p5-exp_c]
+    fadd s2, s2, s16
     fmul s3, s0, s0
     fmul s2, s2, s3
     fadd s2, s2, s0
-    ldr s4, [t0, #one-exp_c]
-    fadd s2, s2, s4
+    ldr s16, [t0, #one-exp_c]
+    fadd s2, s2, s16
     fcvtns eax, s1
     add eax, eax, #127
     lsl eax, eax, #23

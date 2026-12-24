@@ -157,6 +157,7 @@ kept conversations stays valid. Another list can be made from other texts with
 | `toolcall <request file> <text file> <files>` | the `tool_calls` element for a tool-call text of the model (tests) |
 | `[-b N] bench-mv <tensor> <n> <files>` | the product of every tensor with the shape and type of the named one, n rounds, then the timers: bytes and cycles per element type (speed work); with `-b N` each product has N activations, as in a batch of N tokens |
 | `list`, `dequant`, `test-linear`, `test-exp` | checks of the early milestones |
+| `test-math <file of f32>` | the functions of `math2.s` and `vec.s` on the numbers of a file (at least 40), as raw f32; the order is above the command in `main.s` (T-MATH) |
 | `test-linear-at <tensor> <first> <count> <files>` | deterministic product for a partial row range in one matrix/expert, including LoRA |
 | `test-lookup <tensor> <row> <files>` | a dequantized embedding row, including LoRA |
 

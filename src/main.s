@@ -26,6 +26,7 @@ s_tlinear:  .asciz "test-linear"
 s_tlinear_at: .asciz "test-linear-at"
 s_tlookup: .asciz "test-lookup"
 s_texp:     .asciz "test-exp"
+s_tmath:    .asciz "test-math"
 s_benchmv:  .asciz "bench-mv"
 pn0: .asciz "Mcycles: hc "
 pn1: .asciz " lin "
@@ -323,6 +324,10 @@ _start:
     lea rdi, [rip+s_tlookup]
     call str_eq
     je .Lcmd_tlookup
+    mov rsi, [rbp+8]
+    lea rdi, [rip+s_tmath]
+    call str_eq
+    je .Lcmd_tmath
     mov rsi, [rbp+8]
     lea rdi, [rip+s_benchmv]
     call str_eq
@@ -1304,6 +1309,143 @@ read_text:
     call write_all
     jmp exit_ok
 
+# q4asm test-math <file>: the functions of math2.s and vec.s on the N floats x of a file
+# (N at least 40), for a check against an oracle (T-MATH).  M = N rounded down to a multiple
+# of 8, Q = N / 4 rounded down to one.  Writes, as raw f32 and in this order:
+#   sigmoidf(x[i]), siluf(x[i]), softplusf(x[i])     N values each
+#   sincos(|x[i]|)                                   N pairs: sin, cos
+#   vec_silu, vec_sigmoid of x; swiglu(x, x)         N values each
+#   vec_mul(x, x)                                    M values
+#   vec_scale of x by x[0]                           N values
+#   rms_norm of x[0 .. M) without weights            M values, then the scale it returns
+#   rms_norm of x[0 .. M) with the weights x         M values, then the scale
+#   rms_norm4 of x[0 .. 4Q) with the weights x       4 Q values
+#   f16_round of x[0 .. M)                           M values
+# The norms take eps = 1e-6.
+.Lcmd_tmath:
+    cmp rbx, 3
+    jb .Lusage
+    mov rdi, [rbp+16]
+    call map_file
+    mov r12, rax                    # x
+    mov r13, rdx
+    shr r13, 2                      # N
+    cmp r13, 40
+    jb .Lusage
+    lea rdi, [r13*8+64]
+    call alloc
+    mov r14, rax                    # the results of one function
+    lea r15, [rip+sigmoidf]
+    call tm_scalar
+    lea r15, [rip+siluf]
+    call tm_scalar
+    lea r15, [rip+softplusf]
+    call tm_scalar
+    xor ebx, ebx
+1:  vmovss xmm0, [r12+rbx*4]
+    vandps xmm0, xmm0, [rip+tm_abs]
+    call sincos
+    vmovss [r14+rbx*8], xmm0
+    vmovss [r14+rbx*8+4], xmm1
+    inc rbx
+    cmp rbx, r13
+    jb 1b
+    lea rdx, [r13*8]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, r13
+    call vec_silu
+    lea rdx, [r13*4]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, r13
+    call vec_sigmoid
+    lea rdx, [r13*4]
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rdx, r12
+    mov rcx, r13
+    call swiglu
+    lea rdx, [r13*4]
+    call tm_out
+    mov rbp, r13
+    and rbp, -8                     # M
+    call tm_copy
+    mov rsi, r14
+    mov rdx, r12
+    mov rcx, rbp
+    call vec_mul
+    lea rdx, [rbp*4]
+    call tm_out
+    call tm_copy
+    vmovss xmm0, [r12]
+    mov rsi, r14
+    mov rcx, r13
+    call vec_scale
+    lea rdx, [r13*4]
+    call tm_out
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbp
+    xor r8d, r8d
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm
+    vmovss [r14+rbp*4], xmm0
+    lea rdx, [rbp*4+4]
+    call tm_out
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbp
+    mov r8, r12
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm
+    vmovss [r14+rbp*4], xmm0
+    lea rdx, [rbp*4+4]
+    call tm_out
+    mov rbx, r13
+    shr rbx, 2
+    and rbx, -8                     # Q
+    mov rsi, r12
+    mov rdx, r14
+    mov rcx, rbx
+    mov r8, r12
+    vmovss xmm0, [rip+tm_eps]
+    call rms_norm4
+    mov rdx, rbx
+    shl rdx, 4
+    call tm_out
+    call tm_copy
+    mov rsi, r14
+    mov rcx, rbp
+    call f16_round
+    lea rdx, [rbp*4]
+    call tm_out
+    jmp exit_ok
+# r15 = a function of xmm0: its value for every x, written.  Clobbers what it clobbers, rbx.
+tm_scalar:
+    xor ebx, ebx
+1:  vmovss xmm0, [r12+rbx*4]
+    call r15
+    vmovss [r14+rbx*4], xmm0
+    inc rbx
+    cmp rbx, r13
+    jb 1b
+    lea rdx, [r13*4]
+tm_out:                             # write rdx bytes of the results
+    mov rsi, r14
+    jmp write_all
+tm_copy:                            # x to where the results go
+    mov rdi, r14
+    mov rsi, r12
+    mov rcx, r13
+    jmp vec_copy
+.balign 16
+tm_abs:     .long 0x7fffffff, 0, 0, 0
+tm_eps:     .float 1.0e-6
+
 .Lcmd_list:
     mov qword ptr [rip+opt_list], 1
     mov r12d, 2
@@ -1502,4 +1644,4 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 244, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+.skip 160, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
