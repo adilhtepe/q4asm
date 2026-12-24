@@ -30,12 +30,15 @@ build/a64/%.o: a64/%.s a64/defs.inc
 build/a64/run: q4asm-a64
 	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
 	chmod +x $@
-# The checks of the port, as far as it goes: T-GGUF for the files read with `list`, and
-# T-LIST on files written by the test.  No model needed.
+# The checks of the port, as far as it goes: T-GGUF for the files read with `list`, T-LIST
+# and T-DEQUANT on files written by the tests, and T-EXP, where the port must also write
+# the bits the x86 engine writes.  No model needed.
 .PHONY: check-a64 check-list
-check-a64: build/a64/run
+check-a64: build/a64/run q4asm
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
 	python3 tests/list_check.py build/a64/run
+	python3 tests/dequant_file_check.py build/a64/run
+	python3 tests/exp_check.py ./q4asm build/a64/run
 W ?=
 MODEL ?=
 MTP ?=
@@ -127,6 +130,13 @@ check-args: q4asm
 # T-LIST on files written by the test: the tensor table against gguf-py's (no model needed).
 check-list: q4asm
 	python3 tests/list_check.py ./q4asm
+# T-DEQUANT on a file written by the test (every element type, bit for bit against gguf-py)
+# and T-EXP (test-exp against NumPy).  No model needed.
+.PHONY: check-dequant check-exp
+check-dequant: q4asm
+	python3 tests/dequant_file_check.py ./q4asm
+check-exp: q4asm
+	python3 tests/exp_check.py ./q4asm
 # T-LORA: synthetic GGUF adapter checked against NumPy.
 .PHONY: check-lora
 check-lora: q4asm
@@ -141,7 +151,7 @@ check-kfile: q4asm
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-args check-gguf check-list check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-args check-gguf check-list check-dequant check-exp check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check

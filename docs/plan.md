@@ -6,7 +6,7 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 |---|---|---|---|
 | M1 | GGUF reader | T-LIST passes | Done |
 | M2 | Dequantizers for all eight tensor formats | T-DEQUANT passes | Done |
-| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; these two checkers not saved |
+| M3 | Core kernels | T-LINEAR and T-EXP pass from saved checkers | Kernels written; T-EXP has a saved checker since 2026-12-24 (`make check-exp`), T-LINEAR has none |
 | M4 | Forward pass for one token and for a batch, with state | Intermediate tensors and logits match llama.cpp within the recorded bounds | Done with the recorded deviation, accepted on 2026-12-08; batched, integer kernels, threads; independent review of the first version done 2026-12-07, findings handled or listed below |
 | M5 | Tokenizer, sampler, generation, chat endpoint | Text in, text out over HTTP | Done: T-TOK, T-CHAT and T-SRV pass; `q4asm serve` answers chat requests, streams, calls tools, reuses the cached prefix. Independent review 2026-12-07, findings handled or listed below |
 | M6 | Same quality as llama.cpp | Agreement with llama.cpp is as good as llama.cpp's agreement with itself | Measured on 2600 tokens, see below |
@@ -296,12 +296,12 @@ requests at a time.
 - `chat.s` was produced once from a text with shorthand for string literals
   (`build/gen/chat.in`); `chat.s` is the source now.
 
-- `make check` does not run T-LIST on the model's files, T-DEQUANT, T-LINEAR, T-EXP; the
-  T-LINEAR and T-EXP checkers are not saved. (T-LIST on files the test writes is in it
-  since 2026-12-24.)
+- `make check` does not run T-LIST and T-DEQUANT on the model's files, nor T-LINEAR, whose
+  checker is not saved. (Since 2026-12-24 it runs T-LIST and T-DEQUANT on files the tests
+  write, and T-EXP.)
 - An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
   state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
-  is done.
+  and A2 (dequantization, `expf`) are done.
 - `softplusf` and `sincos` (`src/math2.s`) are verified only through the forward pass, not
   by a unit check against an oracle.
 - Deviations from the rules at adoption:

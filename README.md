@@ -8,8 +8,8 @@
 > about speed and hardware is about the server `main` was written for.
 >
 > **Also here: the start of an AArch64 port** (`a64/`), begun on 2026-12-24 for an ARM
-> server. It reads model files and prints their tensor table; it does not run the model
-> yet. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
+> server. It reads model files, prints their tensor table, dequantizes every element type
+> and has the exponential; it does not run the model yet. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
 
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**

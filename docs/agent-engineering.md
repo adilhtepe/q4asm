@@ -76,9 +76,9 @@ q4asm itself.
 | Test ID | Checks | Oracle | State |
 |---|---|---|---|
 | T-LIST | `q4asm list` over both split files; and over two files the test writes (every element type, metadata of every value type, a second alignment) | gguf-py tensor table (`tests/list_ref.py`; `tests/list_check.py` for the written files) | The model's files: passed by hand, no saved command. The written files: `make check-list`, and `make check-a64` for the AArch64 port |
-| T-DEQUANT | One tensor per quantization type, bit for bit | gguf-py `dequantize` (`tests/dequant_check.py`) | Passed by hand |
+| T-DEQUANT | One tensor per quantization type, bit for bit: of the model's files, and of a file the test writes (all eight element types, random blocks, any finite scale) | gguf-py `dequantize` (`tests/dequant_check.py`; `tests/dequant_file_check.py` for the written file) | The model's files: passed by hand. The written file: `make check-dequant`, and `make check-a64` for the AArch64 port |
 | T-LINEAR | `q4asm test-linear` on selected tensors | NumPy product on gguf-py weights (on the branch `laptop` K tensors go through the integer kernels of `qdotf.s`, so their results are those of a quantized activation: T-KFILE checks them) | Passed once; checker not saved |
-| T-EXP | `q4asm test-exp` | NumPy `exp` | Passed once inside +-80; checker not saved |
+| T-EXP | `q4asm test-exp`: 18,001 values, each within 1.5e-7 of the exponential, relatively | NumPy `exp` in double precision, with the engine's two bounds on the argument (`tests/exp_check.py`) | `make check-exp`; `make check-a64` also asks the AArch64 port for the bits of the x86 engine |
 | T-FWD1 | One token: intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps (`build/ref1`) | `make check-fwd` |
 | T-FWD5 | Five tokens with the experts forced to llama.cpp's choice: the mapped vectors, state, logits | llama.cpp node dumps (`build/ref5`) | `make check-fwd` |
 | T-FWD5F | Five tokens, free expert choice: argmax of the logits | llama.cpp logits (`build/ref5`) | `make check-fwd` |
@@ -98,9 +98,9 @@ q4asm itself.
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-ARGS, T-GGUF, T-LIST on written files, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
+`make check` runs T-ARGS, T-GGUF, T-LIST and T-DEQUANT on written files, T-EXP, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST
-on the model's own files, T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
+and T-DEQUANT on the model's own files and T-LINEAR are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
 the context limit or anything sized by it changes.
 

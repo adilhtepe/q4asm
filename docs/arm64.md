@@ -6,8 +6,9 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestone A1 of eight.** The port reads model files and prints their tensor
-table (`q4asm-a64 list`). It does not run the model.
+**State: milestones A1 and A2 of eight.** The port reads model files, prints their
+tensor table (`q4asm-a64 list`), dequantizes every element type (`dequant`) and has the
+exponential (`test-exp`). It does not run the model.
 
 ## The machine it was begun for
 
@@ -70,6 +71,13 @@ the model at a useful speed only on an ARM machine with the memory for it.
   checks of the engine are the checks of the port. The one exception while the port is
   not whole: the usage text names what the build has, and anything it has not (a command,
   or an option before the command such as `-t`) ends with that text and exit status 1.
+- **Floats.** The vectors are 128 bits wide (`v0` to `v7` stand for `xmm0` to `xmm7`;
+  where `src/` uses the 256 bits of a `ymm` register, two of them). Every operation is
+  the one of `src/`, in its order, and none is fused into a multiply-add, although the
+  processor could: a fused one rounds once instead of twice and gives other bits. So a
+  value that is a number has the bits the x86 engine gives it (T-EXP asks for that). A
+  NaN that an operation makes has another sign bit than on x86; the weights of a model
+  make none.
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -88,8 +96,8 @@ it is. `build/a64/run` is the command the checks start.
 | | What | Files of `src/` (lines on `main` at `d279755`) | Checks | State |
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
-| A2 | Dequantization, `expf` and the vector functions; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53), `math2.s` (206), `vec.s` (247) | T-DEQUANT (bit for bit against gguf-py), T-EXP | Open |
-| A3 | Threads, products, the float kernel; `test-linear` | `thread.s` (850), `blas.s` (618), the float kernels of `qdot.s`, `lora.s` (889) | T-LINEAR, T-LORA | Open |
+| A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
+| A3 | Threads, products, the float kernel; `test-linear`. The functions built on `expf` and the vector functions, which no command of `src/` writes out: they need one, in both builds, before they can be checked | `thread.s` (850), `blas.s` (618), the float kernels of `qdot.s`, `lora.s` (889), `math2.s` (206), `vec.s` (247) | T-LINEAR, T-LORA; for `math2.s` and `vec.s` NumPy and the bits of the x86 engine | Open |
 | A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
@@ -124,5 +132,18 @@ assembled by GNU as 2.42:
   that wraps, T-GGUF fails one file; without the step to the next aligned offset, T-LIST
   and T-GGUF fail; with `general.alignment` not stored, or not set back to 32 for the
   next file, T-LIST fails.
+
+Milestone A2, the same day and place:
+
+- T-DEQUANT on a file written by the test (`tests/dequant_file_check.py`): a tensor of
+  each of the eight element types, 2,304 values of random blocks with any finite scale
+  (zero, negative and subnormal among them). `dequant` writes the bits gguf-py's
+  dequantizer gives, for the whole tensor and for a part; the x86 engine too.
+- T-EXP (`tests/exp_check.py`): the 18,001 values of `test-exp` are within 7.4e-8 of
+  NumPy's exponential (the limit is 1.5e-7), and they are the bits the x86 engine
+  writes.
+- They fail when a fault is put into `a64/`: the upper two bits of Q6_K from the wrong
+  place and the upper nibble of IQ4_NL shifted by 3 (T-DEQUANT, half of the values);
+  `expf` rounding its exponent down (T-EXP, the bound and the bits).
 
 Not checked: the binary on a processor. Everything above ran in an emulator.
