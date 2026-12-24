@@ -170,8 +170,9 @@ kept conversations stays valid. Another list can be made from other texts with
   without `Content-Length`), 413 (too large), 404.
 - A prompt that does not continue the previous one goes back to the last state checkpoint
   inside the common part (one every 256 tokens of a prompt and one at its end, the 16 most
-  recent are kept), else to the start. The same prompt again costs nothing.
-- Up to four conversations besides the current one are kept with all they have in the
+  recent are kept; 8 on the branch `laptop`), else to the start. The same prompt again
+  costs nothing.
+- Up to four conversations (two on the branch `laptop`) besides the current one are kept with all they have in the
   model ([D25](decisions.md#d25)): a prompt that continues one of them brings it back and
   processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB;
   leaving one of 65,000 tokens for another of that size takes less than half a second

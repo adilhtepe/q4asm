@@ -82,7 +82,8 @@ side_fn:    .skip 8                 # work the main thread does once it has hand
 # The cpu of every thread index, laptop (Core Ultra 5 225H: cpus 0-3 P-cores, 4-11 E-cores,
 # 12-13 low-power E-cores).  Under a long load of all cores this machine holds its P-cores
 # at 1.4 to 1.8 GHz while the E-cores stay at 4.3 GHz (measured 2026-12-11, profile
-# "balanced"), so the main thread (index 0) and the first threads run on E-cores.
+# "balanced").  Assembled with PIN_E_FIRST the main thread (index 0) and the first threads
+# run on E-cores, to measure what that is worth; as it is, thread i runs on cpu i.
 .if PIN_E_FIRST
 pin_cpu:    .byte 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 12, 13
 .else

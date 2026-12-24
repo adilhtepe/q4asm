@@ -17,7 +17,8 @@
 #
 # Conventions as in qdot.s: rbp = view, r12 = first row, r13 = end row; the kernels for
 # several activations also take r10 = pairs (32 bytes each: y, q, d, bs) and r11 = their
-# number (at most 32).  They may clobber every register except rbp, r13 and rsp.
+# number (at most 32).  The result of a row goes to y of the view (one activation) or of
+# every pair.  They may clobber every register except rbp, r13 and rsp.
 .include "defs.inc"
 
 .equ PF_K, 768                      # prefetch distance, bytes

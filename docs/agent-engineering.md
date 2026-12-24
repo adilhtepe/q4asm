@@ -75,7 +75,7 @@ q4asm itself.
 |---|---|---|---|
 | T-LIST | `q4asm list` over both split files | gguf-py tensor table (`tests/list_ref.py`) | Passed by hand; no saved command |
 | T-DEQUANT | One tensor per quantization type, bit for bit | gguf-py `dequantize` (`tests/dequant_check.py`) | Passed by hand |
-| T-LINEAR | `q4asm test-linear` on selected tensors | NumPy product on gguf-py weights | Passed once; checker not saved |
+| T-LINEAR | `q4asm test-linear` on selected tensors | NumPy product on gguf-py weights (on the branch `laptop` K tensors go through the integer kernels of `qdotf.s`, so their results are those of a quantized activation: T-KFILE checks them) | Passed once; checker not saved |
 | T-EXP | `q4asm test-exp` | NumPy `exp` | Passed once inside +-80; checker not saved |
 | T-FWD1 | One token: intermediate vectors of all 40 blocks and the logits | llama.cpp node dumps (`build/ref1`) | `make check-fwd` |
 | T-FWD5 | Five tokens with the experts forced to llama.cpp's choice: the mapped vectors, state, logits | llama.cpp node dumps (`build/ref5`) | `make check-fwd` |

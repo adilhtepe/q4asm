@@ -7,7 +7,9 @@ experts have. `q4asm test-linear` does not copy the weights, so the products run
 file's form. Every result is compared with a NumPy product of the weights as gguf-py
 dequantizes them and the activation quantized as act_q8k defines it (d = max|x| / 127
 per 256 values, q = round(x / d)); with `-b N` the results of one product with N
-activations must also equal those of N products with one activation bit for bit.
+activations must also equal those of N products with one activation bit for bit, the
+activations then differ in the scales of their blocks, and the engine must not say that
+the rows have no kernel for several activations.
 
 Usage: kfile_check.py <q4asm> [thread counts, default 1 2 4]
 """
@@ -62,10 +64,12 @@ def write(path, tensors):
     path.write_bytes(header + bytes(-len(header) % 32) + data)
 
 
-def activation(n_in, k):
-    """Activation k of test-linear, and the values the kernels multiply with."""
+def activation(n_in, k, single):
+    """Activation k of test-linear (`single`: the one of a call without -b, whose blocks all
+    have the scale 1 / 127), as the values the kernels multiply with."""
     i = np.arange(n_in, dtype=np.int64)
-    x = (((37 * i + 11 * k) % 101 - 50).astype(np.float32) / np.float32(50)).reshape(-1, 256)
+    below = np.float32(50) if single else (50 + 10 * ((i // 256 + 3 * k) % 7)).astype(np.float32)
+    x = (((37 * i + 11 * k) % 101 - 50).astype(np.float32) / below).reshape(-1, 256)
     top = np.abs(x).max(axis=1, keepdims=True)
     d = top / np.float32(127)
     inv = np.where(top > 0, np.float32(127) / np.where(top > 0, top, 1), 0).astype(np.float32)
@@ -77,7 +81,7 @@ def expected(weights, n_in, first, count, batch):
     w = weights[first:first + count].astype(np.float64)
     ref, bound = [], []
     for k in range(batch):
-        x = activation(n_in, k)
+        x = activation(n_in, k, batch == 1)
         ref.append(w @ x)
         bound.append(np.abs(w) @ np.abs(x))
     return np.concatenate(ref), np.concatenate(bound)
@@ -117,6 +121,9 @@ def main():
                             continue
                         got = np.frombuffer(run.stdout, dtype="<f4")
                         halves = 1 if batch == 1 else 2
+                        if run.stderr:      # the note of test-linear: no kernel for several activations
+                            print(f"T-KFILE: {label}: {run.stderr.decode(errors='replace').strip()}")
+                            failures += 1
                         if got.size != halves * batch * count:
                             print(f"T-KFILE: {label}: {got.size} values, expected {halves * batch * count}")
                             failures += 1

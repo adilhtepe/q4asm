@@ -107,7 +107,9 @@ Points worth knowing:
 - **Prefix reuse.** The token sequence and the model state of the last request are kept.
   A prompt that continues it processes only the new tokens. A prompt that shares only a
   part goes back to a state checkpoint inside the common part: one is saved every 256
-  tokens of a prompt and one at its end. Sixteen are kept: the most recent, the ends of
+  tokens of a prompt and one at its end. Sixteen are kept (on the branch `laptop` eight,
+  with the ends of four prompts, and two kept sequences where this page says four:
+  [machine.md](machine.md)): the most recent, the ends of
   the last six prompts (an agent framework may go back a few turns,
   [D52](decisions.md#d52)), and the others spread over the whole sequence, so that a new conversation that begins like an earlier
   long one (the same system prompt and tools) goes back to a checkpoint near the end of

@@ -69,6 +69,8 @@ f_50:       .float 50.0
 f_step:     .float 0.01
 f_m90:      .float -90.0
 e_notensor: .asciz "q4asm: no tensor of that name\n"
+s_nomulti:  .ascii "q4asm: these rows have no kernel for several activations\n"
+.equ s_nomulti_n, . - s_nomulti
 
 .bss
 .lcomm batch_ids, TMAX*4
@@ -1031,10 +1033,13 @@ read_text:
     jmp exit_ok
 
 # test-linear and test-linear-at with -b N, N > 1: the same rows against N activations,
-# activation k being x[i] = ((37 i + 11 k) mod 101 - 50) / 50.  First as one product with
-# N pairs (the kernels for several activations), then as N products of one pair.  Writes
-# the N results of the first, then the N of the second; a batch computes what a single
-# pass does, so the two halves must be the same bit for bit (T-KFILE).  r13 = the tensor.
+# activation k being x[i] = ((37 i + 11 k) mod 101 - 50) / (50 + 10 ((i / 256 + 3 k) mod 7)),
+# so that the blocks of 256 and the activations differ in their scales.  First as one
+# product with N pairs (the kernels for several activations), then as N products of one
+# pair.  Writes the N results of the first, then the N of the second; a batch computes
+# what a single pass does, so the two halves must be the same bit for bit (T-KFILE).
+# Where the type of the rows has no kernel for several activations, the first product is
+# N passes too, and a line on standard error says so.  r13 = the tensor.
 .Ltest_linear_b:
     mov rdi, [r13+T_DIMS]
     imul rdi, [rip+batch_n]
@@ -1054,7 +1059,17 @@ read_text:
     div rsi
     sub rdx, 50
     vcvtsi2ss xmm0, xmm0, rdx
-    vdivss xmm0, xmm0, [rip+f_50]
+    mov rax, rcx
+    shr rax, 8
+    lea rdx, [r12+r12*2]
+    add rax, rdx
+    xor edx, edx
+    mov esi, 7
+    div rsi
+    imul rdx, rdx, 10
+    add rdx, 50
+    vcvtsi2ss xmm1, xmm1, rdx
+    vdivss xmm0, xmm0, xmm1
     vmovss [rdi], xmm0
     add rdi, 4
     inc rcx
@@ -1069,7 +1084,14 @@ read_text:
     mov r15, rax                    # y: 2 N vectors
     mov rdi, r13
     call mv_begin
-    xor r12d, r12d
+    cmp qword ptr [rip+mv_kern_m], 0
+    jne 40f
+    mov eax, SYS_write
+    mov edi, 2
+    lea rsi, [rip+s_nomulti]
+    mov edx, s_nomulti_n
+    syscall
+40: xor r12d, r12d
 4:  mov rsi, [r13+T_DIMS]
     shl rsi, 2
     imul rsi, r12
