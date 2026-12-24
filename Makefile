@@ -33,11 +33,13 @@ build/a64/run: q4asm-a64
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list`; T-LIST
 # and T-DEQUANT on files written by the tests; T-EXP, T-MATH and T-LINEAR (its float
 # types), where the port must also write the bits the x86 engine writes; T-POOL, the
-# thread pool against itself; and T-LORA (beside the x86 engine: its bits too).  On an x86-64 machine the x86 engine is built and run
-# beside the port; on an AArch64 machine it cannot be, and the checksums below stand for
-# its output (of 2026-12-24: when src/math.s, src/math2.s, src/vec.s, the float kernel or
-# the commands change what they write, they change too; `LINEAR_BITS=1 python3
-# tests/linear_check.py ./q4asm` prints the third).  No model needed.
+# thread pool against itself; and T-LORA.  On an x86-64 machine the x86 engine is built
+# and run beside the port; on an AArch64 machine it cannot be, and the checksums below
+# stand for its output in T-EXP, T-MATH and T-LINEAR (of 2026-12-24: when src/math.s,
+# src/math2.s, src/vec.s, the float kernel or the commands change what they write, they
+# change too; `LINEAR_BITS=1 python3 tests/linear_check.py ./q4asm` prints the third).
+# T-LORA has no checksum: on an AArch64 machine it compares with NumPy only, and with the
+# x86 engine's bits only where that engine runs.  No model needed.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d

@@ -60,6 +60,13 @@ def activation(n):
     return ((37 * np.arange(n) % 101 - 50) / 50).astype(np.float32)
 
 
+def activations(n, batch):
+    """The activations of `-b <batch> test-linear` (.Ltest_linear_b of main.s)."""
+    i = np.arange(n, dtype=np.int64)
+    return [((37 * i + 11 * k) % 101 - 50).astype(np.float32)
+            / (50 + 10 * ((i // 256 + 3 * k) % 7)).astype(np.float32) for k in range(batch)]
+
+
 def close(actual, expected):
     np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-5)
 
@@ -121,7 +128,23 @@ def main():
             assert run(binary, base, zero, command).tobytes() == plain.tobytes()
             gguf(adapter, pair(name, a, b[:-1]), meta)
             reject(binary, base, opt, command)
-        print("T-LORA dense: native F16/F32/BF16, odd ranks, negative/zero scales and stacking")
+        # Several activations in one product: every pair has its own projection, and the
+        # batch must be the single products bit for bit (the command writes both).
+        a = rng.normal(size=(3, 64)).astype(np.float16)
+        b = rng.normal(size=(64, 3)).astype(np.float16)
+        gguf(adapter, pair(name, a, b), meta)
+        gguf(second, pair(name, a2, b2), meta)
+        both = opt + ["--lora-scaled", str(second), "-0.25"]
+        for batch in (2, 3, 5):
+            xs = activations(64, batch)
+            expected = np.concatenate([w @ x + (16 / 3) * (floats(b) @ (floats(a) @ x))
+                                       - 0.25 * (16 / 5) * (b2 @ (a2 @ x)) for x in xs])
+            actual = run(binary, base, ["-b", str(batch)] + both, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
+        print("T-LORA dense: native F16/F32/BF16, odd ranks, negative/zero scales and stacking;"
+              " batches of 2, 3 and 5 activations as single products")
 
         # 3-D MoE: another expert and an interior row segment.
         name = "blk.0.ffn_down_exps.weight"
@@ -135,6 +158,13 @@ def main():
             plain = run(binary, base, [], command)
             delta = (16 / 5) * (floats(b[expert, 3:14]) @ (floats(a[expert]) @ x))
             close(run(binary, base, opt, command), plain + delta)
+            expected = np.concatenate([w[expert, 3:14] @ x3
+                                       + (16 / 5) * (floats(b[expert, 3:14]) @ (floats(a[expert]) @ x3))
+                                       for x3 in activations(64, 3)])
+            actual = run(binary, base, ["-b", "3"] + opt, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
         gguf(adapter, pair(name, a[:2], b[:2]), meta)
         reject(binary, base, opt, command)
         print("T-LORA MoE: all three expert offsets and partial rows match NumPy")

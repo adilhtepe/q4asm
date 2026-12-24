@@ -270,12 +270,25 @@ Milestone A3 (c), the same day and place:
   five adapters that must be refused. Every result of the port is NumPy's within the
   test's bound, and it is the result of the x86 engine bit for bit (the base matrices of
   the test are F32, which both builds multiply through the float kernel).
+- Products of 2, 3 and 5 activations with two adapters on the matrix, and of 3 with one
+  on a part of a stack: added to the test after an independent review showed that it
+  ran no product of several activations, so that a fault in the projection of any
+  activation but the first passed it. Each is NumPy's result and, bit for bit, the
+  single products.
 - It fails on faults put into `a64/lora.s`: two sums of the F16 dot product added in the
-  other order (only the comparison of the bits sees it), every matrix of a stack
-  projected with the first one's A, alpha / rank not applied.
+  other order (seen by the test's comparisons of bits, with NumPy it is within the
+  bound), every matrix of a stack projected with the first one's A, alpha / rank not
+  applied, every activation projected into the buffer of the first (seen only since the
+  products of several activations are in the test).
+- The review ran both builds on about 15,000 adapters and command lines it generated
+  (valid and invalid files, scale texts, 1 to 16 threads, 1 to 5 activations): the same
+  status, messages and bits, except the sign of a NaN (see above).
 - Nine command lines with `--lora` and `--lora-scaled` that are incomplete, not numbers,
-  not finite, or one adapter too many: the status and message of the x86 engine.
+  not finite, or one adapter too many: the status of the x86 engine, and for the last
+  its message; the others end with the usage text, which is the port's own.
 - On an AArch64 machine T-LORA runs against NumPy only: its matrices come from NumPy's
-  random numbers, so no checksum of the x86 engine's output is recorded for it.
+  random numbers, so no checksum of the x86 engine's output is recorded for it. There a
+  fused multiply-add outside the dot product would pass it (the review put one into
+  `lora_after`: it fails beside the x86 engine and passes alone).
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

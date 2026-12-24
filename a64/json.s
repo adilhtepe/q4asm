@@ -27,7 +27,7 @@ js_ws:
 3:  ret
 
 # Number at rsi -> d0 (double); 0 when there are no digits.  Clobbers rax, rcx, rdx, rsi,
-# r8, d1, d2, d3, t0.
+# r8, d1, d2, d3, t0, t1.
 js_num:
     movi d0, #0
     mov edx, #0                     // negative
