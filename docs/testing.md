@@ -89,6 +89,7 @@ Run by hand, not part of `make check`:
 
 | Test | What it proves |
 |---|---|
+| T-MACEMU, T-MACHO, T-MAC | This branch: the macOS build run on Linux with a stand-in for the macOS kernel, the form of the Mach-O file, and the run on the MacBook itself (not done yet), see [machine.md](machine.md#what-is-verified) |
 | T-LIST, T-DEQUANT | The tensor table and one tensor per weight format, bit for bit, against gguf-py |
 | T-PPL | Perplexity and agreement on a 2600-token text against llama.cpp with two batch sizes (`tests/nll_check.py`; it writes a 2.6 GB dump) |
 | T-CTX | A conversation beyond 98,304 tokens, the limit before [D82](decisions.md#d82) (`make check-ctx`, `tests/ctx_check.py`, about 25 minutes): the project's documents, about 111,000 tokens, with a code word in the first lines and one behind position 98,304; the answer names both; the server, ended and started again without drafts, takes the prompt from the file of kept conversations and gives the same answer; a prompt beyond 131,072 tokens is refused with status 400 |

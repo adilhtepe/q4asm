@@ -1,6 +1,15 @@
 # Shared constants. Included by every source file.
 .intel_syntax noprefix
 
+# MACOS (the macOS build, see macos.s): the engine keeps its Linux system calls, and the
+# instruction becomes a call of the layer that makes the macOS call for it.  The layer
+# keeps every register a Linux system call keeps (all but rax, rcx and r11).
+.ifdef MACOS
+.macro syscall
+    call os_call
+.endm
+.endif
+
 .equ SYS_write, 1
 .equ SYS_open, 2
 .equ SYS_fstat, 5

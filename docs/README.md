@@ -18,6 +18,7 @@ Start with the [README](../README.md) of the repository. From there:
 |---|---|
 | [usage.md](usage.md) | Building, the server and its routes, options, commands, limits |
 | [../deploy/q4asm.service](../deploy/q4asm.service) | A systemd user unit |
+| [machine.md](machine.md) | The MacBook Pro of this branch: what follows from its system, processor and memory, how the build is made and started, what is verified and what is not |
 
 ## The record
 

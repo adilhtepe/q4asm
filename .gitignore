@@ -1,3 +1,6 @@
 build/
 q4asm
+q4asm-macos
+q4asm-macemu
 snapshots/
+local.mk
