@@ -6,14 +6,14 @@ file by file and routine by routine. It was begun on 2026-12-24 for one ARM serv
 page is its plan and its record. It owns the milestones of the port (A1 to A8) as
 [plan.md](plan.md) owns those of the engine.
 
-**State: milestones A1 to A3 of eight, and part (a) of A4.** The port reads model files,
-prints their tensor table (`q4asm-a64 list`), dequantizes every element type
+**State: milestones A1 to A3 and A5 of eight, and part (a) of A4.** The port reads model
+files, prints their tensor table (`q4asm-a64 list`), dequantizes every element type
 (`dequant`), has the exponential and the functions and vector helpers built on it
 (`test-exp`, `test-math`), a thread pool, the product of a matrix with a vector
 (`test-linear`) through the float kernel and through integer kernels for Q8_0, Q4_K,
-Q5_K and Q6_K rows as the model file holds them, and LoRA adapters (`--lora`,
-`--lora-scaled`, `test-lookup`). It has no kernels for the private forms that
-`model_localize` writes, and does not run the model.
+Q5_K and Q6_K rows as the model file holds them, LoRA adapters (`--lora`,
+`--lora-scaled`, `test-lookup`) and the tokenizer (`tokenize`). It has no kernels for
+the private forms that `model_localize` writes, and does not run the model.
 
 ## The machine it was begun for
 
@@ -135,8 +135,8 @@ it is. `build/a64/run` is the command the checks start. The sources are assemble
 ARMv8.2 with the dot product (`-march=armv8.2-a+dotprod`): the thread pool of A3 (b)
 uses the atomic instructions of ARMv8.1, the integer kernels of A4 `sdot`.
 
-Where the port must write the bits of the x86 engine (T-EXP, T-MATH, T-LINEAR, T-KFILE,
-T-LORA), `make check-a64`
+Where the port must write what the x86 engine writes (T-EXP, T-MATH, T-LINEAR, T-KFILE,
+T-LORA, T-TOKFILE), `make check-a64`
 on an x86-64 machine builds that engine and runs it beside the port. On an AArch64
 machine it cannot be built, and the checksums of its output that the Makefile records
 stand for it.
@@ -149,7 +149,7 @@ stand for it.
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A4 | (a) Quantizing an activation, the kernel for Q8_0 rows, the kernels for Q4_K, Q5_K and Q6_K rows in the form of the model file, the kernels for several activations, with `sdot`. (b) The private forms that `model_localize` writes (the K blocks with interleaved weights, the rearranged Q8_0 rows, the 6, 5 and 4-bit rows) and their kernels | (a) `act_q8`, `act_q8k`, `kern_q8`, `kern_float_m` and the path of `mv_rows` for several activations of `qdot.s`; `qdotf.s` (724; not line by line, see above). (b) the rest of `qdot.s` (3,275 in all) | (a) T-KFILE, with Q8_0 rows since this milestone: NumPy, a batch against single products, and the bits of the x86 engine. (b) the same on rows the port has localized | (a) **Done 2026-12-24**, under emulation. (b) Open: it needs `model_localize` (A6), which writes those forms |
-| A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
+| A5 | The tokenizer; `tokenize` | `tok.s` (870); `unitab.inc` is used as it is in `src/` (data only) | T-TOKFILE, a check on a vocabulary the test writes, against a tokenizer in Python and the ids of the x86 engine; the three tokenizer files of T-GGUF. T-TOK (llama.cpp, the model's vocabulary) needs the model | **Done 2026-12-24**, under emulation; T-TOK not run |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
 | A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
 | A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), `main.s` (1,378; its entry is in A1) | T-CHAT, T-SRV, T-AGAIN | Open |
@@ -172,7 +172,8 @@ time).
 assembled by GNU as 2.42:
 
 - T-GGUF, the 24 of its 29 files that are read with `list`: each stopped with its message
-  and exit status 1, the valid one listed. The other five need `tokenize` and `fwd`.
+  and exit status 1, the valid one listed. The other five need `tokenize` and `fwd`
+  (three of them run since A5).
 - T-LIST on two files written by the test (`tests/list_check.py`): ten tensors of every
   element type a file may hold, metadata of every value type with arrays, the first file
   with `general.alignment` 64 and the second without, both with headers that end where
@@ -371,5 +372,43 @@ Milestone A4 (a), the same day and place:
   `make check-a64`; a saved check needs a command that reads an activation from a file,
   in both builds); a product of several segments (as before); rows of more than 1,024
   elements; a Q8_0 product for a block quantized to -128, where the builds differ.
+
+Milestone A5, the same day and place:
+
+- T-TOKFILE (`tests/tokfile_check.py`, new, for both builds; `make check-tokfile` runs
+  it for the x86 engine in `make check`). It writes a file that holds only a tokenizer:
+  the bytes in the byte-to-character encoding of the model's vocabulary, in a shuffled
+  order and without two of them; the tokens of 400 merges it learns from a fixed text,
+  without every seventh; whole words; a repeated token; a token of characters the
+  encoding does not use; two tokens and two merges chosen so that they share a slot of
+  the engine's hash tables; characters of two, three and four bytes of every class with
+  a blank or a letter beside them as tokens; a merge list with a line that is no merge
+  and a merge listed twice. 42 texts: those of T-TOK (contractions, white space, code,
+  numbers, CJK, emoji, combining marks, long pieces without a break, pieces longer than
+  the 65,536 symbols of the merge table) and two of malformed UTF-8.
+- 32 of the texts are also tokenized by a tokenizer in Python that is written from the
+  expression of the pre-tokenizer and the definition of byte-level BPE, not from the
+  engine's code; both builds give its ids. The other ten (a piece too long for that
+  slow definition, or malformed UTF-8) are compared between the builds: the same ids.
+  The character classes are those of `src/unitab.inc`; for the characters of the texts
+  they agree with the Unicode database of Python.
+- The checksum of the x86 engine's output is recorded for an AArch64 machine.
+- T-GGUF's three tokenizer files (too many tokens, tokens past the byte pool, too many
+  merges) now run for the port: 27 of 29, each with its message and status 1. The other
+  two need `fwd`.
+- T-TOKFILE fails on faults put into `a64/tok.s`, run for the port alone with the
+  checksum: `'ll` taken as two bytes; characters of two, three and four bytes decoded
+  wrongly; the lowest rank searched in half of the vector; byte 173 of the encoding;
+  white space before a word as one piece; the new ranks after a pass only where the
+  left symbol is new; the class search without its upper half; a lookup of a token or
+  of a merge that gives up at an entry of another; a token or a merge stored over
+  another; a letter after a mark not taken into its word. Four other changes pass
+  because they change nothing that is written: a three-byte mask that keeps the same
+  bits, marks of unchanged symbols left set (more pairs are ranked again, to the same
+  ranks), the rest of an over-long piece started as a new piece, and a comparison of
+  lengths that only decides between two entries of equal left part in one slot.
+- **Not checked:** T-TOK, the tokenizer against llama.cpp on the vocabulary of the model
+  (it needs the model and a llama.cpp tree); a vocabulary of the model's size (the
+  written one has about 700 tokens); a text that fills the 1,048,576 ids of `tokenize`.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

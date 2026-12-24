@@ -6,6 +6,7 @@
 #   q4asm test-linear <tensor> <files...>     write W x as raw f32, x[i] = ((37 i) mod 101 - 50) / 50
 #   q4asm test-linear-at <tensor> <first> <count> <files...>   the same for rows first .. first + count - 1
 #   q4asm test-lookup <tensor> <row> <files...>   a dequantized row of a lookup table, with its adapters
+#   q4asm tokenize <text> <files...>          the token ids of a text
 #   q4asm test-pool                           the thread pool against itself (a64/pooltest.s; not in src/)
 # Options before the command, in this order: -t <threads> (1 to 64; 2 if not given, the
 # cores of the machine the port was begun for), -b <activations of test-linear> (1 to 128),
@@ -25,6 +26,7 @@ s_usage:    .ascii "usage: q4asm [-t <threads>] [-b <activations>] [--lora <adap
             .ascii "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-lookup <tensor> <row> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm [--lora-scaled <adapter.gguf> <scale>] <command>\n"
+            .ascii "       q4asm tokenize <text> <model.gguf> [<second split file>]\n"
             .asciz "       q4asm test-pool\n"
 s_list:     .asciz "list"
 s_dequant:  .asciz "dequant"
@@ -33,6 +35,7 @@ s_tmath:    .asciz "test-math"
 s_tlinear:  .asciz "test-linear"
 s_tpool:    .asciz "test-pool"
 s_tlookup:  .asciz "test-lookup"
+s_tokenize: .asciz "tokenize"
 s_lora:     .asciz "--lora"
 s_lora_scaled: .asciz "--lora-scaled"
 s_tlinear_at: .asciz "test-linear-at"
@@ -166,6 +169,10 @@ _start:
     LA rdi, s_tlookup
     bl str_eq
     b.eq .Lcmd_tlookup
+    ldr rsi, [rbp, #8]
+    LA rdi, s_tokenize
+    bl str_eq
+    b.eq .Lcmd_tokenize
 .Lusage:
     LA rsi, s_usage
     b die
@@ -530,6 +537,39 @@ tm_copy:                            // x to where the results go
     mul rdx, rbp, rbx
     lsl rdx, rdx, #3
     bl write_all
+    b exit_ok
+
+# tokenize <text> <files...>: print the token ids.
+.Lcmd_tokenize:
+    cmp rbx, #4
+    b.lo .Lusage
+    mov r12, #3
+    bl load_files
+    bl tok_init
+    mov rdi, #4 << 20
+    bl alloc
+    mov r13, rax
+    ldr rsi, [rbp, #16]
+    mov rdx, #0
+1:  ldrb t0w, [rsi, rdx]
+    cbz t0w, 2f
+    add rdx, rdx, #1
+    b 1b
+2:  mov rdi, r13
+    mov rcx, #1 << 20
+    bl tok_encode
+    mov r14, rax
+    mov r12, #0
+3:  cmp r12, r14
+    b.hs 4f
+    ldr eax, [r13, r12, lsl #2]
+    bl out_u64
+    mov eax, #' '
+    bl out_char
+    add r12, r12, #1
+    b 3b
+4:  mov eax, #10
+    bl out_char
     b exit_ok
 
 # test-lookup <tensor> <row> <files...>: dequantized embedding plus LoRA.

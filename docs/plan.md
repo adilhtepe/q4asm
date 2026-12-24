@@ -301,8 +301,8 @@ requests at a time.
 - An AArch64 port was begun on 2026-12-24 (`a64/`). Its milestones A1 to A8 and their
   state are in [arm64.md](arm64.md), not in the table above; A1 (the GGUF reader, `list`)
   A2 (dequantization, `expf`) and A3 (the vector functions, the thread pool, products
-  through the float kernel, adapters) are done, and of A4 the integer kernels for rows
-  in the form of the model file.
+  through the float kernel, adapters) are done, of A4 the integer kernels for rows in
+  the form of the model file, and A5 (the tokenizer).
 - `softplusf`, `sincos` and the other functions of `src/math2.s` and `src/vec.s` have a unit
   check against an oracle since 2026-12-24: T-MATH (`q4asm test-math`, `make check-math`).
 - Deviations from the rules at adoption:

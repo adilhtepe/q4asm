@@ -86,6 +86,7 @@ q4asm itself.
 | T-FWD5F | Five tokens, free expert choice: argmax of the logits | llama.cpp logits (`build/ref5`) | `make check-fwd` |
 | T-FWD5B | As T-FWD5, the five tokens in one batch | llama.cpp node dumps (`build/ref5`) | `make check-fwd` |
 | T-TOK | Tokenizer on 32 texts (Turkish, code, white space, numbers, CJK, emoji, long pieces without a break) | llama.cpp tokenizer (`build/ref ... tokens`) | `make check-tok` |
+| T-TOKFILE | Tokenizer on a vocabulary the test writes (bytes, learned merges, whole words, tokens and merges that share a hash slot, characters of every class and length) and 42 texts, among them malformed UTF-8 and pieces longer than the merge table | A tokenizer in Python written from the pre-tokenizer's expression and the definition of BPE (`tests/tokfile_check.py`); for the texts it is too slow for, and for malformed ones, the other build's ids | `make check-tokfile`; `make check-a64` runs it for the AArch64 port beside the x86 engine (on an AArch64 machine: against the recorded checksum of its output) |
 | T-CHAT | `q4asm render`: the prompt of 33 requests, some in three JSON spellings; `q4asm toolcall`: which of 60 parameter values become JSON | The chat template of the model file rendered by jinja2; hand-written expectations from llama.cpp's rule ([D11](decisions.md#d11)) | `make check-chat` |
 | T-SPEC | Greedy generation with 1, 2, 3 and 4 drafts per round, with `-s auto` and with `-s gain` against none, seven prompts, one beyond 2051 tokens: tokens, logits of a later position, pooled keys | q4asm without drafts (which T-FWD* tie to llama.cpp) | `make check-spec` |
 | T-BATCH | The logits of 48 tokens run one at a time, 5 at a time and 16 at a time are the same bit for bit (kernels for several activations, state sets) | q4asm one token at a time (which T-FWD* tie to llama.cpp) | `make check-batch` |
@@ -100,7 +101,7 @@ q4asm itself.
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-ARGS, T-GGUF, T-LIST, T-DEQUANT and T-LINEAR on written files, T-EXP, T-MATH, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
+`make check` runs T-ARGS, T-GGUF, T-LIST, T-DEQUANT and T-LINEAR on written files, T-EXP, T-MATH, T-LORA, T-KFILE, T-TOKFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST
 T-DEQUANT and T-LINEAR on the model's own files are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when

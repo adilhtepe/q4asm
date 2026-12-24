@@ -24,21 +24,22 @@ A64SRC := $(wildcard a64/*.s)
 A64OBJ := $(A64SRC:a64/%.s=build/a64/%.o)
 q4asm-a64: $(A64OBJ)
 	$(A64LD) -static -o $@ $(A64OBJ)
-build/a64/%.o: a64/%.s a64/defs.inc
+build/a64/%.o: a64/%.s a64/defs.inc src/unitab.inc
 	@mkdir -p build/a64
-	$(A64AS) -march=armv8.2-a+dotprod -I a64 -o $@ $<
+	$(A64AS) -march=armv8.2-a+dotprod -I a64 -I src -o $@ $<
 build/a64/run: q4asm-a64
 	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
 	chmod +x $@
-# The checks of the port, as far as it goes: T-GGUF for the files read with `list`; T-LIST
-# and T-DEQUANT on files written by the tests; T-EXP, T-MATH, T-LINEAR and T-KFILE, where
-# the port must also write the bits the x86 engine writes; T-POOL, the thread pool against
-# itself; and T-LORA.  On an x86-64 machine the x86 engine is built and run beside the
-# port; on an AArch64 machine it cannot be, and the checksums below stand for its output
-# in T-EXP, T-MATH, T-LINEAR and T-KFILE (of 2026-12-24: when src/math.s, src/math2.s,
-# src/vec.s, the kernels or the commands change what they write, they change too;
-# `LINEAR_BITS=1 python3 tests/linear_check.py ./q4asm` and `KFILE_BITS=1 python3
-# tests/kfile_check.py ./q4asm` print the last two).  T-LORA has no checksum: on an
+# The checks of the port, as far as it goes: T-GGUF for the files read with `list` and
+# `tokenize`; T-LIST and T-DEQUANT on files written by the tests; T-EXP, T-MATH, T-LINEAR,
+# T-KFILE and T-TOKFILE, where the port must also write what the x86 engine writes; T-POOL,
+# the thread pool against itself; and T-LORA.  On an x86-64 machine the x86 engine is built
+# and run beside the port; on an AArch64 machine it cannot be, and the checksums below
+# stand for its output in T-EXP, T-MATH, T-LINEAR, T-KFILE and T-TOKFILE (of 2026-12-24:
+# when src/math.s, src/math2.s, src/vec.s, the kernels, the tokenizer or the commands
+# change what they write, they change too; `LINEAR_BITS=1 python3 tests/linear_check.py
+# ./q4asm`, `KFILE_BITS=1 python3 tests/kfile_check.py ./q4asm` and `TOKFILE_BITS=1 python3
+# tests/tokfile_check.py ./q4asm` print the last three).  T-LORA has no checksum: on an
 # AArch64 machine it compares with NumPy only, and with the x86 engine's bits only where
 # that engine runs.  No model needed.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
@@ -46,9 +47,10 @@ A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
 A64_LINEAR_BITS := 6613ffba47257766356c7d8c86b2ab1ab1c66e05c730cbb30fb8a1cba0c34d76
 A64_KFILE_BITS := 3b9c3fd6e4d1f7abedc4ddffc578372a88ed3f97c236672dbfeee9958975c3ee
+A64_TOKFILE_BITS := cba57f0f04e94624fb21cab6f605dbe2ae1f670753206eaf810e1e2f6e19d43d
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
-	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
+	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list,tokenize
 	python3 tests/list_check.py build/a64/run
 	python3 tests/dequant_file_check.py build/a64/run
 	python3 tests/exp_check.py --bits $(A64_EXP_BITS) $(A64_X86) build/a64/run
@@ -57,6 +59,7 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/kfile_check.py --bits $(A64_KFILE_BITS) $(A64_X86) build/a64/run
 	python3 tests/pool_check.py build/a64/run
 	python3 tests/lora_check.py $(A64_X86) build/a64/run
+	python3 tests/tokfile_check.py --bits $(A64_TOKFILE_BITS) $(A64_X86) build/a64/run
 W ?=
 MODEL ?=
 MTP ?=
@@ -172,11 +175,16 @@ check-lora: q4asm
 .PHONY: check-kfile
 check-kfile: q4asm
 	python3 tests/kfile_check.py ./q4asm
+# T-TOKFILE: the tokenizer on a vocabulary the test writes, against a tokenizer in Python
+# (T-TOK is the check against llama.cpp on the model's vocabulary).  No model needed.
+.PHONY: check-tokfile
+check-tokfile: q4asm
+	python3 tests/tokfile_check.py ./q4asm
 # T-CTX: a conversation beyond 98,304 tokens, the limit before D82.  About 25 minutes, so
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check
