@@ -549,7 +549,8 @@ Since the merge into `main` (2026-12-24, [D89](decisions.md#d89)), on the laptop
 - The port was written beside an x86 engine whose kernels for K rows in the file's form
   were `src/qdotf.s`. `main` has others for the same rows, `src/kfile.inc`, assembled
   for AVX, AVX2 and AVX-VNNI, and the file of the branch is not on `main`. T-KFILE now
-  runs the x86 engine with the rows left in the file and each of the three, and for the
+  runs the x86 engine with the weights in the file's form (`Q4ASM_MEM=file`: the stacks
+  stay in the mapped file, the K matrices are copied as they are) and each of the three, and for the
   Q8_0 rows also as it is: 1,257 products of the x86 engine and 402 of the port. A
   product of K rows has the same bits in its four runs (the three levels and the port),
   one of unplaced Q8_0 rows in its two, and the checksum recorded on the branch

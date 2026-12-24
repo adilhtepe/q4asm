@@ -3144,7 +3144,7 @@ with the usage text instead of a fault.
 
 | Check | New on `main` | Needs |
 |---|---|---|
-| T-ARGS | 55 command lines: 38 without a command or without the value of an option, which must end with the whole usage text, and 17 complete ones, which must run | nothing |
+| T-ARGS | 55 command lines: 38 that name no command, stop where a value should follow or name a command that does not exist or lacks its file, which must end with the whole usage text, and 17 complete ones, which must run | nothing |
 | T-LIST, T-DEQUANT, T-LINEAR on files the tests write | the tensor table, every element type, the float kernel | gguf-py |
 | T-EXP, T-MATH | the exponential, and the functions and vector helpers built on it | NumPy |
 | T-KFILE | the integer kernels for rows in the file's form, one activation and several | gguf-py |
@@ -3153,7 +3153,8 @@ with the usage text instead of a fault.
 
 **T-KFILE and the kernels of `main`.** The check was written for `src/qdotf.s`. It now
 asks the x86 engine which levels its processor has, and runs it with the weights in
-the file's form (a stack stays in the mapped file, a matrix is copied as it is) and the
+the file's form (a stack stays in the mapped file, a K matrix is copied as it is, and a Q8_0 matrix
+of whole blocks of 256 is rewritten in the form its kernel reads) and the
 kernels of each (`Q4ASM_ISA`, `Q4ASM_MEM=file`, `Q4ASM_TEST=localize`).
 On the laptop: 1,257 products, each equal to NumPy within 2e-5 of the sum of the
 magnitudes, a batch of up to 40 activations equal to single products bit for bit, and
@@ -3196,9 +3197,13 @@ built the commits before it. The kernels were last measured at `74a29ad`
 that both builds have, five kept their place and two moved by a multiple of 256 bytes;
 `kern_q8r` moved by 3,850 bytes, `fwd_batch` by 3,864. No entry here records a
 measurement of that commit. D87 showed that nothing moved against `d279755`, and this
-entry that everything moved by whole pages against it: both are true, and neither says
-that the kernels lie where they were measured. The padding is kept all the same, since
-it adds no second unknown to the first. What follows from it is in "Not done".
+entry that everything outside `src/main.s` kept its place or moved by whole pages
+against it: both are true, and neither says that the kernels lie where they were
+measured. The padding is kept all the same: it keeps what lies behind `src/main.s` at
+its place within a page, which is the most that can be kept when a file in the middle
+grows. Whether that is worth anything is for the measurement in "Not done". The
+comments at the other `.skip` of `src/` still say "from where it was measured"; they
+say what each padding was put there for, and are left as they are.
 
 **Verified on the laptop**, with the build before the merge (`8646976`) beside the merged
 one: the logits of 48 tokens, 16 a batch, are the same 47.7 MB; `gen 48` ends in the
@@ -3206,7 +3211,9 @@ same state. T-ISA, T-CHAT, T-TWO (3 of 3), T-BATCH but for its step with `-P` (w
 needs 11 GiB more than is free here), `q4asm-macemu` with the same logits as the Linux
 build, and the eleven checks that need no model pass. `make check-a64` passes with the
 x86 engine of `main` beside the port, as the branch's own tree does on the same machine.
-T-SPEC: 75 cases, 0 failed. T-ARGS fails on the build before the merge (17 of 55).
+T-SPEC: 75 cases, 0 failed. On the build before the merge 10 of the 55 lines of T-ARGS
+end with a signal, which is the fault that was corrected (the check as it now is fails
+38 there, 28 of them only for the line of `test-math` that the old usage text lacks).
 
 Single products (`bench-mv`), the two builds in turn, ten rounds, Mcycles of the
 product's jobs per MB of weights, median (least to most): no difference beyond the
@@ -3241,10 +3248,17 @@ lines, what `test-linear` does not reach), counts in this entry that did not hol
 checks for nine, 232 symbols for 231 and `_start`, "five runs" of products that have
 four), and tables of [testing.md](testing.md), [plan.md](plan.md) and
 agent-engineering.md that the merge had not brought up to date. All are corrected. Two
-of its points changed files: the usage text is written in two pieces and no check
+of its points changed what is checked: the usage text is written in two pieces and no check
 looked at the second, so T-ARGS now asks for the last line too; and nothing stopped a
 later change of `src/main.s` from breaking the padding, as `d279755` broke the 18
-bytes, so the Makefile now does.
+bytes, so the Makefile now does, for the code and the constants of that file. A file
+added before it in the link, as `src/lora.s` was, or code added to another file, it
+does not see.
+
+A third reader then checked the corrections, after the merge was committed. It
+confirmed the numbers above from builds of its own and found five statements that were
+still inexact, among them the count of T-ARGS on the old build and the form of placed
+Q8_0 rows; they are corrected in the commit after the merge.
 
 **Not done.** T-SRV and T-AGAIN with this build, anywhere. `make check` on the server and a measurement there, against the build of
 `74a29ad`: that is the comparison which says what `d279755`, D87 and this entry cost or

@@ -2,7 +2,8 @@
 """T-ARGS: command lines that name no command, or stop where a value should follow.
 
 Every such line must end with the whole usage text on standard error (its first and its
-last line are looked for) and exit status 1, never with a signal: an option that is the last word of the line has nothing after it to read.
+last line are looked for) and exit status 1, never with a signal: an option that is the
+last word of the line has nothing after it to read.
 Lines that are complete must still run their command (`test-exp`: exit status 0 and the
 size of its output; what an option does is not checked here). No model needed.
 

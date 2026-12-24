@@ -9,8 +9,8 @@ INC := $(wildcard src/*.inc)
 # after them under C.  The two orders give programs that differ in where the code of
 # those four files lies and, by 16 bytes, where 110 constants lie; no other code moves.
 LDFLAGS := -static -e env_start
-# src/main.s lies in the middle of the link: its code and its constants are padded to
-# whole pages, so that what lies behind it keeps its place within a page (D89).  A change
+# src/main.s lies in the middle of the link: its code and its constants are padded so
+# that each grew by a whole page, and what lies behind it keeps its place within a page (D89).  A change
 # of their size stops the build here; the two .skip of src/main.s are what to change.
 MAIN_SIZES := 9258 5195
 q4asm: $(OBJ)
