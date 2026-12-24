@@ -1,0 +1,124 @@
+# The AArch64 port
+
+The engine is x86-64 assembly ([R1](standards.md#r1)) and no line of it assembles for
+another processor. `a64/` is the same program written again for AArch64 (ARMv8.2, GNU as),
+file by file and routine by routine. It was begun on 2026-12-24 for one ARM server; this
+page is its plan and its record. It owns the milestones of the port (A1 to A8) as
+[plan.md](plan.md) owns those of the engine.
+
+**State: milestone A1 of eight.** The port reads model files and prints their tensor
+table (`q4asm-a64 list`). It does not run the model.
+
+## The machine it was begun for
+
+As the system reported it on 2026-12-24 (`lscpu`, `/proc/meminfo`). Names and addresses
+are deliberately not here.
+
+| | |
+|---|---|
+| Processor | ARM Neoverse-N1, stepping r3p1 |
+| Cores | 2, one hardware thread each, one memory node (a virtual machine at a cloud provider) |
+| Memory | 11.6 GiB, no swap. On that day 9.4 GiB of it were held by other programs of the machine and 1.2 GiB were available |
+| Disk | 193 GB, 177 GB free |
+| System | Ubuntu 26.04.1 LTS, Linux 7.0.0-1017-oracle aarch64; transparent huge pages `madvise` |
+| Tools | GNU assembler and linker 2.46, GNU Make 4.4.1, g++ 15.2.0, Python 3.14.4 |
+
+Processor flags: `fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid
+asimdrdm lrcpc dcpop asimddp`.
+
+What the port will use of them: `asimd` (128-bit vectors for floats and integers; there
+are no wider ones), `asimddp` (the dot product of bytes, `sdot` / `udot`: the multiply of
+the integer kernels in one instruction), `fphp` and `asimdhp` (half floats, for the block
+scales of Q8_0 rows and the attention caches, where the server uses F16C) and `atomics`
+(compare-and-swap for the claim words of the thread pool).
+
+**What this machine cannot do, whatever the port becomes.** The model is 36 GB of files.
+Left in the mapped file as on the branch `laptop`, the expert stacks are 20.4 GiB that a
+pass picks rows from; the copy of the other weights is 2.3 GiB, the state sets 1.1 GB,
+and each token of context adds 22 KB. With 11.6 GiB shared with other programs the
+weights of a pass come from the disk, not from memory, and two cores read what the
+server reads with 24. No model file was found on the machine. The port was asked for
+(2026-12-24) in that knowledge: it makes the engine run on AArch64, and it will run
+the model at a useful speed only on an ARM machine with the memory for it.
+
+## How the port is written
+
+- **Same files, same routines, same order.** `a64/io.s` is `src/io.s`, `gguf_load` is
+  `gguf_load`. A change to `src/` is carried over where it was made.
+- **The registers keep their x86 names.** `a64/defs.inc` gives sixteen AArch64 registers
+  the names of the x86-64 registers they stand for (`rdi` is `x0`, `rax` is `x6`, `rbx`
+  is `x19`, ...), so that the contract above every routine ("rdi = path -> rax =
+  address, clobbers rcx, rdx") is the one of `src/`, word for word, and a routine can be
+  read beside its original. `rdi rsi rdx r10 r8 r9` are `x0` to `x5`: the arguments of a
+  system call are in the same registers on both machines. `t0` to `t7` (`x10` to `x17`)
+  are scratch: what x86 does with a memory operand in one instruction takes a register
+  here, and any call may change them.
+- **What has no counterpart, and what stands for it:**
+
+  | x86-64 | AArch64 |
+  |---|---|
+  | `call` / `ret` with the return address on the stack | `bl` / `ret` with it in `x30`; a routine that calls another keeps `x30` on the stack |
+  | `push` / `pop`, 8 bytes | 16 bytes a register (`PUSH`, `POP`, or pairs with `stp` / `ldp`): the stack pointer must stay 16-byte aligned |
+  | `syscall` with the number in `rax` | the macro `SYSCALL <number>`; other numbers, and `openat` for `open` |
+  | flags after every arithmetic instruction | only after `adds`, `subs`, `cmp`, `cmn`, `tst`; `jc` after `mul` is a test of `umulh` (`MULHI`) |
+  | `div` (faults on 0) | `udiv` and `msub` (0 gives 0: every divisor is checked or known before) |
+  | `rep movsb`, `repe cmpsb` | byte loops |
+  | 8- and 16-bit register names | `ldrb` / `strb` / `ldrh` / `strh`; `out_char` and `str_eq` leave `rax` whole |
+  | comments after `#` | `//` after an instruction (`#` begins an immediate) |
+
+- **Messages, exit statuses and output are those of `src/`,** byte for byte, so the
+  checks of the engine are the checks of the port.
+- **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
+  the server, and everything that places memory on two nodes.
+
+## Building and running
+
+    make q4asm-a64          # the binary: static, no libc
+    make check-a64          # the checks below
+
+On an x86-64 machine the Makefile assembles with the cross binutils
+(`binutils-aarch64-linux-gnu`) and runs the binary with `qemu-aarch64-static`
+(`qemu-user-static`); on an AArch64 machine it uses `as` and `ld` and runs the binary as
+it is. `build/a64/run` is the command the checks start.
+
+## Milestones
+
+| | What | Files of `src/` (lines) | Checks | State |
+|---|---|---|---|---|
+| A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
+| A2 | Dequantization, `expf` and the vector functions; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53), `math2.s` (206), `vec.s` (247) | T-DEQUANT (bit for bit against gguf-py), T-EXP | Open |
+| A3 | Threads, products, the float kernel; `test-linear` | `thread.s` (850), `blas.s` (618), the float kernels of `qdot.s`, `lora.s` (889) | T-LINEAR, T-LORA | Open |
+| A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
+| A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
+| A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
+| A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
+| A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), the rest of `main.s` (1,378) | T-CHAT, T-SRV, T-AGAIN | Open |
+
+From A5 on the checks need the model, and from A6 a machine that holds it. The
+development server holds it and can run an AArch64 binary under `qemu-aarch64-static`,
+slowly: enough for the few tokens of T-FWD* against llama.cpp's dumps, which is how the
+forward pass can be tied to the reference before an ARM machine with the memory exists.
+
+Choices that are open and belong to their milestones: how many threads and how they are
+pinned (A3; the machine above has two cores and one node, so one group of threads); what
+`model_localize` copies (A6; with 11.6 GiB the expert stacks stay in the file, as on
+`laptop`, and then need kernels for the file's form as `src/qdotf.s` has there); the
+timers (`rdtsc` has no counterpart in user mode that counts cycles; `cntvct_el0` counts
+time).
+
+## What has been checked
+
+2026-12-24, in a cloud container on x86-64, the binary run by `qemu-aarch64-static` 8.2.2,
+assembled by GNU as 2.42:
+
+- T-GGUF, the 24 of its 29 files that are read with `list`: each stopped with its message
+  and exit status 1, the valid one listed. The other five need `tokenize` and `fwd`.
+- T-LIST on two files written by the test (`tests/list_check.py`): ten tensors of every
+  element type a file may hold, metadata of every value type with arrays, a second file
+  with `general.alignment` 64. The table is what gguf-py reads; the x86 engine prints
+  the same.
+- Both fail when a fault is put into `a64/gguf.s`: without the test for a key length
+  that wraps, T-GGUF fails one file; without the step to the next aligned offset, T-LIST
+  and T-GGUF fail.
+
+Not checked: the binary on a processor. Everything above ran in an emulator.

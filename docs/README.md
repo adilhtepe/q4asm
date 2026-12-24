@@ -34,6 +34,8 @@ These are the authoritative sources. The overviews above explain and link to the
 
 ## Branches
 
+[arm64.md](arm64.md) is the plan and the record of the AArch64 port under `a64/`.
+
 This is the branch `laptop`: everything above, and [machine.md](machine.md), the record
 of the laptop this branch is a port to: its hardware, what differs from `main` in the
 source and why, and what has been checked. The branch `dl360p` has a `docs/machine.md`

@@ -6,6 +6,10 @@
 > [docs/machine.md](docs/machine.md). **`make check` has not been run on this state:** it
 > was put together where neither the model nor the laptop was at hand. What is said below
 > about speed and hardware is about the server `main` was written for.
+>
+> **Also here: the start of an AArch64 port** (`a64/`), begun on 2026-12-24 for an ARM
+> server. It reads model files and prints their tensor table; it does not run the model
+> yet. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
 
 **An inference engine and OpenAI-compatible server for one language model on one machine,
 written entirely in x86-64 assembly.**
@@ -183,6 +187,7 @@ the weights it does not copy, and the GPU program. The engine itself stays speci
 | Path | What is there |
 |---|---|
 | `src/` | The engine: 17 assembly files and their shared definitions (`defs.inc`); on this branch also `qdotf.s` |
+| `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow |
 | `gpu/` | This branch only: the program for the integrated GPU, and the first design of that work |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests |
 | `docs/` | Documentation (below) and its figures (`docs/img/`) |

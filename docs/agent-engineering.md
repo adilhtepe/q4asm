@@ -35,6 +35,7 @@ Status and next steps: [plan.md](plan.md).
 | Performance findings of the first version | History of the speed work (milestone M7) | [reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md) |
 | Overviews for readers (no requirements, no numbers of their own) | Introducing the project; keep them in step when the sources above change | [README.md](../README.md), [architecture.md](architecture.md), [model.md](model.md), [hardware.md](hardware.md), [performance.md](performance.md), [testing.md](testing.md); figures: `tools/figures.py` writes `docs/img/` |
 | The development server | Running or measuring there | Branch `dl360p`: `docs/machine.md` (hardware, system, paths, services, rules), `local.mk` |
+| The AArch64 port | Any work under `a64/`; choosing its next milestone | [arm64.md](arm64.md) (the machine it was begun for, conventions, milestones A1 to A8, what is checked) |
 | The laptop of this branch | Any change to what differs from `main`; running or measuring there | [machine.md](machine.md) (hardware, system, what differs in the source, what is not checked) |
 
 ## Code map
@@ -60,6 +61,7 @@ Status and next steps: [plan.md](plan.md).
 | `src/chat.s` | Chat template, request parameters, prefix reuse, generation loop, tool calls, streaming |
 | `src/http.s` | Socket, request reading, routes |
 | `src/util.s`, `src/io.s` | Strings, numbers, lookup, memory, file mapping; buffered output, `die`, `exit_ok` |
+| `a64/` | The AArch64 port, as far as it goes ([arm64.md](arm64.md)): the files have the names of those of `src/` they follow; `a64/defs.inc` names the registers. `make q4asm-a64`, `make check-a64` |
 | `tests/` | Reference scripts (gguf-py), the llama.cpp reference tool `ref.cpp`, checkers `fwd_check.py`, `fwd_route.py`, `tok_check.py` |
 
 Data flow: `gguf_load` -> `tok_init`, `model_init`, `model_localize` -> (`serve`: request ->
@@ -73,7 +75,7 @@ q4asm itself.
 
 | Test ID | Checks | Oracle | State |
 |---|---|---|---|
-| T-LIST | `q4asm list` over both split files | gguf-py tensor table (`tests/list_ref.py`) | Passed by hand; no saved command |
+| T-LIST | `q4asm list` over both split files; and over two files the test writes (every element type, metadata of every value type, a second alignment) | gguf-py tensor table (`tests/list_ref.py`; `tests/list_check.py` for the written files) | The model's files: passed by hand, no saved command. The written files: `make check-list`, and `make check-a64` for the AArch64 port |
 | T-DEQUANT | One tensor per quantization type, bit for bit | gguf-py `dequantize` (`tests/dequant_check.py`) | Passed by hand |
 | T-LINEAR | `q4asm test-linear` on selected tensors | NumPy product on gguf-py weights (on the branch `laptop` K tensors go through the integer kernels of `qdotf.s`, so their results are those of a quantized activation: T-KFILE checks them) | Passed once; checker not saved |
 | T-EXP | `q4asm test-exp` | NumPy `exp` | Passed once inside +-80; checker not saved |
@@ -95,7 +97,7 @@ q4asm itself.
 Test IDs are stable: keep an ID when a test moves or is renamed, retire it explicitly, never
 reuse it. They are separate from rule IDs (R*) and milestone IDs (M*).
 
-`make check` runs T-GGUF, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
+`make check` runs T-GGUF, T-LIST on written files, T-LORA, T-KFILE, T-TOK, T-CHAT, T-FWD*, T-BATCH, T-SPEC, T-SRV and T-AGAIN and fails on any mismatch (about
 25 minutes; T-SRV starts a server of its own on port 8197, `PORT=` changes it). T-LIST,
 T-DEQUANT, T-LINEAR and T-EXP are not in it; see [plan.md](plan.md). Neither is T-CTX
 (`make check-ctx`, a conversation beyond 98,304 tokens, about 25 minutes): run it when
@@ -115,7 +117,9 @@ forward pass is in [plan.md](plan.md).
 ## Environment
 
 - Toolchain: GNU binutils (`as`, `ld`) on Linux x86-64. Processor level: AVX and F16C only
-  ([R2](standards.md#r2)); on this branch `src/qdotf.s` also needs AVX2.
+  ([R2](standards.md#r2)); on this branch `src/qdotf.s` also needs AVX2. The AArch64
+  port needs the cross binutils and `qemu-aarch64-static` on an x86-64 machine
+  ([arm64.md](arm64.md)).
 - The model is two GGUF split files outside this directory; their location is passed on the
   command line (`MODEL` of the Makefile for the checks, set in `local.mk`).
 - Measurements need a quiet machine: other programs compete for processors and memory

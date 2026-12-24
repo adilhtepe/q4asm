@@ -12,6 +12,30 @@ build/%.o: src/%.s src/defs.inc
 # Give them on the command line or in local.mk, which is not
 # tracked on the main branch (local.mk.example shows the form).
 -include local.mk
+# The AArch64 port (a64/, docs/arm64.md): the same program for an ARM server, as far as it
+# is ported.  On an x86 machine it is assembled with the cross binutils
+# (binutils-aarch64-linux-gnu) and run by qemu-aarch64-static (qemu-user-static); on an
+# AArch64 machine with as and ld, and run as it is.  build/a64/run is what the checks start.
+A64NATIVE := $(filter aarch64,$(shell uname -m))
+A64AS ?= $(if $(A64NATIVE),as,aarch64-linux-gnu-as)
+A64LD ?= $(if $(A64NATIVE),ld,aarch64-linux-gnu-ld)
+A64RUN ?= $(if $(A64NATIVE),,qemu-aarch64-static)
+A64SRC := $(wildcard a64/*.s)
+A64OBJ := $(A64SRC:a64/%.s=build/a64/%.o)
+q4asm-a64: $(A64OBJ)
+	$(A64LD) -static -o $@ $(A64OBJ)
+build/a64/%.o: a64/%.s a64/defs.inc
+	@mkdir -p build/a64
+	$(A64AS) -I a64 -o $@ $<
+build/a64/run: q4asm-a64
+	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
+	chmod +x $@
+# The checks of the port, as far as it goes: T-GGUF for the files read with `list`, and
+# T-LIST on files written by the test.  No model needed.
+.PHONY: check-a64 check-list
+check-a64: build/a64/run
+	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
+	python3 tests/list_check.py build/a64/run
 W ?=
 MODEL ?=
 MTP ?=
@@ -95,6 +119,9 @@ check-two: q4asm need-model
 # one scratch file is sparse, 11.5 GB on paper).
 check-gguf: q4asm
 	python3 tests/gguf_check.py ./q4asm build/gguf-tmp
+# T-LIST on files written by the test: the tensor table against gguf-py's (no model needed).
+check-list: q4asm
+	python3 tests/list_check.py ./q4asm
 # T-LORA: synthetic GGUF adapter checked against NumPy.
 .PHONY: check-lora
 check-lora: q4asm
@@ -109,7 +136,7 @@ check-kfile: q4asm
 # not part of `make check`.  Starts its own server.
 check-ctx: q4asm need-model
 	python3 tests/ctx_check.py $(PORT) ./q4asm $(GGUF)
-check: check-gguf check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+check: check-gguf check-list check-lora check-kfile check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
-	rm -rf build q4asm
+	rm -rf build q4asm q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check
