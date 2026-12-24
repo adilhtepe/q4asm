@@ -1,11 +1,11 @@
 # Worker threads: raw clone, spin-then-sleep dispatch.  AArch64.
 #
-# This file is not src/thread.s line by line.  That one is written for one server: two
-# memory nodes of twelve cores, shares and chunks tuned to them, threads without work
-# fetching the weights of the next product, two helper threads for short calls, and words
-# laid out against its adjacent-line prefetcher.  It also relies on the order in which an
-# x86 processor makes stores visible to other processors, which an ARM processor does not
-# keep.  Here are the same entry points with the same contracts (pool_init, pool_run,
+# This file is not src/thread.s line by line.  That one is written for one machine (on
+# main the server: two memory nodes of twelve cores; on the branch laptop its table of P
+# and E cores): shares and chunks tuned to it, threads without work fetching the weights
+# of the next product, two helper threads for short calls, and words laid out against a
+# prefetcher.  It also relies on the order in which an x86 processor makes stores visible
+# to other processors, which an ARM processor does not keep.  Here are the same entry points with the same contracts (pool_init, pool_run,
 # pool_rows, pool_pair, part_range; pool_n, pool_half) on a plainer pool:
 #
 #   - a job is announced by job_seq, which is odd while the main thread writes the job and
@@ -23,8 +23,7 @@
 #     them; a thread takes chunks of its own part first and of the other afterwards;
 #   - pool_pair runs its calls on the calling thread: what src/ does when its helpers are
 #     busy;
-#   - thread i runs on logical processor i if there is one (else wherever the system
-#     puts it).
+#   - thread i runs on logical processor i if there is one, else on any.
 #
 # What the results are does not depend on which thread computes which row.
 .include "defs.inc"
@@ -50,6 +49,10 @@ n_sleep:    .skip 8                 // workers inside futex wait
 .balign 64
 claim:      .skip 16                // row job, per node: sequence << 32 | next unclaimed row
 rows_done:  .skip 8                 // rows of the row job that are computed
+.balign 64
+.globl pool_chunks
+pool_chunks: .skip MAX_THREADS*8    // per thread: the chunks it has computed (test-pool reads
+                                    // them; each thread writes its own word)
 
 .section .rodata
 e_clone:    .asciz "q4asm: cannot start a worker thread\n"
@@ -58,8 +61,9 @@ e_nthr:     .asciz "q4asm: thread count must be 1 to 64\n"
 .text
 .globl pool_init, pool_run, pool_rows, part_range, pool_pair
 
-# Pin the calling thread to the logical processor of thread index rdi (below 64); if the
-# machine has no such processor the thread stays where the system puts it.
+# Pin the calling thread to the logical processor of thread index rdi (below 64).  If the
+# machine has no such processor, the thread may run on any: a worker starts with the
+# processor of the thread that made it, the main thread's, and would stay there.
 # Clobbers rax, rdx, rsi, rdi, t0.
 pin_self:
     mov t0, #1
@@ -69,7 +73,11 @@ pin_self:
     mov rsi, #8
     mov rdx, sp
     SYSCALL SYS_setaffinity
-    add sp, sp, #16
+    tbz rax, #63, 1f
+    mov t0, #-1                     // every processor there is
+    str t0, [sp]
+    SYSCALL SYS_setaffinity
+1:  add sp, sp, #16
     ret
 
 # Start the pool.  rdi = number of threads (1 .. 64).  Call once.
@@ -187,7 +195,8 @@ rows_work:
     stp x30, rbx, [sp]
     stp r12, r13, [sp, #16]
     stp r14, r15, [sp, #32]
-    str rbp, [sp, #48]              // [sp+56]: rows of the chunk at work, [sp+64]: nodes left
+    str rbp, [sp, #48]              // [sp+56]: rows of the chunk at work, [sp+64]: nodes left,
+    str rdi, [sp, #72]              // [sp+72]: the thread index
     mov r14, rsi
     ldr r12, [r14]                  // sequence
     LA t0, pool_half
@@ -222,6 +231,11 @@ rows_work:
     add rdx, rdx, t1
     ldr t0, [r14, #8]
     blr t0
+    LA t0, pool_chunks
+    ldr t1, [sp, #72]
+    ldr t2, [t0, t1, lsl #3]
+    add t2, t2, #1
+    str t2, [t0, t1, lsl #3]
     ldr t1, [sp, #56]
     LA t0, rows_done
     ldaddal t1, t2, [t0]

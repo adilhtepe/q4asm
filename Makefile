@@ -30,16 +30,18 @@ build/a64/%.o: a64/%.s a64/defs.inc
 build/a64/run: q4asm-a64
 	printf '#!/bin/sh\nexec $(A64RUN) "$(CURDIR)/q4asm-a64" "$$@"\n' > $@
 	chmod +x $@
-# The checks of the port, as far as it goes: T-GGUF for the files read with `list`, T-LIST
-# and T-DEQUANT on files written by the tests, and T-EXP and T-MATH, where the port must
-# also write the bits the x86 engine writes, and T-LINEAR (for the float types the bits of
-# the x86 engine too, where it is there).  On an x86-64 machine that engine is built
-# and run beside the port; on an AArch64 machine it cannot be, and the checksums below
-# stand for it (the output of the x86 engine on 2026-12-24: when src/math.s, src/math2.s,
-# src/vec.s or the two commands change what they write, they change too).  No model needed.
+# The checks of the port, as far as it goes: T-GGUF for the files read with `list`; T-LIST
+# and T-DEQUANT on files written by the tests; T-EXP, T-MATH and T-LINEAR (its float
+# types), where the port must also write the bits the x86 engine writes; and T-POOL, the
+# thread pool against itself.  On an x86-64 machine the x86 engine is built and run
+# beside the port; on an AArch64 machine it cannot be, and the checksums below stand for
+# its output (of 2026-12-24: when src/math.s, src/math2.s, src/vec.s, the float kernel or
+# the commands change what they write, they change too; `LINEAR_BITS=1 python3
+# tests/linear_check.py ./q4asm` prints the third).  No model needed.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
+A64_LINEAR_BITS := 126fbc21255004f95c21044fdc6c493b77b13611ec61a550549c84149286d5db
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list
@@ -47,7 +49,8 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/dequant_file_check.py build/a64/run
 	python3 tests/exp_check.py --bits $(A64_EXP_BITS) $(A64_X86) build/a64/run
 	python3 tests/math_check.py --bits $(A64_MATH_BITS) $(A64_X86) build/a64/run
-	python3 tests/linear_check.py $(A64_X86) --float-kernel build/a64/run
+	python3 tests/linear_check.py --bits $(A64_LINEAR_BITS) $(A64_X86) --float-kernel build/a64/run
+	python3 tests/pool_check.py build/a64/run
 W ?=
 MODEL ?=
 MTP ?=

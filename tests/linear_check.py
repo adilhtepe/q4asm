@@ -13,10 +13,14 @@ The float types are checked for every binary, and with several binaries their ou
 must be the same bit for bit. The quantized types are checked only for the binaries after
 `--float-kernel`: builds that multiply them through the float kernel (the AArch64 port,
 which has no integer kernels yet). The x86 engine quantizes the activation for them, so
-its results are those of other arithmetic; T-KFILE checks that. No model needed.
+its results are those of other arithmetic; T-KFILE checks that. `--bits <sha256>` asks
+for the float types' outputs with that checksum, the one of the x86 engine, where that
+engine cannot be built (the weights are made without a random-number library, so the
+checksum holds on every machine). No model needed.
 
-Usage: linear_check.py <q4asm> ... [--float-kernel <q4asm> ...]
+Usage: linear_check.py [--bits <sha256>] <q4asm> ... [--float-kernel <q4asm> ...]
 """
+import hashlib
 import os
 import struct
 import subprocess
@@ -30,7 +34,9 @@ if os.environ.get("GGUF_PY") and os.path.isdir(os.environ["GGUF_PY"]):
 from gguf import GGMLQuantizationType as T
 from gguf.quants import dequantize
 
-args = sys.argv[1:]
+args, bits = sys.argv[1:], None
+if args[:1] == ["--bits"]:
+    bits, args = args[1], args[2:]
 cut = args.index("--float-kernel") if "--float-kernel" in args else len(args)
 binaries, fallback = args[:cut], args[cut + 1:]
 if not binaries + fallback:
@@ -44,7 +50,20 @@ TENSORS = {"f32.mat": ("f32", 300, 37, 1), "f32.big": ("f32", 1024, 4096, 1), "f
            "f16.mat": ("f16", 264, 21, 1), "bf16.mat": ("bf16", 44, 9, 1),
            "q8_0.mat": ("q8_0", 96, 9, 1), "q4_k.mat": ("q4_k", 256, 5, 1), "q5_k.mat": ("q5_k", 512, 4, 1),
            "q6_k.stack": ("q6_k", 256, 6, 2), "iq4_nl.mat": ("iq4_nl", 96, 4, 1)}
-rng = np.random.default_rng(1226)
+
+
+def integers(count, seed):
+    """`count` integers of 64 bits (splitmix64 of the index): the same on every machine and
+    version of NumPy."""
+    z = (np.arange(count, dtype=np.uint64) + np.uint64(seed)) * np.uint64(0x9E3779B97F4A7C15)
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+
+def floats(count, seed):
+    """`count` multiples of 1 / 4096 between -2.5 and 2.5, as float32 (exactly)."""
+    return ((integers(count, seed) % np.uint64(20481)).astype(np.int64) - 10240).astype(np.float32) / np.float32(4096)
 
 
 def string(text):
@@ -52,20 +71,22 @@ def string(text):
     return struct.pack("<Q", len(raw)) + raw
 
 
-def data_of(kind, n_in, rows):
+def data_of(kind, n_in, rows, seed):
     code, elems, size, scales = KINDS[kind]
     if kind == "f32":
-        w = rng.normal(size=(rows, n_in)).astype(np.float32)
+        w = floats(rows * n_in, seed).reshape(rows, n_in)
         return w.tobytes(), w
     if kind == "f16":
-        w = rng.normal(size=(rows, n_in)).astype(np.float16)
+        w = floats(rows * n_in, seed).reshape(rows, n_in).astype(np.float16)
         return w.tobytes(), w.astype(np.float32)
     if kind == "bf16":
-        bits = (rng.normal(size=(rows, n_in)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
-        return bits.tobytes(), (bits.astype(np.uint32) << 16).view(np.float32)
-    raw = rng.integers(0, 256, size=(rows, n_in // elems, size), dtype=np.uint8)
-    for at in scales:
-        raw[:, :, at:at + 2] = rng.uniform(0.002, 0.02, size=raw.shape[:2] + (1,)).astype(np.float16).view(np.uint8).reshape(raw.shape[:2] + (2,))
+        bits16 = (floats(rows * n_in, seed).reshape(rows, n_in).view(np.uint32) >> 16).astype(np.uint16)
+        return bits16.tobytes(), (bits16.astype(np.uint32) << 16).view(np.float32)
+    blocks = rows * (n_in // elems)
+    raw = (integers(blocks * size, seed) >> np.uint64(24)).astype(np.uint8).reshape(rows, n_in // elems, size)
+    for at in scales:       # scales between 0.002 and 0.022
+        scale = ((integers(blocks, seed + at + 1) % np.uint64(1000)).astype(np.float32) / np.float32(50000) + np.float32(0.002)).astype(np.float16)
+        raw[:, :, at:at + 2] = scale.view(np.uint8).reshape(rows, n_in // elems, 2)
     return raw.tobytes(), dequantize(raw.reshape(rows, -1), T(code)).astype(np.float32)
 
 
@@ -81,8 +102,8 @@ with tempfile.TemporaryDirectory() as tmp:
     path = os.path.join(tmp, "linear.gguf")
     header = bytearray(struct.pack("<4sIQQ", b"GGUF", 3, len(TENSORS), 0))
     payload, weights = bytearray(), {}
-    for name, (kind, n_in, rows, depth) in TENSORS.items():
-        raw, weights[name] = data_of(kind, n_in, rows * depth)
+    for seed, (name, (kind, n_in, rows, depth)) in enumerate(TENSORS.items()):
+        raw, weights[name] = data_of(kind, n_in, rows * depth, 1000003 * (seed + 1))
         dims = (n_in, rows) if depth == 1 else (n_in, rows, depth)
         payload += bytes(-len(payload) % 32)
         header += string(name) + struct.pack("<I", len(dims)) + struct.pack("<" + "Q" * len(dims), *dims)
@@ -107,9 +128,14 @@ with tempfile.TemporaryDirectory() as tmp:
                             continue
                         command = [binary, "-t", str(threads)] + (["-b", str(batch)] if batch > 1 else [])
                         command += ["test-linear", name] if first is None else ["test-linear-at", name, str(first), str(count)]
-                        run = subprocess.run(command + [path], capture_output=True, timeout=300)
                         products += 1
                         label = f"{binary}: {name} rows {first or 0}+{count} -t {threads} -b {batch}"
+                        try:
+                            run = subprocess.run(command + [path], capture_output=True, timeout=300)
+                        except subprocess.TimeoutExpired:
+                            bad += 1
+                            print(f"T-LINEAR: {label}: no end after 300 s")
+                            continue
                         got = np.frombuffer(run.stdout, dtype="<f4")
                         halves = 1 if batch == 1 else 2
                         if run.returncode != 0 or got.size != halves * batch * count:
@@ -138,4 +164,12 @@ with tempfile.TemporaryDirectory() as tmp:
                   + (", quantized types through the float kernel too" if binary in fallback else ""))
 if not failures:
     print(f"T-LINEAR: {products} products; the float types have the same bits in every binary and with 1 to 4 threads")
+    found = hashlib.sha256(b"".join(outputs.values())).hexdigest()
+    if bits and found != bits:
+        failures += 1
+        print(f"T-LINEAR: the float types: not the bits of the x86 engine (sha256 {found})")
+    elif bits:
+        print("T-LINEAR: the float types: the bits of the x86 engine as recorded")
+    elif os.environ.get("LINEAR_BITS"):
+        print("LINEARBITS", found)
 sys.exit(1 if failures else 0)

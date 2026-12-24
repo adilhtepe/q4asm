@@ -84,9 +84,11 @@ the model at a useful speed only on an ARM machine with the memory for it.
   would answer otherwise for a signaling NaN. A NaN that an operation makes has another
   sign bit than on x86; the weights of a model make none.
 - **The thread pool is written anew.** `src/thread.s` is the most machine-bound file of
-  the engine: two memory nodes of twelve cores, shares and chunks tuned to them, threads
-  without work fetching the weights of the next product, two helper threads for short
-  calls, words laid out against one processor's prefetcher. It also takes for granted the
+  the engine (on `main` the server's: two memory nodes of twelve cores; on the branch
+  `laptop`, where this page lies beside it, that machine's table of cores): shares and
+  chunks tuned to the machine, threads without work fetching the weights of the next
+  product, two helper threads for short calls, words laid out against one processor's
+  prefetcher. It also takes for granted the
   order in which an x86 processor makes the stores of one thread visible to another,
   which an ARM processor does not keep. `a64/thread.s` has the same entry points with the
   same contracts on a plainer pool, in which every word that two threads read and write
@@ -124,7 +126,7 @@ stand for it.
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (850; not line by line, see below), `blas.s` (618), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test. (c) T-LORA | (a), (b) **done 2026-12-24**, under emulation. (c) open |
+| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test. (c) T-LORA | (a), (b) **done 2026-12-24**, under emulation. (c) open |
 | A4 | The integer kernels, with `sdot` | `qdot.s` (3,275) | T-KFILE and its like for Q8_0 rows; batch against single products bit for bit | Open |
 | A5 | The tokenizer | `tok.s` (870), `unitab.inc` | T-TOK; the three tokenizer files of T-GGUF | Open |
 | A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
@@ -221,13 +223,42 @@ Milestone A3 (b), the same day and place:
   2,000 rows: no run hung and every output was the same.
 - T-LINEAR fails on faults put into `a64/`: the dot product leaving out a quarter of its
   sums; the second half of the threads ending where the first does.
-- **Not checked:** `pool_run`, `pool_pair` and `part_range`, which nothing calls yet. And
-  the pool where it matters: the emulator runs on an x86 processor and keeps that
+- `pool_run`, `pool_pair` and `part_range`, which no command of the engine calls yet,
+  were not checked then (T-POOL checks them now, see below). **Not checked:** the pool
+  where it matters: the emulator runs on an x86 processor and keeps that
   processor's order of stores, so it cannot show a missing `ldar` or `stlr`. Only an ARM
   processor can, and a race there shows rarely.
 - A whole matrix is not split between the two halves of the threads by these commands
   (its split is `model_localize`'s, which they do not run, in `src/` neither): all its
   rows are the second half's, and the first half takes them over. Both halves at work on
   their own rows is what the products of a part of a matrix check.
+
+After a review of A3 (b) (2026-12-24), which read the pool against Arm's model of the
+order of accesses and found no fault in it or in the products:
+
+- A thread without a processor of its own number stayed on processor 0, the main
+  thread's, which a worker starts with; four threads on the two cores of the machine
+  above would have been three on one core. Such a thread may now run on any.
+- T-LINEAR passes when no worker computes anything (the main thread does every row), and
+  with two threads a worker took part in few of its products. **T-POOL** is for the pool:
+  `q4asm-a64 test-pool` (`a64/pooltest.s`, a command `src/` has not) runs 300 row jobs,
+  200 jobs of every thread, `pool_pair` and `part_range`, and stops when a row was not
+  computed exactly once, a thread did not run a job exactly once, a call was lost or two
+  shares do not follow one another; `tests/pool_check.py` runs it with 1 to 64 threads
+  and asks that the work was shared (the pool counts the chunks of every thread). It
+  fails when workers take no part, when a chunk is claimed by a plain store (no end:
+  rows are computed twice), when a worker runs a job twice. On an ARM processor it is
+  the check of the pool's order of accesses, as far as running it can be one.
+- On an AArch64 machine T-LINEAR had nothing in place of the x86 engine's bits. The
+  weights of the test are made without a random-number library now, and the checksum of
+  the float types' outputs is recorded like those of T-EXP and T-MATH.
+- **No saved check** runs a product of several segments (the experts' products have many;
+  `src/` has no command for one either): the rows before a segment, the split of later
+  segments, their pairs. The review ran 2,000 such products of the port in a harness of
+  its own, with up to 40 segments of three tensors and 1 to 7 threads: every row had the
+  bits of the port's own dot product. The forward pass (A6) will be their check.
+- In both builds a row of F16 values whose length is no multiple of 8, or of BF16 values
+  no multiple of 4, loses its last values in a product (the dequantizer converts whole
+  groups). The model has no such row.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

@@ -5,6 +5,7 @@
 #   q4asm test-math <file>                    the functions of math2.s and vec.s on the floats of a file
 #   q4asm test-linear <tensor> <files...>     write W x as raw f32, x[i] = ((37 i) mod 101 - 50) / 50
 #   q4asm test-linear-at <tensor> <first> <count> <files...>   the same for rows first .. first + count - 1
+#   q4asm test-pool                           the thread pool against itself (a64/pooltest.s; not in src/)
 # Options before the command, in this order: -t <threads> (1 to 64; 2 if not given, the
 # cores of the machine the port was begun for), -b <activations of test-linear> (1 to 128).
 # Every other command of src/main.s ends with the usage text, and so does any other option
@@ -19,12 +20,14 @@ s_usage:    .ascii "usage: q4asm [-t <threads>] [-b <activations>] <command>; co
             .ascii "       q4asm test-exp\n"
             .ascii "       q4asm test-math <file of f32>\n"
             .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
-            .asciz "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
+            .asciz "       q4asm test-pool\n"
 s_list:     .asciz "list"
 s_dequant:  .asciz "dequant"
 s_texp:     .asciz "test-exp"
 s_tmath:    .asciz "test-math"
 s_tlinear:  .asciz "test-linear"
+s_tpool:    .asciz "test-pool"
 s_tlinear_at: .asciz "test-linear-at"
 e_notensor: .asciz "q4asm: no tensor of that name\n"
 s_nomulti:  .ascii "q4asm: these rows have no kernel for several activations\n"
@@ -89,6 +92,10 @@ _start:
     LA rdi, s_texp
     bl str_eq
     b.eq .Lcmd_texp
+    ldr rsi, [rbp, #8]
+    LA rdi, s_tpool
+    bl str_eq
+    b.eq pool_test
     cmp rbx, #3
     b.lo .Lusage
     ldr rsi, [rbp, #8]
