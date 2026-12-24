@@ -44,8 +44,8 @@ build/a64/run: q4asm-a64
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
-A64_LINEAR_BITS := 81de5387c28b7cd868dda79d94f2ca44558aded0afb6a74790cea845cc4f6f02
-A64_KFILE_BITS := 3a4ba9607170cd043300099d123360c9a218dc43e7ac0fae0322d3fefd2f8832
+A64_LINEAR_BITS := 6613ffba47257766356c7d8c86b2ab1ab1c66e05c730cbb30fb8a1cba0c34d76
+A64_KFILE_BITS := 3b9c3fd6e4d1f7abedc4ddffc578372a88ed3f97c236672dbfeee9958975c3ee
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list

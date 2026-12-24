@@ -143,8 +143,27 @@ def main():
             assert actual.size == 2 * expected.size
             close(actual[:expected.size], expected)
             assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
+        # Rows of a multiple of 256 have a kernel that takes the activations of a segment
+        # together: the delta is then added per activation after one call of it, and
+        # after 32 activations the rest follow in another.
+        wide = rng.normal(size=(24, 256)).astype(np.float32)
+        gguf(base, [(name, wide)])
+        aw = rng.normal(size=(3, 256)).astype(np.float16)
+        bw = rng.normal(size=(24, 3)).astype(np.float16)
+        aw2 = rng.normal(size=(5, 256)).astype(np.float32)
+        bw2 = rng.normal(size=(24, 5)).astype(np.float32)
+        gguf(adapter, pair(name, aw, bw), meta)
+        gguf(second, pair(name, aw2, bw2), meta)
+        for batch in (2, 3, 40):
+            xs = activations(256, batch)
+            expected = np.concatenate([wide @ x + (16 / 3) * (floats(bw) @ (floats(aw) @ x))
+                                       - 0.25 * (16 / 5) * (bw2 @ (aw2 @ x)) for x in xs])
+            actual = run(binary, base, ["-b", str(batch)] + both, command)
+            assert actual.size == 2 * expected.size
+            close(actual[:expected.size], expected)
+            assert actual[:expected.size].tobytes() == actual[expected.size:].tobytes()
         print("T-LORA dense: native F16/F32/BF16, odd ranks, negative/zero scales and stacking;"
-              " batches of 2, 3 and 5 activations as single products")
+              " batches of 2 to 40 activations as single products")
 
         # 3-D MoE: another expert and an interior row segment.
         name = "blk.0.ffn_down_exps.weight"

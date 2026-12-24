@@ -62,12 +62,16 @@ def integers(count, seed):
 
 def blocks(seed, kind, count):
     """`count` random blocks of a type: every byte random, the float16 scales between
-    0.002 and 0.022."""
+    0.002 and 0.022 in magnitude, of either sign (llama.cpp writes negative ones), and
+    one in sixteen zero."""
     _, size, _, scales = TYPES[kind]
     data = (integers(count * size, seed) >> np.uint64(24)).astype(np.uint8).reshape(count, size)
     for at in scales:
         scale = ((integers(count, seed + at + 1) % np.uint64(1000)).astype(np.float32) / np.float32(50000)
-                 + np.float32(0.002)).astype(np.float16)
+                 + np.float32(0.002))
+        pick = integers(count, seed + at + 77) >> np.uint64(40)
+        scale = np.where(pick % np.uint64(2) == 0, scale, -scale)
+        scale = np.where(pick % np.uint64(16) == 5, np.float32(0), scale).astype(np.float16)
         data[:, at:at + 2] = scale.view(np.uint8).reshape(count, 2)
     return data
 

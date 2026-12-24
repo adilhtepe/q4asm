@@ -9,9 +9,10 @@
 # Armv8.2 extension), four bytes of weights and activation to a 32-bit sum.  Those are the
 # sums vpmaddubsw and vpmaddwd leave in the four places of a vector in src/, and the float
 # operations on them are the ones of src/ in its order, so a product has the bits it has
-# there.  One exception: an activation that holds a NaN or an infinity is quantized to
-# -128 in places (as in src/), and src/kern_q8 forms |w| * -128 with a wrong sign and with
-# saturation, which sdot does not.
+# there.  One exception: where act_q8 writes -128 (the same bytes in both builds: for a
+# NaN, for an infinity, and for every value of a block whose largest magnitude is below
+# 127 / FLT_MAX, about 3.7e-37, so that 127 / max overflows), kern_q8 of src/ forms
+# |w| * -128 for a negative weight, a product of the wrong sign, and sdot forms w * -128.
 .include "defs.inc"
 
 .equ SLOT_Q, 8192                   // bytes of int8 per slot
@@ -240,7 +241,7 @@ mv_rows:
 63: ldr r11, [sp, #64]
     cmp r11, #2
     b.lo 3f
-    mov t0, #32                     // the kernels hold 32 accumulators: more in groups of 32
+    mov t0, #KM_PAIRS               // the kernels hold that many accumulators: more in groups
     cmp r11, t0
     csel r11, t0, r11, hi
     str r11, [sp, #136]

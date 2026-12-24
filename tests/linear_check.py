@@ -8,8 +8,10 @@ chunks, a stack of three) and IQ4_NL, which has no integer kernel. `test-linear`
 `test-linear-at` must write, for every row, its product with the activation as NumPy
 computes it in double precision from the weights as gguf-py dequantizes them, within
 1e-5 of the sum of the magnitudes of the products; with `-b N` the results of one
-product with N activations must equal those of N products with one, bit for bit. Thread
-counts 1 to 4.
+product with N activations must equal those of N products with one, bit for bit, and
+the engine must say that the rows have no kernel for several activations exactly where
+they have none (every row here but the float rows of a multiple of 256). Thread counts
+1 to 4; 1, 3 and for the rows of a multiple of 256 also 33 activations.
 
 With several binaries their outputs must be the same bit for bit (the AArch64 port
 beside the x86 engine). `--bits <sha256>` asks for the outputs with that checksum, the
@@ -118,7 +120,9 @@ with tempfile.TemporaryDirectory() as tmp:
             ranges = [(None, rows), (2, rows - 3)] if depth == 1 else [(e * rows, rows) for e in range(depth)] + [(rows + 2, rows - 3)]
             for first, count in ranges:
                 for threads in (1, 2, 3, 4):
-                    for batch in (1, 3):
+                    for batch in (1, 3, 33):
+                        if batch == 33 and not name.endswith(".wide"):
+                            continue
                         if name.endswith(".big") and (threads, batch) not in ((1, 1), (4, 1), (3, 3), (2, 1)):
                             continue
                         command = [binary, "-t", str(threads)] + (["-b", str(batch)] if batch > 1 else [])
@@ -145,6 +149,11 @@ with tempfile.TemporaryDirectory() as tmp:
                         if not worst < 1e-5:
                             bad += 1
                             print(f"T-LINEAR: {label}: differs from NumPy by {worst:.3g} of the sum of magnitudes")
+                        # the note of test-linear: the rows have no kernel for several activations
+                        multi = kind in ("f32", "f16", "bf16") and n_in % 256 == 0
+                        if bool(run.stderr) != (batch > 1 and not multi):
+                            bad += 1
+                            print(f"T-LINEAR: {label}: {run.stderr.decode(errors='replace').strip() or 'no note that the rows have no kernel for several activations'}")
                         if halves == 2 and got[:ref.size].tobytes() != got[ref.size:].tobytes():
                             bad += 1
                             print(f"T-LINEAR: {label}: the batch differs from single products")

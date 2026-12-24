@@ -84,7 +84,8 @@ the model at a useful speed only on an ARM machine with the memory for it.
   that). Where x86 picks one of two operands by a comparison (`vminss`, `vmaxss`: the
   second when either is a NaN), the port compares and selects too: `fminnm` and `fmaxnm`
   would answer otherwise for a signaling NaN. A NaN that an operation makes has another
-  sign bit than on x86; the weights of a model make none.
+  sign bit than on x86. Finite weights and activations make one only after an overflow
+  (an infinity less an infinity), which the values of a model do not reach.
 - **The thread pool is written anew.** `src/thread.s` is the most machine-bound file of
   the engine (on `main` the server's: two memory nodes of twelve cores; on the branch
   `laptop`, where this page lies beside it, that machine's table of cores): shares and
@@ -109,10 +110,16 @@ the model at a useful speed only on an ARM machine with the memory for it.
   block of 256 weights is unpacked once into sixteen registers, and then every
   activation of the segment is multiplied with it; the kernel for one activation is the
   kernel for several, called with one, so a batch has the bits of single products by
-  construction. One difference from `src/` is known: an activation that holds a NaN or
-  an infinity is quantized to -128 in places (in both builds, the same bytes), and
-  `kern_q8` of `src/` multiplies a negative weight with -128 to a product of the wrong
-  sign, and saturates the sum of two such products; `sdot` does neither.
+  construction. One difference from `src/` is known, in Q8_0 products: where `act_q8`
+  writes -128 (the same bytes in both builds), `kern_q8` of `src/` multiplies a negative
+  weight with it to a product of the wrong sign, |w| * -128, and `sdot` forms w * -128.
+  `act_q8` writes -128 for a NaN, for an infinity, and for every value of a block of 32
+  whose largest magnitude is above 0 and below 127 / FLT_MAX (about 3.7e-37): 127 / max
+  overflows there. So the two builds differ for such blocks of finite values too; the
+  results are below about 1e-33 in magnitude and neither is the product. (An
+  independent review found the finite case: one row of weights -3 and +2 against
+  activations of 1e-37 gives -8.06e-36 in `src/` and +1.61e-36 in the port, where the
+  product is -1.6e-36. The K kernels have the same bits with such bytes.)
 - **Not carried over:** the padding (`.skip`) that keeps code where it was measured on
   the server, and everything that places memory on two nodes.
 
@@ -128,7 +135,8 @@ it is. `build/a64/run` is the command the checks start. The sources are assemble
 ARMv8.2 with the dot product (`-march=armv8.2-a+dotprod`): the thread pool of A3 (b)
 uses the atomic instructions of ARMv8.1, the integer kernels of A4 `sdot`.
 
-Where the port must write the bits of the x86 engine (T-EXP, T-MATH), `make check-a64`
+Where the port must write the bits of the x86 engine (T-EXP, T-MATH, T-LINEAR, T-KFILE,
+T-LORA), `make check-a64`
 on an x86-64 machine builds that engine and runs it beside the port. On an AArch64
 machine it cannot be built, and the checksums of its output that the Makefile records
 stand for it.
@@ -320,7 +328,9 @@ Milestone A4 (a), the same day and place:
 - It fails on faults put into `a64/`: a fifth bit of Q5_K read from the wrong byte, the
   offset term of Q6_K times 16, the min term added, the sums of every activation read
   from the first block, half of a Q8_0 block left out, the scale of an activation taken
-  from 8 of 256 values, the activations after the 32nd dropped. A changed order of the
+  from 8 of 256 values, the activations after the 32nd dropped, and (since the review
+  below) the sign of a block scale dropped, the float kernel for several activations
+  never picked, the delta of an adapter left out after a kernel for several activations. A changed order of the
   last additions of a row is within the bound against NumPy; the comparison with the
   x86 engine's bits or their checksum sees it.
 - `act_q8` and `act_q8k` of both builds, cut out of their files into two small programs
@@ -330,10 +340,36 @@ Milestone A4 (a), the same day and place:
   only through the activations of `test-linear`, which have none of those values.
 - T-LINEAR no longer multiplies quantized rows through the port's float kernel (they
   have integer kernels now, in both builds). It keeps the types that have none, F32,
-  F16, BF16 and IQ4_NL, with rows of a multiple of 256 added, which go through the float
-  kernel for several activations; for every binary, with the bits of the x86 engine.
-  160 products a binary; its checksum was recorded anew.
-- **Not checked:** a Q8_0 product for an activation with a NaN or an infinity, where the
-  two builds are known to differ (see the conventions above).
+  F16, BF16 and IQ4_NL, with rows of a multiple of 256 added (those of the three float
+  types go through the float kernel for several activations); for every binary, with
+  the bits of the x86 engine. Its checksum was recorded anew.
+- An independent review of this milestone found no fault in the assembly. It called the
+  routines of both builds from small programs of its own, with blocks, activations and
+  products the commands cannot make: every weight position of the K types by one-hot
+  activations, about 2,900 random and extreme blocks (any finite f16 scale, all bytes
+  0xff, sums at their bounds), 7,680 inputs of the two quantizers, 540 products of 1 to
+  3 segments with 1 to 70 activations, 1,188 products with adapters on float and
+  quantized matrices, 1,080 of the float kernel for several activations with rows up to
+  8,192. The bits were the same in both builds everywhere except the Q8_0 case above
+  and the sign of a NaN after an overflow. None of that is a saved check.
+- What the review found in the saved checks, and what was done:
+  - T-LINEAR did not see whether the float kernel for several activations ran at all.
+    It now asks for the note of `test-linear` exactly where the rows have no such
+    kernel, and runs 33 activations on the rows of a multiple of 256. 188 products a
+    binary.
+  - The scales of T-KFILE's blocks were all positive: dropping the sign of a block
+    scale passed. They have either sign now (llama.cpp writes negative ones), and one
+    in sixteen is zero.
+  - No saved check sent the adapters' delta through the path for several activations
+    (T-LORA's rows have 64 elements). T-LORA now has a matrix of rows of 256 with two
+    adapters and 2, 3 and 40 activations.
+  - A kernel called with 33 activations instead of 32 passed: its 33rd sum lands in a
+    part of the row job's frame that only a product of several segments reads. The
+    limit and the size of the kernels' frame are one constant now (`KM_PAIRS`).
+- **Not in a saved check:** the paths of `act_q8` and `act_q8k` for a block of zeros, a
+  NaN and an infinity, saturation and the order of the maximum (faults there pass
+  `make check-a64`; a saved check needs a command that reads an activation from a file,
+  in both builds); a product of several segments (as before); rows of more than 1,024
+  elements; a Q8_0 product for a block quantized to -128, where the builds differ.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

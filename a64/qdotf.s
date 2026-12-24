@@ -10,7 +10,7 @@
 #
 # Conventions as in qdot.s: rbp = view, r12 = first row, r13 = end row; the kernels for
 # several activations also take r10 = pairs (32 bytes each: y, q, d, bs) and r11 = their
-# number (at most 32).  The result of a row goes to y of every pair.  They may clobber
+# number (at most KM_PAIRS, 32).  The result of a row goes to y of every pair.  They may clobber
 # every register except rbp, r13 and sp.
 .include "defs.inc"
 
@@ -22,9 +22,10 @@
 # The loops of a kernel.  \unpack: the block at r14 to v16 .. v31 and its scales to
 # v8 .. v14 (it may use rax, rdx, rsi, rdi, t0, t1, v0 .. v7, v15).  \core: one activation
 # against it: t1 = its values, t2 = its scale, t3 = its sums, v0 = its four running sums
-# (it may use v1 .. v7).  The frame: the running sums of every activation.
+# (it may use v1 .. v7).  The frame: the running sums of every activation, KM_PAIRS of
+# them: mv_rows calls with no more.
 .macro KFM_BODY unpack, core, bytes
-    sub sp, sp, #512
+    sub sp, sp, #KM_PAIRS*16
     LA t0, mv_rb
     ldr r14, [t0]
     mul r14, r14, r12
@@ -74,7 +75,7 @@
     add r12, r12, #1
     cmp r12, r13
     b.lo 1b
-    add sp, sp, #512
+    add sp, sp, #KM_PAIRS*16
     ret
 .endm
 

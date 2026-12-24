@@ -131,6 +131,7 @@ t7w .req w17
 .equ TMAX, 128           // tokens per batch
 .equ N_SLOT, 8*TMAX+64   // activation slots of a product: the experts take token * 8 + rank
 .equ MAX_SEG, 1280       // segments of a product: {first row ptr, rows, pairs, first pair ptr}
+.equ KM_PAIRS, 32        // activations a kernel for several takes in one call (its frame)
 .equ MAX_PAIR, 2560      // activation / result pairs of a product: {y, q, d, bs}
 
 # Metadata table entry (32 bytes)
