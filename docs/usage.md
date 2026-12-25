@@ -64,6 +64,8 @@ get slower.
 |---|---|---|
 | `-t <n>` | threads | 24 (one per core of the target server) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128 | 1 |
+| `-s code` | LoRA coding variant of `-s gain`. With an active adapter and temperature 0, multiply the draft admission cost threshold by 1.15 and the next-step threshold by 0.78. This profile uses a built-in confidence table fitted to the rejection-ep1 adapter. For chat, a Rust, Go/Golang or JavaScript hint in the latest user message primes the existing dynamic draft rows when available. The verifier still uses the complete vocabulary. Other temperatures and runs without an adapter use the original gain thresholds. | off |
+| `-s hermes` | Same drafting policy as `-s code`. For a chat request with explicit top-level `reasoning_effort` set to `"none"` and thinking disabled, an omitted numeric temperature defaults to 0. Explicit numeric temperatures and requests with other efforts retain normal sampling. | off |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
@@ -183,6 +185,15 @@ kept conversations stays valid. Another list can be made from other texts with
   been idle that long after a request ([D30](decisions.md#d30)); then a server that was
   killed or crashed starts with the conversations of that moment. Without `-K` it
   starts with those of its last orderly end, without `-k` empty.
+  The snapshot also stores up to 1,048,576 generated token IDs across requests
+  for n-gram proposals. These IDs can reveal response content. Restrict access
+  to the file and use separate servers for different trust domains. On startup
+  the server rebuilds the index after validating the optional trailer. Legacy
+  snapshots start with an empty index.
+- With `-s hermes`, LoRA and greedy decoding, the MTP continuation threshold
+  blends the existing confidence threshold with measured marginal cost. Each
+  request tracks draft and verification times by chain length using TSC ticks.
+  The initial cost estimates were measured on a 2.7 GHz TSC host.
 - When the client closes the connection, the request stops (llama.cpp does the same).
 - Two requests are computed at a time, their tokens in one pass when both generate
   ([D35](decisions.md#d35)); each gets the text it gets alone, at about 60% of the speed

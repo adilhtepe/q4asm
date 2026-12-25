@@ -32,11 +32,12 @@ yielded: .space 8                   # the running request stopped to let another
 .lcomm main_tid, 8
 .lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
 .equ PQ_N, 8                        # chat requests that can wait
-.equ QUANTUM, 10000                 # ms of prompt processing after which a waiting request goes first
+.equ QUANTUM, 10000                 # initial prefill time slice, milliseconds
+.equ Y_BUDGET, 8                    # maximum interruptions of a single prefill
 .lcomm pq_fd, PQ_N*8                # the queue, the oldest first: connection,
 .lcomm pq_buf, PQ_N*8               # request bytes,
 .lcomm pq_len, PQ_N*8               # their number,
-.lcomm pq_y, PQ_N*8                 # and whether the request may still give way (1) or has (0)
+.lcomm pq_y, PQ_N*8                 # and its remaining yield budget
 .lcomm pq_n, 8
 .lcomm bf, (PQ_N+3)*8               # request buffers not in use
 .lcomm bf_n, 8
@@ -372,7 +373,7 @@ serve:
     jmp 1b
 31: mov [rip+cfd], rax
     mov qword ptr [rip+h_mode], 0
-    mov qword ptr [rip+cur_y], 1
+    mov qword ptr [rip+cur_y], Y_BUDGET
 4:  mov qword ptr [rip+client_gone], 0
     mov qword ptr [rip+yielded], 0
     mov rdi, [rip+cfd]              # 30 s to receive, 30 s for a send to make progress
@@ -384,8 +385,20 @@ serve:
     mov qword ptr [rip+cur_logits], 0   # the workspaces they lie in are the other fiber's too
     cmp qword ptr [rip+yielded], 0
     je 5f
-    mov rax, [rip+pq_n]             # it let another go first: to the end of the queue, and
-    lea rcx, [rip+pq_fd]            # it does not give way again
+    # feed_check made room. Resume immediately after the short request.
+    mov rax, [rip+pq_n]
+.Lq_open:
+    cmp rax, 1
+    jbe .Lq_slot
+    .irp field, fd, buf, len, y
+    lea rcx, [rip+pq_\field]
+    mov rdx, [rcx+rax*8-8]
+    mov [rcx+rax*8], rdx
+    .endr
+    dec rax
+    jmp .Lq_open
+.Lq_slot:
+    lea rcx, [rip+pq_fd]
     mov rdx, [rip+cfd]
     mov [rcx+rax*8], rdx
     lea rcx, [rip+pq_buf]
@@ -395,9 +408,10 @@ serve:
     mov rdx, [rip+h_len]
     mov [rcx+rax*8], rdx
     lea rcx, [rip+pq_y]
-    mov qword ptr [rcx+rax*8], 0
-    inc rax
-    mov [rip+pq_n], rax
+    mov rdx, [rip+cur_y]
+    dec rdx
+    mov [rcx+rax*8], rdx
+    inc qword ptr [rip+pq_n]
     jmp 1b
 5:  mov eax, 3                      # close
     mov rdi, [rip+cfd]
@@ -757,7 +771,7 @@ side_door:
     lea rcx, [rip+pq_len]
     mov [rcx+rax*8], rdx
     lea rcx, [rip+pq_y]
-    mov qword ptr [rcx+rax*8], 1
+    mov qword ptr [rcx+rax*8], Y_BUDGET
     inc rax
     mov [rip+pq_n], rax
     jmp 2f
@@ -779,14 +793,53 @@ side_door:
     pop rbx
 9:  ret
 
-# feed_hook of the server (called before every batch of a prompt): client_check, and a
-# prompt that has been processed for QUANTUM ms while a request waits stops here to let it
-# go first (yielded = 1; the request is run again afterwards and finds what it has done
-# among the kept sequences).  A request does that once.  -> rax != 0: stop.
+# Only fiber zero may yield, up to Y_BUDGET times. Move the first small
+# queued request to the front. Keep the rest in order, with one free slot
+# for the paused request. No fiber switch between selection and reinsertion.
 feed_check:
     call client_check
     test rax, rax
     jnz 9f
+    cmp qword ptr [rip+cur_y], 0
+    je 8f
+    cmp qword ptr [rip+h_len], 65536
+    jb 8f
+    mov rcx, [rip+pq_n]
+    test rcx, rcx
+    jz 8f
+    cmp rcx, PQ_N
+    jae 8f
+    call now_ms
+    sub rax, [rip+t_run]
+    mov edx, QUANTUM
+    cmp qword ptr [rip+cur_y], Y_BUDGET
+    je .Lq_time
+    mov edx, QUANTUM*3              # longer slices on resumption to bound overhead
+.Lq_time:
+    cmp rax, rdx
+    jb 8f
+    xor ecx, ecx
+    lea rdi, [rip+pq_len]
+1:  cmp qword ptr [rdi+rcx*8], 32768
+    jbe 2f
+    inc rcx
+    cmp rcx, [rip+pq_n]
+    jb 1b
+    jmp 8f
+2:  test rcx, rcx
+    jz 3f
+    .irp field, fd, buf, len, y
+    lea rdi, [rip+pq_\field]
+    mov rax, [rdi+rcx*8]
+    mov rdx, [rdi+rcx*8-8]
+    mov [rdi+rcx*8-8], rax
+    mov [rdi+rcx*8], rdx
+    .endr
+    dec rcx
+    jmp 2b
+3:  mov qword ptr [rip+yielded], 1
+    mov eax, 1
+    ret
 8:  xor eax, eax
 9:  ret
 

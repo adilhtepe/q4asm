@@ -133,10 +133,27 @@ _start:
     jne 32f
     mov dword ptr [rip+sp_mode], 1
     jmp 31f
-32: cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
+32: cmp dword ptr [rsi], 0x6d726568 # -s hermes, like code with a greedy chat default
+    jne .Lcheck_code
+    cmp word ptr [rsi+4], 0x7365
+    jne 36f
+    cmp byte ptr [rsi+6], 0
+    jne 36f
+    mov dword ptr [rip+gn_code], 2
+    jmp .Lgain_common
+.Lcheck_code:
+    cmp dword ptr [rsi], 0x65646f63 # "-s code": LoRA greedy code generation
+    jne .Lgain_default
+    cmp byte ptr [rsi+4], 0
+    jne 36f
+    mov dword ptr [rip+gn_code], 1
+    jmp .Lgain_common
+.Lgain_default:
+    cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
     jne 36f
     cmp byte ptr [rsi+4], 0
     jne 36f
+.Lgain_common:
     mov dword ptr [rip+sp_mode], 2
     mov dword ptr [rip+sp_low], 0xbf800000  # no pause
     jmp 31f
