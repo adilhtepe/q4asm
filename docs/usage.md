@@ -28,9 +28,17 @@ be the first word. On a laptop with a Core Ultra 5
     threads:   12
     cpus:      0 1 2 3 4 5 6 7 8 9 10 11 12 13
 
-The development server has AVX, two nodes and 128 GB: by the rules below its lines are
-`avx`, 2 nodes, 24 threads, and the cpus `0 .. 11 24 .. 35 | 12 .. 23 36 .. 47`, the
-order that was fixed in the source before (not printed there yet).
+The development server has AVX, two nodes and 128 GB. There it prints:
+
+    processor: AVX
+    kernels:   avx (qdot.s; kfile.inc for the K blocks if the experts stay in the file)
+    memory:    128855 MiB
+    weights:   decided when a model is loaded, by its size
+    nodes:     2
+    threads:   24
+    cpus:      0 1 2 3 4 5 6 7 8 9 10 11 24 25 26 27 28 29 30 31 32 33 34 35 | 12 13 14 15 16 17 18 19 20 21 22 23 36 37 38 39 40 41 42 43 44 45 46 47
+
+which is the order that was fixed in the source before.
 
 | Line | What it is, and what follows |
 |---|---|

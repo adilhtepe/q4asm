@@ -3461,3 +3461,74 @@ the gap named above, on the laptop, is under "Needs the model": the logits of 48
 and the state of `gen` against the build of `84d3c8f`, T-ISA with the model, T-CHAT,
 T-BATCH, T-TWO, T-SPEC and T-SRV. It takes the machine while it runs and waits for the
 owner's word.
+
+<a id="d91"></a>**D91 - The engine of the development server is part of `main` (2026-12-25, on request: work on the open items, every trial on the server).**
+
+**What was found.** The service on the server had run a build since 2026-12-21 whose sources
+were in no branch on GitHub: one commit that was never pushed (`5b1bd41`, 2026-12-20) and,
+on top of it, changes in nine files that were never committed. D87 and D89 had merged every
+branch and could not see them. They are now a commit as they stood, and that commit, built
+on the server under `en_US.UTF-8`, gives the installed binary bit for bit (sha256
+`5c0134e7...`); under `C` it does not. So the order in which the server's builds were
+linked, which D87 left open, is that of `en_US.UTF-8`.
+
+**What it brings.** `-s code` and `-s hermes`, drafting thresholds for greedy code with an
+adapter, the second weighed against what drafts and verification cost in the request that
+runs; draft rows for Rust, Go and JavaScript when the last message names the language; a
+checkpoint at the exact place where conversations part (it was 128 tokens before,
+[D50](#d50)); the logits of a prompt's end kept with a parked conversation; a long prompt
+that gives way to a short request, up to eight times, where [D35](#d35) had taken that out;
+n-gram tokens in the file of kept conversations; no output layer for the parts of a prompt
+that are not its last; kernels that take two to eight activations a pass; `reasoning` as
+Hermes Agent sends it, and `max` and `ultra` as names for `xhigh`; a shorter path for
+adapters of rank 16 and 32. [usage.md](usage.md#options-before-the-command-in-this-order) and
+[architecture.md](architecture.md) describe them. No measurement of these changes against
+the build before them was written down in this repository; the experiments that came after
+them on the server (57 to 67 in its `build/`) were not installed and are not part of this.
+
+**The merge.** Four files had conflicts. In `src/http.s` D90 had marked the rest of the old
+ten-second quantum as dead; the server's work uses it again, so its code stands and the
+marks are gone. In `src/main.s` the two values of `-s` went into the reader of options that
+D90 wrote, and into the usage text.
+
+**Placement.** The layout to keep is now the one of the installed build, since that is the
+one that ran. Against it, 234 code symbols lie where they were, 172 behind `src/main.s` a
+whole page on, and every constant and every variable of it in the same place of its page;
+only 14 symbols inside `gguf.s`, `main.s` and `tok.s` moved otherwise. Two
+things had to be done for that. The `.skip` of `src/main.s` have new sizes. And ld begins
+the variables at a page only where that takes fewer pages than beginning them where the
+constants end; the merged program was on the wrong side of that rule, so that every
+variable lay 872 bytes further into its page on the server and 920 on the laptop, whose
+tools add a note of 48 bytes. 3,000 unused bytes at the end of the program (`src/zzio.s`)
+bring it back on both.
+
+**What a review of the merge found.** Two defects that neither side had alone, both
+corrected through a call in the place of an instruction of the same length, so that nothing
+measured moved (`src/zzhook.s`):
+
+- `hc_mix` normalizes and quantizes in one pass since the server's work, and then always
+  put the activation into the order that the AVX kernel for Q8_0 rows reads. The kernels
+  for AVX2 and AVX-VNNI ([D87](#d87)) read it in the order of the file, so on every machine
+  but the server each hyper-connection product was wrong: on a written matrix the values
+  were off by as much as the largest of them. The server, which has AVX only, was not
+  affected. No check without the model ran that code; T-HC, new, does, and fails with the
+  code before the correction.
+- A long prompt gave way to a short request although the second fiber was free to take it,
+  which cost two copies of the conversation's state and left the long prompt on the fiber
+  that cannot give way. It gives way now only when both have a request.
+
+Two smaller findings are left open in [plan.md](plan.md#open).
+
+**Checks corrected.** `tools/elf2macho.py` refused a program whose constants and variables
+share a page of the ELF file; it writes every segment to pages of its own now, and
+T-MACHO compares by address. T-MACHO finds a versioned `llvm-objdump`, as Ubuntu has it.
+
+**Verified on the server**, with the service running and at the lowest priority:
+`make check-nomodel` (the first run there of the checks of D90: with the build of `b4b5e11`
+all passed but T-MACHO, for the name of the tool), T-TOK with 34 texts of 34 as in llama.cpp,
+the two beyond 65,536 bytes among them, and T-CHAT. `make check-nomodel` was run again, with
+T-HC, after the two corrections above; T-TOK and T-CHAT ran before them.
+
+**Not verified.** Nothing has loaded the weights with this build. The service holds 60 GB
+and leaves no room for a second engine, so T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV, T-AGAIN
+and the measurement against the installed build wait until it may be stopped.

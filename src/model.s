@@ -1852,7 +1852,7 @@ hc_mix:
     call rms_q8_4
     pop rdi
     mov ecx,HCD
-    call transpose_q8r
+    call hc_order                   # transpose_q8r, where the kernel reads them so (zzhook.s)
     pop r15
     pop r14
     pop r13

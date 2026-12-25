@@ -249,6 +249,11 @@ check-isa: $(Q) need-model
 .PHONY: check-isa-file
 check-isa-file: $(Q)
 	python3 tests/isa_check.py $(Q)
+# T-HC: the hyper-connection mix, called from a small program of its own, against NumPy with
+# every level of kernels the processor has; no model needed.
+.PHONY: check-hc
+check-hc: $(Q)
+	python3 tests/hc_check.py build $(Q)
 # T-LORA: synthetic GGUF adapter checked against NumPy.
 .PHONY: check-lora
 check-lora: $(Q)
@@ -327,7 +332,7 @@ check-make: $(Q)
 # The checks that need no model, no llama.cpp tree and no server.  They need Python with
 # NumPy and gguf-py (GGUF_PY or an installed gguf package) and, for T-MACHO, llvm-objdump.
 .PHONY: check-nomodel
-check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-io check-abs check-macho check-macemu check-macenv check-make
+check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-hc check-io check-abs check-macho check-macemu check-macenv check-make
 # All checks but T-CTX above and check-a64: those without the model first, then
 # need-model, need-refs and build/ref (which asks for W), so that a tree without the
 # model, the dumps of `make refs` or the llama.cpp tree is told so before the first check

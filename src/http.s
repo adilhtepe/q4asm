@@ -809,7 +809,8 @@ feed_check:
     je 8f
     cmp qword ptr [rip+h_len], 65536
     jb 8f
-    mov rcx, [rip+pq_n]
+    call pq_wait                    # rcx = pq_n, 0 while the second fiber is free (zzhook.s)
+    .skip 2, 0x90                   # as long as the load it replaced
     test rcx, rcx
     jz 8f
     cmp rcx, PQ_N
