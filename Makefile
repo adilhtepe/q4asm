@@ -16,7 +16,7 @@ LDFLAGS := -static -e env_start
 # check-place (T-PLACE) sees a code symbol that moved and a file whose code grew, and in
 # the files with the kernels an instruction that moved (tests/place_check.py says what it
 # does not see).
-MAIN_SIZES := 9258 5195
+MAIN_SIZES := 9321 5195
 q4asm: $(OBJ)
 	@set -- $$(size -A build/main.o | awk '$$1 == ".text" || $$1 == ".rodata" {print $$2}'); \
 	 test "$$1 $$2" = "$(MAIN_SIZES)" || { echo "q4asm: code and constants of src/main.s are $$1 and $$2 bytes, not $(MAIN_SIZES): change its two .skip so that each grows by whole pages, then MAIN_SIZES (docs/agent-engineering.md, Code placement)"; exit 1; }
@@ -31,7 +31,7 @@ MACDEF := --defsym MACOS=1
 q4asm-macos: build/mac/q4asm.elf tools/elf2macho.py
 	python3 tools/elf2macho.py $< $@
 # src/main.s has another size there (its system calls are calls), guarded as above.
-MAIN_SIZES_MAC := 9267 5195
+MAIN_SIZES_MAC := 9330 5195
 build/mac/q4asm.elf: $(SRC:src/%.s=build/mac/%.o)
 	@set -- $$(size -A build/mac/main.o | awk '$$1 == ".text" || $$1 == ".rodata" {print $$2}'); \
 	 test "$$1 $$2" = "$(MAIN_SIZES_MAC)" || { echo "q4asm-macos: code and constants of src/main.s are $$1 and $$2 bytes, not $(MAIN_SIZES_MAC): change its .skip under MACOS (docs/agent-engineering.md, Code placement)"; exit 1; }

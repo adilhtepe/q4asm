@@ -28,9 +28,9 @@ the same address with the same protection (at the start and at most) and the sam
 bytes, with zeros behind them up to the end of the page where the segment is larger in
 memory than in the file.
 
-Where llvm-objdump is not installed the check says so and fails; LLVM_OBJDUMP names the
-program where it has another name (llvm-objdump-19). No model needed. What the check
-cannot show is that the kernel of the MacBook does what its sources say: that is T-MAC.
+Where llvm-objdump is not installed the check says so and fails; the newest
+llvm-objdump-<version> of PATH stands in for it, and LLVM_OBJDUMP names any other. No
+model needed. What the check cannot show is that the kernel of the MacBook does what its sources say: that is T-MAC.
 
 Usage: macho_check.py <q4asm-macos> [<the ELF file it was made from>]
 """
@@ -97,11 +97,20 @@ def number(command, field):
         return 0
 
 
+def installed():
+    """llvm-objdump, or where only a versioned one is in PATH (Ubuntu: llvm-objdump-21) the newest."""
+    if shutil.which("llvm-objdump"):
+        return "llvm-objdump"
+    found = {int(m.group(1)) for d in os.get_exec_path() if os.path.isdir(d)
+             for m in (re.fullmatch(r"llvm-objdump-(\d+)", name) for name in os.listdir(d)) if m}
+    return f"llvm-objdump-{max(found)}" if found else "llvm-objdump"
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     path = sys.argv[1]
-    objdump = os.environ.get("LLVM_OBJDUMP", "llvm-objdump")
+    objdump = os.environ.get("LLVM_OBJDUMP") or installed()
     if not shutil.which(objdump):
         print(f"T-MACHO: {objdump} is not installed (it comes with LLVM; LLVM_OBJDUMP names it where it is called "
               "otherwise): the check cannot run")
@@ -227,12 +236,13 @@ def main():
             h, what = home[0], f"the segment at {address:#x} of {elf}"
             if h["init"] != want or h["max"] != want:
                 fault(f"{h['name']} is {h['init']}, at most {h['max']}; {what} is {want}")
-            if address - h["vmaddr"] != offset - h["fileoff"] or offset + filesz > h["fileoff"] + h["filesize"]:
-                fault(f"{h['name']} does not hold the {filesz:#x} bytes of {what} at their place in the file ({offset:#x})")
-            elif new[offset:offset + filesz] != old[offset:offset + filesz]:
-                where = next(i for i in range(filesz) if new[offset + i:offset + i + 1] != old[offset + i:offset + i + 1])
+            place = h["fileoff"] + address - h["vmaddr"]     # of its bytes in the Mach-O file
+            if place + filesz > h["fileoff"] + h["filesize"]:
+                fault(f"{h['name']} has no room for the {filesz:#x} bytes of {what}")
+            elif new[place:place + filesz] != old[offset:offset + filesz]:
+                where = next(i for i in range(filesz) if new[place + i:place + i + 1] != old[offset + i:offset + i + 1])
                 fault(f"{h['name']} has other bytes than {what}, the first at {address + where:#x}")
-            elif memsz > filesz and any(new[offset + filesz:h["fileoff"] + h["filesize"]]):
+            elif memsz > filesz and any(new[place + filesz:h["fileoff"] + h["filesize"]]):
                 # Linux clears the rest of the last page of the file; macOS maps it as it is.
                 fault(f"{h['name']} has bytes that are not zero behind the {filesz:#x} of {what}, where its "
                       "variables without a value begin")

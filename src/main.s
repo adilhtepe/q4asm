@@ -93,7 +93,7 @@ s_usage_2:  .ascii "       q4asm env (without options)\n"
             .ascii "       q4asm bench-mv <tensor> <rounds> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-lookup <tensor> <row> <model.gguf> [<second split file>]\n"
-            .ascii "       q4asm [-b <tokens per batch, 1 to 128>] [-s <drafts per round, auto or gain>] [-q <6, 5 or 4>] [-l] <command>\n"
+            .ascii "       q4asm [-b <tokens per batch, 1 to 128>] [-s <drafts per round, auto, gain, code or hermes>] [-q <6, 5 or 4>] [-l] <command>\n"
             .ascii "       q4asm [-k <file>] [-K <seconds>] [-M <draft block.gguf>] [-F <file of token ids>] [-L <directory>] <command>\n"
             .asciz "       q4asm [-P] [-G] <command>; the options in any order, each once (--lora, --lora-scaled: eight in all)\n"
 e_port:     .asciz "q4asm: the port of serve must be a number from 1 to 65535\n"
@@ -110,7 +110,7 @@ e_port:     .asciz "q4asm: the port of serve must be a number from 1 to 65535\n"
 .equ OK_FLAG, 0                     # no value: the variable becomes 1
 .equ OK_PATH, 1                     # a word: the variable gets its address
 .equ OK_NUM, 2                      # a number from O_MIN to O_MAX: the variable gets it
-.equ OK_SPEC, 3                     # -s: a number, auto or gain
+.equ OK_SPEC, 3                     # -s: a number, auto, gain, code or hermes
 .equ O_T, 0
 .macro option name, kind, min, max, var
     .ascii "\name"
@@ -132,7 +132,7 @@ opt_tab:
     option "-P", OK_FLAG, 0, 0, tab_mem             # the lookup tables in private memory too
     option "-G", OK_FLAG, 0, 0, smp_plain           # the sampler without its short cuts (tests)
 .equ O_N, (. - opt_tab) / O_SIZE
-.skip 2497, 0
+.skip 2483, 0
 
 .bss
 .lcomm batch_ids, TMAX*4
@@ -222,10 +222,27 @@ _start:
     jne 32f
     mov dword ptr [rip+sp_mode], 1
     jmp .Lopt
-32: cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
+32: cmp dword ptr [rsi], 0x6d726568 # -s hermes, like code with a greedy chat default
+    jne .Lcheck_code
+    cmp word ptr [rsi+4], 0x7365
+    jne 36f
+    cmp byte ptr [rsi+6], 0
+    jne 36f
+    mov dword ptr [rip+gn_code], 2
+    jmp .Lgain_common
+.Lcheck_code:
+    cmp dword ptr [rsi], 0x65646f63 # "-s code": LoRA greedy code generation
+    jne .Lgain_default
+    cmp byte ptr [rsi+4], 0
+    jne 36f
+    mov dword ptr [rip+gn_code], 1
+    jmp .Lgain_common
+.Lgain_default:
+    cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
     jne 36f
     cmp byte ptr [rsi+4], 0
     jne 36f
+.Lgain_common:
     mov dword ptr [rip+sp_mode], 2
     mov dword ptr [rip+sp_low], 0xbf800000  # no pause
     jmp .Lopt
@@ -1671,7 +1688,7 @@ mtp_is40:
 # the macOS builds a system call takes 5 bytes and not 2, and this file has one less than
 # it had then, so there the padding is 3 bytes longer.
 .ifdef MACOS
-.skip 3283, 0xcc
+.skip 3286, 0xcc
 .else
-.skip 3280, 0xcc
+.skip 3283, 0xcc
 .endif
