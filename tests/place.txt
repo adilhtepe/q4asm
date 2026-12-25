@@ -532,6 +532,6 @@ size .rodata 74 1 thread.s
 size .rodata 14004 4 tok.s
 size .rodata 79 1 util.s
 size .rodata 4 4 vec.s
-page .bss 1152
-page .data 920
+page .bss 256
+page .data 0
 page .rodata 0
