@@ -167,6 +167,8 @@ gguf_load:
     jae 3f
     mov rax, [r12]
     add r12, 8
+    test rax, rax                   # a dimension of 0: a tensor without elements
+    jz .Lerr_dim
     mov [rdi+T_DIMS+rdx*8], rax
     inc edx
     jmp 2b
@@ -238,6 +240,9 @@ gguf_load:
 .Lerr_ttype:
     lea rsi, [rip+e_ttype]
     jmp die
+.Lerr_dim:                          # (here, so that the short jumps to .Lerr_trunc from above
+    lea rsi, [rip+e_dim]            # and to .Lerr_data from below keep their length)
+    jmp die
 .Lerr_data:
     lea rsi, [rip+e_data]
     jmp die
@@ -252,7 +257,8 @@ need:
     ret
 
 # Stop unless the tensor rdi has whole blocks in a row and its data, at its offset from
-# the data section rbx, starts aligned and ends inside the file (end r14).
+# the data section rbx, starts aligned and ends inside the file (end r14). No dimension
+# is 0 here: gguf_load stops on one where it reads them.
 # Clobbers rax, rcx, rdx, rsi.
 tensor_fit:
     mov eax, [rdi+T_TYPE]
@@ -384,4 +390,5 @@ e_trunc:        .asciz "q4asm: the model file ends inside its header or a tensor
 e_align:        .asciz "q4asm: general.alignment is not a u32 power of two\n"
 e_ttype:        .asciz "q4asm: a tensor of the model file has a type this engine does not read\n"
 e_data:         .asciz "q4asm: the data of a tensor is not whole blocks, not aligned, or past the end of the file\n"
-.skip 86, 0xcc                       # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+e_dim:          .asciz "q4asm: a tensor of the model file has a dimension of 0\n"
+.skip 9, 0xcc                        # keeps the code of the files after this one a multiple of 256 bytes from where it was measured

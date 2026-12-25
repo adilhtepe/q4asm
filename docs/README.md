@@ -6,7 +6,7 @@ Start with the [README](../README.md) of the repository. From there:
 
 | Document | What it explains |
 |---|---|
-| [architecture.md](architecture.md) | How a request becomes tokens: modules, the life of a request, products as jobs, the worker thread, state and its versions, speculative decoding |
+| [architecture.md](architecture.md) | How a request becomes tokens: modules, the life of a request, products as jobs, the worker thread, state and its versions, speculative decoding, LoRA adapters, the macOS layer |
 | [model.md](model.md) | What the model computes for a token, in plain words, with the sizes that matter |
 | [hardware.md](hardware.md) | The processor the engine is written for, what was taken into account for each of its properties, and what the program finds and chooses on another machine |
 | [performance.md](performance.md) | Where the time goes, how the speed was reached, what did not help, and the limit of the memory bus |
@@ -27,8 +27,8 @@ These are the authoritative sources. The overviews above explain and link to the
 | Document | What it owns |
 |---|---|
 | [../SPEC.md](../SPEC.md) | The mathematics of the forward pass, read from llama.cpp's implementation, with what could not be determined (section 14) |
-| [decisions.md](decisions.md) | Decisions D1 to D89: what was chosen, why, and what was measured, including what was tried and rejected |
-| [plan.md](plan.md) | Milestones M1 to M8, measured results, acceptance criteria of the forward pass, open items |
+| [decisions.md](decisions.md) | Decisions D1 to D90: what was chosen, why, and what was measured, including what was tried and rejected |
+| [plan.md](plan.md) | Milestones M1 to M9, measured results, acceptance criteria of the forward pass, open items |
 | [standards.md](standards.md) | Engineering rules R1 to R6 |
 | [agent-engineering.md](agent-engineering.md) | The map of sources for work on the code: code map, test identities, environment, workflow |
 | [reviews/perf-review-2026-12-07.md](reviews/perf-review-2026-12-07.md) | The first performance review, of the single-threaded version; a historical record |

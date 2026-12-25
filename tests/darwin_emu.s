@@ -9,7 +9,7 @@
 # rcx, r11 and rdx overwritten), starts a thread with the registers the kernel sets and
 # no others, and enters a signal trampoline with the kernel's arguments and checks the
 # token sigreturn brings back.  What it cannot show: that the real kernel agrees with
-# these sources.  That takes a run on the MacBook (docs/machine.md).
+# these sources.  That takes a run on the MacBook (docs/machines/mbp2019.md).
 .intel_syntax noprefix
 
 .macro LINUX n
@@ -28,6 +28,7 @@
 .equ POISON, 0x5a5a5a5a5a5a5a5a
 .equ SECRET, 0x1234567887654321
 .equ UC_FLAVOR, 30
+.equ EMU_MEMSIZE, 8 << 30            # hw.memsize: the memory of the MacBook (e_sysctl)
 
 .lcomm emu_reg, 8
 .lcomm emu_start, 8
@@ -84,6 +85,7 @@ darwin_emu:
     EMU 184, e_sigreturn
     EMU 197, e_mmap
     EMU 201, e_ftruncate
+    EMU 202, e_sysctl
     EMU 230, e_poll
     EMU 329, e_sigmask
     EMU 339, e_fstat64
@@ -314,6 +316,64 @@ e_gettimeofday:
     add rax, [rsp+8]
     mov [r13], rax
 2:  add rsp, 16
+    jmp emu_zero
+
+# sysctl(name, namelen, old, oldlenp, new, newlen): a name is 2 to 12 ints (EINVAL).  One
+# name is emulated, {CTL_HW 6, HW_MEMSIZE 24}: hw.memsize, the bytes of physical memory
+# in 64 bits (kern_mib.c), here EMU_MEMSIZE: the 8 GiB of the MacBook this build is for
+# (docs/machines/mbp2019.md), whatever the machine below has.  So with the model the
+# program chooses under the stand-in what it chooses there (the experts stay in the file
+# and are read ahead): `make check-batch check-two Q=./q4asm-macemu` runs that code.  The
+# small files of the checks without the model fit into 8 GiB and do not reach it.
+# As kern_newsysctl.c has it (sysctl, sysctl_root, sysctl_io_number, sysctl_old_user):
+# the value cannot be set (EPERM); without a buffer the length 8 is written; a buffer of 4
+# bytes gets the value in 32 bits if it fits (ERANGE if not); any other buffer below 8
+# bytes gets nothing and the length 0, and the call succeeds all the same; a buffer
+# without a place for its length is ENOMEM.
+e_sysctl:
+    lea eax, [rsi-2]
+    cmp eax, 10
+    ja emu_einval
+    cmp esi, 2
+    jne emu_fatal                   # other names: not used, not emulated
+    cmp dword ptr [rdi], 6
+    jne emu_fatal
+    cmp dword ptr [rdi+4], 24
+    jne emu_fatal
+    test r8, r8
+    jz 1f
+    mov eax, 1                      # EPERM
+    jmp emu_err
+1:  mov r12, rdx
+    mov r13, r10
+    mov rbp, EMU_MEMSIZE
+    test r12, r12
+    jnz 2f
+    test r13, r13
+    jz emu_zero
+    mov qword ptr [r13], 8
+    jmp emu_zero
+2:  test r13, r13
+    jnz 3f
+    mov eax, 12                     # ENOMEM
+    jmp emu_err
+3:  mov rax, [r13]
+    cmp rax, 4
+    jne 5f
+    movsxd rax, ebp
+    cmp rax, rbp
+    je 4f
+    mov eax, 34                     # ERANGE
+    jmp emu_err
+4:  mov [r12], ebp
+    mov qword ptr [r13], 4
+    jmp emu_zero
+5:  cmp rax, 8
+    jae 6f
+    mov qword ptr [r13], 0
+    jmp emu_zero
+6:  mov [r12], rbp
+    mov qword ptr [r13], 8
     jmp emu_zero
 
 # sigaction(sig, {handler, trampoline, mask (32 bits), flags (32 bits)}, old).

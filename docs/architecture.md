@@ -17,7 +17,7 @@ flowchart TB
         fib["fiber.s<br/>two requests at a time"]
         json["json.s<br/>read and write JSON"]
         chat["chat.s<br/>chat template, tools,<br/>prefix reuse, streaming"]
-        tok["tok.s<br/>tokenizer (BPE)"]
+        tok["tok.s, ztok.s<br/>tokenizer (BPE)"]
     end
     subgraph gen [Generation]
         g["gen.s<br/>token sequence, sampler,<br/>drafts, checkpoints"]
@@ -34,7 +34,7 @@ flowchart TB
     subgraph base [Base]
         gguf["gguf.s<br/>maps the model file"]
         deq["dequant.s<br/>weights to f32 (reference path)"]
-        util["util.s, io.s<br/>memory, strings, output"]
+        util["util.s, io.s, zzio.s<br/>memory, strings, output"]
     end
     http --> json --> chat
     chat --> tok
@@ -47,21 +47,31 @@ flowchart TB
 ```
 
 `main.s` holds `_start`, the options and the commands (`serve`, `gen`, `fwd`,
-`tokenize`, `bench-mv` and the test commands of [usage.md](usage.md)).
+`tokenize`, `bench-mv` and the test commands of [usage.md](usage.md)). `lora.s` and, in
+the macOS build, `macos.s` are not in the picture; they have sections of their own:
+[LoRA adapters](#lora-adapters), [The macOS layer](#the-macos-layer).
 
 ## Start-up
 
 0. `zenv.s` is where the program starts: it asks the processor for its instructions,
    finds the cpus with their cores and memory nodes and the size of the memory, and
    decides which kernels run and how many threads there are by default
-   ([hardware.md](hardware.md#running-it-on-another-machine)). Then `main.s` reads the
-   options and the command.
+   ([hardware.md](hardware.md#running-it-on-another-machine)). Unless the
+   line begins with `-t`, it puts that number as `-t n` in front of the arguments. Then
+   `main.s` reads the options, in any order, and the command; a `-t` further on in the
+   line replaces the number put in front. The port of
+   `serve` is checked here, before a file is opened.
 1. `gguf.s` maps the two split files and fills a table of tensors and metadata. Nothing
    is read yet.
-2. `tok.s` builds the tokenizer from the vocabulary and merge tables in the file.
-3. `model.s` looks up the tensors of every block by name and checks their shapes and
-   types. A missing or misshapen tensor ends the program with a message
-   ([R4](standards.md#r4)).
+2. `tok.s` builds the tokenizer from the vocabulary and merge tables in the file. Each
+   of the 256 bytes must be a token, so that no byte of a text is lost.
+3. `model.s` first has the numbers the engine is built for compared with the metadata of
+   the file (`hp_check` in `zhparam.s`: 38 keys, among them the architecture, the widths,
+   the counts of heads, experts and blocks, the constants of rope and of the n-gram
+   embedding). Then it looks up the tensors of every block by name and checks their
+   shapes and types. A number that differs, or a missing or misshapen tensor, ends the
+   program with a message ([R4](standards.md#r4)). A key the file does not have is not
+   checked.
 4. `thread.s` starts the worker threads (23 on the server) and pins every thread to
    the cpu `zenv.s` found for it.
 5. `model_localize` copies the weights that products read (22.7 GiB) into private memory.
@@ -172,8 +182,10 @@ Points worth knowing:
 - **Hostile input.** Sizes are checked where data enters; a malformed request gets a
   400, 411 or 413 and the server goes on (T-SRV sends about 45 such requests). The model
   file is read the same way: every length, count, offset and tensor shape is checked
-  against the end of the file and the shapes the engine is built for, and a damaged file
-  stops the program with a message ([D80](decisions.md#d80); T-GGUF writes 29 such files).
+  against the end of the file and the shapes the engine is built for, a dimension of 0 is
+  refused, the metadata is compared with the engine's numbers, and a file that does not
+  pass stops the program with a message ([D80](decisions.md#d80),
+  [D90](decisions.md#d90); T-GGUF writes 148 files, 106 of which must be refused).
 
 ## The forward pass
 
@@ -378,25 +390,114 @@ of its frame that the tool list of the request fixes (function name, next requir
 parameter, closing tags) as drafts ([D27](decisions.md#d27)); the tool of the call is
 looked up in the request once a call ([D64](decisions.md#d64)).
 
+## LoRA adapters
+
+`--lora <file>` and `--lora-scaled <file> <scale>` name up to eight adapters in GGUF form
+([usage.md](usage.md) has the options and what an adapter may hold). `lora.s`
+applies them without changing a weight of the model:
+
+- **At start.** `lora_load` runs once the model's files, and the file of `-M`, are
+  mapped. Each adapter file goes through the same reader (`gguf_load`). Its metadata
+  must name the architecture `qwen4exp` and the type `lora`. Every pair of tensors
+  `<name>.lora_a` and `<name>.lora_b` must belong to a tensor of the model that is a
+  matrix of a product, one of the two lookup tables or one of the two convolutions
+  (`model_lora_kind`; a norm or another vector is refused), once in a file, with its
+  shape, a rank from 1 to 8192 and weights in F16, BF16 or F32. Anything else ends the
+  program with a message ([R4](standards.md#r4)). The adapter's matrices stay in the
+  mapped file, in the precision they are stored in; a tensor keeps a list of its
+  adapters in the order of the command line.
+- **A matrix product.** The product itself is as without adapters: quantized weights,
+  quantized activation, the same kernels. Beside it, `mv_seg` and `mv_pair` (`blas.s`)
+  note the adapters of the segment's tensor and the float activation of each pair
+  (`lora_segment`, `lora_record`). `mv_run` calls `lora_prepare`, which multiplies the
+  activation with A once for each pair (shared with the two helper threads through
+  `pool_pair` when there are several) and puts `lora_after` in the place of the
+  product's post-operation. In the row job every thread then adds, to each row it has
+  computed, the row of B times that vector times the adapter's coefficient, and goes on
+  to the post-operation the product had. A stack of experts has an A and a B for every
+  expert; a segment must lie within one expert.
+- **The draft head.** Its matrix is a copy of rows of the output layer, so it takes the
+  output layer's adapters with the list of the rows it holds (`lora_alias`).
+- **The lookup tables.** A row of the token embeddings or of the n-gram table is
+  dequantized first; `lora_lookup` then adds the row of A for that id times B.
+- **The two convolutions** (linear attention and the n-gram embedding) read their
+  weights directly, not through a product. Their updated weights are computed once at
+  start.
+
+The size and the modification time of every adapter file and its scale go, in their
+order, into the identity that the file of `-k` carries (`gguf_id`), so conversations
+kept with one set of adapters are not brought back under another.
+
+T-LORA checks products, rows of single experts, lookups, the convolution weights and
+adapters that must be refused against NumPy ([testing.md](testing.md)). It does so with
+`test-linear`, `test-linear-at` and `test-lookup` on small files the test writes. The
+model's matrices in them are F32, the adapters' F16, BF16 and F32, so no product of
+quantized weights is checked with an adapter. No saved check runs the model with an
+adapter. The adapters came with commit `d279755` (2026-12-20);
+[decisions.md](decisions.md) has no entry on their design, only what that commit did to
+the placement of the code ([D89](decisions.md#d89)).
+
+## The macOS layer
+
+The engine makes Linux system calls and nothing else. The second build target
+(`make q4asm-macos`) assembles the same sources with the symbol `MACOS`, and that changes
+one thing: the mnemonic `syscall` becomes a macro (`defs.inc`), so that every system call
+of the engine is `call os_call`. `os_call` (`macos.s`) takes the Linux call number and
+arguments, makes the macOS call that does the same, and returns the result where Linux
+returns it. An error comes back as a negative number, as on Linux; `EAGAIN`, the one
+error the engine tests for whose number differs, is translated, and the others keep the
+number macOS gives.
+
+- A table by Linux call number, of 31 entries, leads to a routine for each call.
+  Thirteen calls differ in the number only (`read`, `write`, `close`, `poll`, `socket`,
+  `listen`, `accept` among them). Others differ in bits or layouts (`open`, `fstat`,
+  `mmap`, `bind`, `setsockopt`, `sendto`, `recvfrom`), and `madvise` is given in pieces
+  of 128 KiB.
+- `clone` becomes `bsdthread_create`: the new thread starts in a routine of the layer,
+  which leaves it where `clone` would have, after the call and on its own stack.
+  `futex` becomes `ulock_wait` and `ulock_wake` on the same word. macOS has no call
+  that pins a thread, so `sched_setaffinity` does nothing. `sysinfo` is answered with
+  the memory of the machine alone, from `sysctl` `hw.memsize`.
+- A signal enters through a trampoline of the layer, which calls the engine's handler
+  and returns to the kernel.
+- The program is linked as on Linux. `tools/elf2macho.py` writes a Mach-O header over
+  the ELF header and keeps every segment where it is: a static executable, without
+  libc and without the system's dynamic linker.
+
+The numbers and layouts are those of one release, macOS 10.14.6. `tests/darwin_emu.s`
+is a stand-in for that kernel on Linux, written from the kernel's sources and not from
+the layer; the build `q4asm-macemu` runs the engine through the layer and the stand-in,
+so the layer can be checked where the engine is developed.
+[machines/mbp2019.md](machines/mbp2019.md) owns the table of calls, the reasons, and
+what is verified and what is not.
+
 ## Memory
 
 | What | Size | Where |
 |---|---|---|
 | The model file | 2 splits, mapped read-only | page cache |
-| Private copy of the weights | 10.5 GB | half on each socket, by rows |
-| Private copy of the lookup tables (`-P`) | 10.5 GB | where memory is free; pages of the file that the copy brought into the page cache are given back |
+| Private copy of the weights | 22.7 GiB where every matrix is copied (the server); 2.3 GiB where the expert stacks (20.4 GiB) stay in the mapped file ([machines/laptop.md](machines/laptop.md#what-the-program-finds-and-takes)). The two lookup tables are not in it | half on each socket, by rows: 11.46 and 11.39 GiB of private memory on the server's two nodes after a start, the state included (2026-12-10, [machines/dl360p.md](machines/dl360p.md#constants-chosen-on-this-machine)) |
+| Private copy of the lookup tables (`-P`) | 11.0 GiB: the n-gram table (10.7 GiB) and the token embeddings (0.27 GiB), by their shapes ([SPEC.md](../SPEC.md), section 1) and their type, IQ4_NL | where memory is free; pages of the file that the copy brought into the page cache are given back |
 | Workspace of a token | about 1.7 MB, one per position of a batch | main thread's socket |
 | State sets | 17 sets of about 66 MB | written by the threads that update them |
 | Attention cache | about 22 KB per token of context, half floats | grows with the context, up to 131,072 tokens ([D82](decisions.md#d82)) |
 | Checkpoints | 16 copies of a state set | allocated at start |
 | Kept sequences | up to 4; each its attention caches (22 KB per token) and its checkpoints (up to 1 GB) | address space at start, memory as they are used |
 
-There is no allocator: memory comes from `mmap`, everything is allocated at
-start, and nothing is freed while the program runs.
+There is no allocator: memory comes from `mmap`, and nearly everything is allocated at
+start and kept while the program runs. One exception comes with a request: a piece of
+text of more than 65,536 bytes without a break gets tables for its length, 9 bytes for
+each of its bytes, which go back to the system when it is tokenized (`tok_long`,
+`tok_short` in `ztok.s`).
 
 ## Errors
 
 A failure ends the program through `die` with a message that starts with `q4asm: `
 ([R4](standards.md#r4)). The exception is the server's request path, where bad input from
-a client is answered with an HTTP error and the server continues. No routine returns a
-wrong result silently: sizes, types and block multiples are checked where the data enters.
+a client is answered with an HTTP error and the server continues. The rule is that no
+routine returns a wrong result silently: sizes, types and block multiples are checked
+where the data enters. Output is part of it since [D90](decisions.md#d90): every write to
+standard output ends in `out_write` (`zzio.s`), which writes all of the bytes or ends the
+program with a message and exit status 1. The command `serve` drops them and goes on.
+Where the code does not meet the rule,
+[plan.md](plan.md#open-items) lists it.

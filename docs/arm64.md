@@ -50,7 +50,10 @@ the model at a useful speed only on an ARM machine with the memory for it.
 ## How the port is written
 
 - **Same files, same routines, same order.** `a64/io.s` is `src/io.s`, `gguf_load` is
-  `gguf_load`. A change to `src/` is carried over where it was made.
+  `gguf_load`. A change to `src/` is carried over where it was made. What `src/` has in a
+  file of its own only so that measured code keeps its place, the port has where it
+  belongs: `out_write` and `die_flush` of `src/zzio.s` are in `a64/io.s`, the routines of
+  `src/ztok.s` in `a64/tok.s`.
 - **The registers keep their x86 names.** `a64/defs.inc` gives fifteen AArch64 registers
   the names of the x86-64 registers they stand for (`rdi` is `x0`, `rax` is `x6`, `rbx`
   is `x19`, ...), so that the contract above every routine ("rdi = path -> rax =
@@ -73,9 +76,14 @@ the model at a useful speed only on an ARM machine with the memory for it.
   | comments after `#` | `//` after an instruction (`#` begins an immediate) |
 
 - **Messages, exit statuses and output are those of `src/`,** byte for byte, so the
-  checks of the engine are the checks of the port. The one exception while the port is
-  not whole: the usage text names what the build has, and anything it has not (a command,
-  or an option before the command such as `-t`) ends with that text and exit status 1.
+  checks of the engine are the checks of the port. There are two exceptions while the port
+  is not whole. The usage text names what the build has, and anything it has not (a
+  command, or an option before the command such as `-s`) ends with that text and exit
+  status 1. And since [D90](decisions.md#d90) `src/` reads its options in any order and
+  strictly, while the port still reads `-t`, then `-b`, then the adapters, and the numbers
+  of `-t` and `-b` up to the first character that is no digit: `-b 2 -t 2` ends with the
+  usage text here and runs there, `-t 2x` runs here and ends with the usage text there. The
+  port also takes up to 64 threads where `src/` takes 48.
 - **Floats.** The vectors are 128 bits wide (`v0` to `v7` stand for `xmm0` to `xmm7`;
   where `src/` uses the 256 bits of a `ymm` register, two of them). Every operation is
   the one of `src/`, in its order, and none is fused into a multiply-add, although the
@@ -145,16 +153,16 @@ has, and the port must write the bits of each.
 
 ## Milestones
 
-| | What | Files of `src/` (lines on `main` at `d279755`) | Checks | State |
+| | What | Files of `src/` (lines on `main` at `84d3c8f`) | Checks | State |
 |---|---|---|---|---|
 | A1 | Output, helpers, the GGUF reader, `list` | `io.s` (107), `util.s` (135), `gguf.s` (387), the entry of `main.s`, the type tables of `blas.s` | T-GGUF for the 24 files read with `list`; T-LIST on files written by the test | **Done 2026-12-24**, under emulation |
 | A2 | Dequantization of the eight element types, `expf`; `dequant`, `test-exp` | `dequant.s` (320), `math.s` (53) | T-DEQUANT on a file written by the test, bit for bit against gguf-py; T-EXP against NumPy, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
-| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (845; not line by line, see below), `blas.s` (601), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
+| A3 | (a) The functions built on `expf` and the vector helpers, with a command that writes their values, `test-math`, in both builds. (b) Threads, products, the float kernel; `-t`, `-b`, `test-linear`, `test-linear-at`. (c) Adapters; `--lora`, `--lora-scaled`, `test-lookup` | (a) `math2.s` (206), `vec.s` (247). (b) `thread.s` (830; not line by line, see below), `blas.s` (602), the row job and the float kernel of `qdot.s`. (c) `lora.s` (889), and what it needs of two files that come later: the number routines of `json.s` (A8) and the names of the tensors with `model_lora_kind` of `model.s` (A6) | (a) T-MATH against NumPy, and the bits of the x86 engine. (b) T-LINEAR on a file written by the test; T-POOL. (c) T-LORA, and the bits of the x86 engine | **Done 2026-12-24**, under emulation |
 | A4 | (a) Quantizing an activation, the kernel for Q8_0 rows, the kernels for Q4_K, Q5_K and Q6_K rows in the form of the model file, the kernels for several activations, with `sdot`. (b) The private forms that `model_localize` writes (the K blocks with interleaved weights, the rearranged Q8_0 rows, the 6, 5 and 4-bit rows) and their kernels | (a) `act_q8`, `act_q8k`, `kern_q8`, `kern_float_m` and the path of `mv_rows` for several activations of `qdot.s`; the kernels for K rows in the file's form, which the port has in `a64/qdotf.s` (on the branch the port was begun on they were `src/qdotf.s`, 724 lines; on `main` they are `src/kfile.inc`; not line by line, see above). (b) the rest of `qdot.s` (3,275 in all) | (a) T-KFILE, with Q8_0 rows since this milestone: NumPy, a batch against single products, and the bits of the x86 engine. (b) the same on rows the port has localized | (a) **Done 2026-12-24**, under emulation. (b) Open: it needs `model_localize` (A6), which writes those forms |
-| A5 | The tokenizer; `tokenize` | `tok.s` (870 at `d279755`); `unitab.inc` is used as it is in `src/` (data only) | T-TOKFILE, a check on a vocabulary the test writes, against a tokenizer in Python and the ids of the x86 engine; the three tokenizer files of T-GGUF. T-TOK (llama.cpp, the model's vocabulary) needs the model | **Done 2026-12-24**, under emulation; T-TOK not run |
-| A6 | The forward pass | `model.s` (6,073) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the two shape files of T-GGUF | Open |
+| A5 | The tokenizer; `tokenize` | `tok.s` (875); `unitab.inc` is used as it is in `src/` (data only) | T-TOKFILE, a check on a vocabulary the test writes, against a tokenizer in Python and the ids of the x86 engine; the three tokenizer files of T-GGUF. T-TOK (llama.cpp, the model's vocabulary) needs the model | **Done 2026-12-24**, under emulation; T-TOK not run |
+| A6 | The forward pass | `model.s` (6,080) | T-FWD1, T-FWD5, T-FWD5F, T-FWD5B, T-BATCH; the 107 files of T-GGUF that are read with `fwd` (2 for shapes, 105 for the metadata: `model_init` then needs `hp_check` of `src/zhparam.s`) | Open |
 | A7 | Generation, drafts, two requests at a time | `gen.s` (3,183), `fiber.s` (241) | T-SPEC | Open |
-| A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), `main.s` (1,378; its entry is in A1) | T-CHAT, T-SRV, T-AGAIN | Open |
+| A8 | JSON, chat, the server | `json.s` (855), `chat.s` (3,449), `http.s` (819), `main.s` (1,658; its entry is in A1) | T-CHAT, T-SRV, T-AGAIN | Open |
 
 From A6 on the checks need the model and a machine that holds it (T-TOK, the tokenizer
 against llama.cpp, needs it already). The
@@ -562,5 +570,34 @@ Since the merge into `main` (2026-12-24, [D89](decisions.md#d89)), on the laptop
   the port.
 - `make check-a64` as a whole, with the x86 engine of `main` beside the port: passes.
   The branch's own tree passes it on the same machine with the same tools.
+
+2026-12-25 ([D90](decisions.md#d90)), on the laptop with the same tools. Three changes of
+`src/` were carried over; the records above are of the port before them:
+
+- `a64/gguf.s`: a tensor with a dimension of 0 stops the program with a message. Before,
+  both builds read such a file.
+- `a64/io.s`, `a64/util.s`: standard output is written whole, or the run ends with
+  `q4asm: cannot write to standard output` and exit status 1. A short write is continued
+  and an interrupted one made again. The exception `src/` makes for the command `serve`
+  is not here; the port has no server.
+- `a64/tok.s`: a piece of more than 65,536 bytes is merged as one, not in parts, so the
+  second of the two rules named under A5 is gone from the engine and from the tokenizer
+  in Python. A vocabulary without a token for one of the 256 bytes is refused. An empty
+  array of tokens or of merges stops with a message of its own, no longer with "out of
+  memory".
+- Not carried over: the reading of the options (above), and the comparison of the
+  metadata with the engine's numbers, which belongs to `model_init` (A6).
+
+`make check-a64` as a whole passes with these changes, beside the x86 engine:
+
+- T-GGUF: 41 of its 148 files, the 35 that are read with `list` and the 6 with
+  `tokenize`. The other 107 need `fwd`.
+- T-TOKFILE: 86 texts, 81 of them with the tokenizer in Python as reference, the same ids
+  in both builds; three vocabularies without a byte refused by both. Its vocabulary has
+  all 256 bytes now and there are five more texts, so the recorded checksum
+  (`A64_TOKFILE_BITS`) is new. The four other checksums are unchanged.
+- T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR (376 products), T-KFILE (1,659), T-POOL and
+  T-LORA pass as before.
+- T-IO, new: 25 of 25 cases.
 
 Not checked: the binary on a processor. Everything above ran in an emulator.

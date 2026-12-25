@@ -5,14 +5,19 @@ status 1, never with a signal. Usage: gguf_check.py <q4asm> <scratch dir> [comma
 With a third argument (commands, comma-separated, e.g. "list") only the files read with
 those commands are tried: for a build that does not have the others yet (the AArch64
 port); the others are counted as not run."""
+import atexit
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
-Q4ASM, TMP = sys.argv[1], sys.argv[2]
+Q4ASM = sys.argv[1]
 ONLY = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None
-os.makedirs(TMP, exist_ok=True)
+os.makedirs(sys.argv[2], exist_ok=True)
+TMP = tempfile.mkdtemp(dir=sys.argv[2])     # of this run alone: two may run at a time
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 
 U8, U32, U64, STR, ARR = 0, 4, 10, 8, 9
 
@@ -123,6 +128,168 @@ def model(wrong):
 FWD = ["fwd", "-", "1"]
 case("global tensor of another shape", FWD, model(("output_hc_norm.weight", [4096])), SHAPE)
 case("block tensor of another shape", FWD, model(("blk.0.hc_attn_norm.weight", [4096])), SHAPE)
+
+# A dimension of 0: a tensor without elements, whose sizes later code divides by and loops over.
+DIM0 = "has a dimension of 0"
+case("dimension 0, one dimension", LIST, gguf(tensors=[tinfo("a", [0], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0, the second of two", LIST, gguf(tensors=[tinfo("a", [8, 0], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0, the first of two", LIST, gguf(tensors=[tinfo("a", [0, 8], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0, the third of three", LIST, gguf(tensors=[tinfo("a", [8, 4, 0], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0, the fourth of four", LIST, gguf(tensors=[tinfo("a", [2, 2, 2, 0], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0 of Q8_0 rows", LIST, gguf(tensors=[tinfo("a", [32, 0], 8, 0)], data=b"\0" * 64), DIM0)
+case("dimension 0 beside one of 2^61", LIST, gguf(tensors=[tinfo("a", [1 << 61, 0], 0, 0)], data=b"\0" * 32), DIM0)
+case("dimension 0 in the second tensor", LIST,
+     gguf(tensors=[F32_1, tinfo("b", [0, 8], 0, 32)], data=b"\0" * 64), DIM0)
+# Sizes that wrap where "size wraps" does not reach: in a row, in the third and in the fourth dimension.
+case("row size wraps", LIST, gguf(tensors=[tinfo("a", [1 << 62], 0, 0)], data=b"\0" * 32), DATA)
+case("size wraps in the third dimension", LIST,
+     gguf(tensors=[tinfo("a", [1 << 21, 1 << 21, 1 << 21], 0, 0)], data=b"\0" * 32), DATA)
+case("size wraps in the fourth dimension", LIST,
+     gguf(tensors=[tinfo("a", [1 << 16] * 4, 0, 0)], data=b"\0" * 32), DATA)
+# The tokenizer: an array without elements, and a vocabulary without a token for every byte.
+case("no tokens", TOK,
+     gguf([kv("tokenizer.ggml.tokens", ARR, strarr([])),
+           kv("tokenizer.ggml.merges", ARR, strarr([b"a b"]))]), "tokenizer.ggml.tokens of the model file is empty")
+case("no merges", TOK,
+     gguf([kv("tokenizer.ggml.tokens", ARR, strarr([b"a", b"b"])),
+           kv("tokenizer.ggml.merges", ARR, strarr([]))]), "tokenizer.ggml.merges of the model file is empty")
+case("tokens without the bytes", TOK,
+     gguf([kv("tokenizer.ggml.tokens", ARR, strarr([b"a", b"b"])),
+           kv("tokenizer.ggml.merges", ARR, strarr([b"a b"]))]), "has no token for one of the 256 bytes")
+# The engine's numbers against the metadata (src/zhparam.s): the keys of the model file with
+# the values the engine is built for, then the same with one value changed at a time.  The
+# files have no tensors: the metadata is compared before the first tensor is looked for.
+U16, I32, F32, BOOL = 2, 5, 6, 7
+FMT = {U8: "<B", U16: "<H", U32: "<I", I32: "<i", F32: "<f", BOOL: "<?", U64: "<Q"}
+A = "qwen4exp."
+FULL = [i % 4 == 3 or i == 40 for i in range(41)]       # the blocks with full attention
+META = [    # (key, type of the value or of the elements of the list, value): as the model file has them
+    ("general.architecture", STR, "qwen4exp"),
+    (A + "block_count", U32, 41), (A + "nextn_predict_layers", U32, 1),
+    (A + "embedding_length", U32, 2048), (A + "embedding_length_per_layer_input", U32, 128),
+    (A + "full_attention_interval", U32, 4), (A + "expert_count", U32, 256),
+    (A + "expert_used_count", U32, 8), (A + "expert_feed_forward_length", U32, 512),
+    (A + "expert_shared_feed_forward_length", U32, 512),
+    (A + "attention.head_count", U32, 16), (A + "attention.head_count_kv", U32, 2),
+    (A + "attention.key_length", U32, 256), (A + "attention.value_length", U32, 256),
+    (A + "attention.layer_norm_rms_epsilon", F32, 1e-6),
+    (A + "attention.recurrent_layers", BOOL, [not f for f in FULL]),
+    (A + "attention.compress_ratios", I32, [4 * f for f in FULL]),
+    (A + "attention.indexer.head_count", U32, 4), (A + "attention.indexer.key_length", U32, 128),
+    (A + "attention.indexer.top_k", U32, 2048),
+    (A + "rope.dimension_count", U32, 64), (A + "rope.dimension_sections", I32, [11, 11, 10, 0]),
+    (A + "rope.freq_base", F32, 1e7),
+    (A + "ssm.conv_kernel", U32, 4), (A + "ssm.state_size", U32, 128), (A + "ssm.group_count", U32, 16),
+    (A + "ssm.time_step_rank", U32, 32), (A + "ssm.inner_size", U32, 4096),
+    (A + "hyper_connection.count", U32, 4), (A + "hyper_connection.low_rank", U32, 256),
+    (A + "ple.layers", I32, [1]), (A + "ple.ngram_size", U32, 3), (A + "ple.heads_per_ngram", U32, 8),
+    (A + "ple.conv_kernel", U32, 4), (A + "ple.eos_token_id", U32, 248044),
+    (A + "ple.layer_multipliers", U64, [23703573157769, 20109073645365, 8052911324071]),
+    (A + "ple.head_offsets", U64, [0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602,
+                                   70000771, 80000960, 90001183, 100001412, 110001659, 120001912,
+                                   130002173, 140002444, 150002747]),
+    (A + "ple.head_vocab_sizes", U64, [10000019, 10000079, 10000103, 10000121, 10000139, 10000141,
+                                       10000169, 10000189, 10000223, 10000229, 10000247, 10000253,
+                                       10000261, 10000271, 10000303, 10000339])]
+REST = [    # the other keys of the model file, which the engine has no number for
+    ("general.type", STR, "model"), ("general.sampling.top_k", I32, 20),
+    ("general.sampling.top_p", F32, 0.95), ("general.sampling.temp", F32, 1.0),
+    ("general.name", STR, "a"), ("general.size_label", STR, "a"), ("general.license", STR, "a"),
+    ("general.quantized_by", STR, "a"), ("general.repo_url", STR, "a"), ("general.tags", STR, ["a"]),
+    (A + "context_length", U32, 1048576), (A + "ple.image_token_id", U32, 248056),
+    ("tokenizer.ggml.model", STR, "gpt2"), ("tokenizer.ggml.pre", STR, "qwen4"),
+    ("tokenizer.ggml.tokens", STR, ["a", "b"]), ("tokenizer.ggml.token_type", I32, [1, 1]),
+    ("tokenizer.ggml.merges", STR, ["a b"]), ("tokenizer.ggml.eos_token_id", U32, 248046),
+    ("tokenizer.ggml.padding_token_id", U32, 248044), ("tokenizer.ggml.add_bos_token", BOOL, False),
+    ("tokenizer.ggml.add_eos_token", BOOL, False), ("tokenizer.chat_template", STR, "a"),
+    ("tokenizer.ggml.clean_spaces", BOOL, False), ("general.quantization_version", U32, 2),
+    ("general.file_type", U32, 15), ("quantize.imatrix.file", STR, "a"),
+    ("quantize.imatrix.dataset", STR, "a"), ("quantize.imatrix.entries_count", U32, 632),
+    ("quantize.imatrix.chunks_count", U32, 93), ("split.no", U16, 0), ("split.tensors.count", I32, 912),
+    ("split.count", U16, 2)]
+
+
+def value(t, v):
+    """A metadata entry's type and bytes: a list is an array with elements of the type t."""
+    one = lambda x: s(x) if t == STR else struct.pack(FMT[t], x)
+    if isinstance(v, list):
+        return ARR, struct.pack("<IQ", t, len(v)) + b"".join(one(x) for x in v)
+    return t, one(v)
+
+
+def meta(key=None, t=None, v=None, more=()):
+    """A file with the metadata of the model file, the other keys among the engine's; the
+    entry of key left out (t is None) or given the type t and the value v; then the
+    entries of more."""
+    rows = [(k, t, v) if k == key else (k, a, b) for k, a, b in META[:20] + REST + META[20:]
+            if k != key or t is not None]
+    return gguf([kv(k, *value(a, b)) for k, a, b in rows + list(more)])
+
+
+def sci(x):
+    """A float32 as the engine writes it: nine digits, then the power of ten."""
+    m, e = ("%.8e" % struct.unpack("<f", struct.pack("<f", x))).split("e")
+    return f"{m}e{int(e)}"
+
+
+def has(key, found, built):
+    return f"q4asm: the model file has {key} = {found}, this engine is built for {built}\n"
+
+
+NOTENSOR = "token_embd.weight: q4asm: the model has no such tensor"   # so the metadata passed
+BADTYPE = ", a type this engine does not read for it\n"
+case("the metadata of the model", FWD, meta(), NOTENSOR)
+for key, t, v in META:
+    if t == STR:
+        case(f"another {key}", FWD, meta(key, t, "llama"), has(key, "llama", v))
+    elif t == F32:
+        case(f"another {key}", FWD, meta(key, t, v * 1000), has(key, sci(v * 1000), sci(v)))
+    elif isinstance(v, list):                           # the last element
+        x = int(v[-1]) + 1 if t != BOOL else not v[-1]
+        case(f"another {key}", FWD, meta(key, t, v[:-1] + [x]),
+             has(f"{key}[{len(v) - 1}]", int(x), int(v[-1])))
+    else:
+        case(f"another {key}", FWD, meta(key, t, v + 1), has(key, v + 1, v))
+    case(f"no {key}", FWD, meta(key), NOTENSOR)
+B, R, S, P = A + "block_count", A + "attention.recurrent_layers", A + "rope.dimension_sections", A + "ple."
+C, E, G = A + "attention.compress_ratios", A + "attention.layer_norm_rms_epsilon", "general.architecture"
+case("a number as u64", FWD, meta(B, U64, 41), NOTENSOR)
+case("a number as u8", FWD, meta(A + "ssm.conv_kernel", U8, 4), NOTENSOR)
+case("a negative number", FWD, meta(P + "eos_token_id", I32, -1), has(P + "eos_token_id", -1, 248044))
+case("a number above 2^63", FWD, meta(P + "layer_multipliers", U64, [(1 << 64) - 1, 2, 3]),
+     has(P + "layer_multipliers[0]", (1 << 64) - 1, 23703573157769))
+case("a key a second time, with another value", FWD, meta(more=[(B, U32, 40)]), has(B, 40, 41))
+case("a string for a number", FWD, meta(B, STR, "41"), f"{B} of GGUF type 8{BADTYPE}")
+case("an array for a number", FWD, meta(B, U32, [41]), f"{B} of GGUF type 9{BADTYPE}")
+case("a number for an array", FWD, meta(P + "layers", I32, 1), f"{P}layers of GGUF type 5{BADTYPE}")
+case("an array of floats", FWD, meta(S, F32, [11.0, 11.0, 10.0, 0.0]), f"{S} of GGUF type 6{BADTYPE}")
+case("an array of strings", FWD, meta(P + "layers", STR, ["1"]), f"{P}layers of GGUF type 8{BADTYPE}")
+case("a number for a float", FWD, meta(A + "rope.freq_base", U32, 10000000),
+     f"{A}rope.freq_base of GGUF type 4{BADTYPE}")
+case("a number for the architecture", FWD, meta(G, U32, 1), f"{G} of GGUF type 4{BADTYPE}")
+case("an array that is shorter", FWD, meta(S, I32, [11, 11, 10]),
+     f"{S} with 3 values, this engine is built for 4\n")
+case("an array that is longer", FWD, meta(R, BOOL, [not f for f in FULL] + [True]),
+     f"{R} with 42 values, this engine is built for 41\n")
+case("an empty array", FWD, meta(P + "layers", I32, []),
+     f"{P}layers with 0 values, this engine is built for 1\n")
+case("block 0 with full attention", FWD, meta(R, BOOL, [False] + [not f for f in FULL[1:]]),
+     has(R + "[0]", 0, 1))
+case("block 3 with linear attention", FWD, meta(R, BOOL, [True] * 4 + [not f for f in FULL[4:]]),
+     has(R + "[3]", 1, 0))
+case("block 39 not compressed", FWD, meta(C, I32, [4 * f for f in FULL[:39]] + [0, 4]), has(C + "[39]", 0, 4))
+case("a float of 0", FWD, meta(E, F32, 0.0), has(E, 0, sci(1e-6)))
+case("a negative float", FWD, meta(E, F32, -1e-6), has(E, "-" + sci(1e-6), sci(1e-6)))
+case("a float that is no number", FWD, meta(E, F32, float("nan")), has(E, "no finite number", sci(1e-6)))
+case("the smallest float", FWD, meta(E, F32, 1e-45), has(E, sci(1e-45), sci(1e-6)))
+case("the largest float", FWD, meta(E, F32, 3.4028234e38), has(E, sci(3.4028234e38), sci(1e-6)))
+case("a float that rounds up to ten digits", FWD, meta(E, F32, 9.9999999e9),
+     has(E, sci(9.9999999e9), sci(1e-6)))
+case("an architecture that begins like the engine's", FWD, meta(G, STR, "qwen4"), has(G, "qwen4", "qwen4exp"))
+case("an architecture that goes on", FWD, meta(G, STR, "qwen4expert"), has(G, "qwen4expert", "qwen4exp"))
+case("an empty architecture", FWD, meta(G, STR, ""), has(G, "", "qwen4exp"))
+case("an architecture of 60 bytes, some not printable", FWD,
+     meta(G, STR, b"q\0\x1b[2J\xff" + b"x" * 53), has(G, "q??[2J?" + "x" * 41, "qwen4exp"))
 
 fails = skipped = 0
 for i, (name, cmd, (body, size), want) in enumerate(cases):

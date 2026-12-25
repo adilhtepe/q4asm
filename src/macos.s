@@ -6,11 +6,11 @@
 # without libc; tools/elf2macho.py turns the linked ELF file into a static Mach-O
 # executable.  The numbers, flags and layouts below are those of xnu-4903.270.47 (the
 # kernel of macOS 10.14.6): bsd/kern/syscalls.master, bsd/sys/{fcntl,mman,socket,signal,
-# stat,ulock}.h, bsd/dev/i386/unix_signal.c, and libpthread-330.250.2 kern/kern_support.c
-# for the two thread calls.  A macOS system call has its arguments where Linux has them
-# (rdi, rsi, rdx, r10, r8, r9), its number in rax with the class 0x2000000, and returns
-# with the carry flag set and the error number in rax when it fails; it overwrites rcx
-# and r11, and rdx when it succeeds.
+# stat,sysctl,ulock}.h, bsd/kern/{kern_newsysctl,kern_mib}.c, bsd/dev/i386/unix_signal.c,
+# and libpthread-330.250.2 kern/kern_support.c for the two thread calls.  A macOS system
+# call has its arguments where Linux has them (rdi, rsi, rdx, r10, r8, r9), its number in
+# rax with the class 0x2000000, and returns with the carry flag set and the error number
+# in rax when it fails; it overwrites rcx and r11, and rdx when it succeeds.
 #
 # DARWIN_EMU (tests): the macOS call goes to tests/darwin_emu.s, a stand-in for that kernel
 # on Linux, so that `make check` runs this layer on the development machine.
@@ -52,8 +52,8 @@
 # The Linux system call rax (arguments rdi, rsi, rdx, r10, r8, r9) on macOS.
 # -> rax = the result, a negative Linux error number when it failed.
 # Clobbers rcx and r11, as the Linux call does; keeps every other register.  Uses 72
-# bytes of the caller's stack and, for fstat, 144 more.  May be entered from a signal
-# handler: its state is on the stack.
+# bytes of the caller's stack and, for fstat, 144 more (for sysinfo, 32 more).  May be
+# entered from a signal handler: its state is on the stack.
 os_call:
     push r9
     push r8
@@ -123,6 +123,7 @@ os_tab:
     OS_ENT 77, os_ftruncate
     OS_ENT 82, os_rename
     OS_ENT 87, os_unlink
+    OS_ENT 99, os_sysinfo
     OS_ENT 186, os_gettid
     OS_ENT 201, os_time
     OS_ENT 202, os_futex
@@ -463,4 +464,51 @@ os_thread_start:
     pop rbx
     xor eax, eax
     ret
+
+# sysinfo(rdi = the 112 bytes of Linux's answer): the memory of the machine, and nothing
+# else of the answer.  macOS tells it as hw.memsize: sysctl with the name {CTL_HW 6,
+# HW_MEMSIZE 24} and a buffer of 8 bytes gives max_mem, the bytes of physical memory
+# (kern_mib.c; kern_newsysctl.c: sysctl, sysctl_io_number).  They go to totalram (at 32)
+# in units of 1 (at 104); every other field is 0.  This kernel gives a buffer it finds too
+# small nothing, writes the length 0 and returns without an error, so the length it
+# writes back is looked at: without 8 bytes the call fails here (ENOSYS), and the engine
+# takes the memory as not known.
+os_end0:                            # (the end of the layer's code before this routine)
+os_sysinfo:
+    mov rbx, rdi
+    xor eax, eax
+    mov ecx, 14
+    rep stosq
+    lea rsp, [rsp-32]
+    mov rax, (24 << 32) | 6         # the name: two ints
+    mov [rsp], rax
+    mov qword ptr [rsp+8], 8        # the bytes of the buffer; the kernel writes how many it filled
+    mov rdi, rsp
+    mov esi, 2
+    lea rdx, [rsp+16]
+    lea r10, [rsp+8]
+    xor r8d, r8d                    # no new value
+    xor r9d, r9d
+    DARWIN 202
+    jc 9f
+    cmp qword ptr [rsp+8], 8
+    jne 8f
+    mov rax, [rsp+16]
+    mov [rbx+32], rax
+    mov dword ptr [rbx+104], 1
+    xor eax, eax                    # (and no carry)
+9:  lea rsp, [rsp+32]               # (lea keeps the carry)
+    jmp os_ret_cf
+8:  lea rsp, [rsp+32]
+    jmp os_enosys
+
+# The layer lies in the middle of the link: what its code gains moves every file behind
+# it in the two macOS builds (the Linux build has none of it).  So its code ends here, a
+# whole page behind where it ended before os_sysinfo (os_end0), and what lies behind it
+# keeps its place within a page, as with src/main.s (docs/decisions.md, D89).  New code
+# of the layer goes between os_end0 and this line and takes its bytes from the fill; when
+# the fill is used up the assembler stops here, and the 4096 grows by whole pages.  The
+# code above os_end0 must keep its size: a change there moves os_end0, and with it what
+# lies behind the layer, and nothing reports it.
+    .org os_end0 + 4096, 0xcc
 .endif

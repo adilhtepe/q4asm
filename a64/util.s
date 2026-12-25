@@ -5,7 +5,6 @@
 .section .rodata
 e_map:      .asciz "q4asm: cannot open or map the file\n"
 e_mem:      .asciz "q4asm: out of memory\n"
-e_write:    .asciz "q4asm: write failed\n"
 
 .text
 .globl str_eq, parse_u64, find_tensor, tensor_count, alloc, write_all, map_file
@@ -92,22 +91,14 @@ alloc:
 1:  LA rsi, e_mem
     b die
 
-# Write rdx bytes at rsi to stdout, past the output buffer. Flushes the buffer first.
+# Write rdx bytes at rsi to stdout, past the output buffer, all of them.  Flushes the
+# buffer first.  A write that fails ends the program with a message and exit status 1
+# (out_write, io.s).  Clobbers rax, rsi, rdi, x8 and t0 .. t7.
 write_all:
     PUSH x30
     bl out_flush
-1:  cbz rdx, 2f
-    mov rdi, #1
-    SYSCALL SYS_write
-    cmp rax, #0
-    b.le 3f
-    add rsi, rsi, rax
-    sub rdx, rdx, rax
-    b 1b
-2:  POP x30
-    ret
-3:  LA rsi, e_write
-    b die
+    POP x30
+    b out_write
 
 # Map a file read-only.  rdi = path -> rax = address, rdx = size in bytes.  Exits when the
 # file cannot be opened or mapped.  Clobbers rcx, rsi, rdi, r8-r11.

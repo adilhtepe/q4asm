@@ -44,6 +44,10 @@ TEXTS = [
     " ".join("a" * n + "bc" * (65 - n) for n in range(1, 65)),
     "x" * 65536,
     "x" * 70000 + " tail",
+    # Pieces beyond the 65,536 symbols of the engine's own tables, with merges over the
+    # 65,536th byte (it is the `t` of the 5,042nd `international`).
+    "international" * 6000,
+    "".join(rng.choices("abcdefghijklmnopqrstuvwxyz", k=100000)) + " end",
 ]
 
 

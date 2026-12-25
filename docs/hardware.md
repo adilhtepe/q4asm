@@ -25,7 +25,10 @@ reports, its settings, and every constant that was tuned on it) is
 | System | Linux x86-64 |
 
 The model, for scale: the weights that one pass reads are 2.9 GB, a hundred times the L3
-cache of a socket. The whole private copy of the weights is 10.5 GB.
+cache of a socket. The private copy of the weights, every matrix but the two lookup
+tables, is 22.7 GiB: 20.4 GiB of expert stacks and 2.3 GiB of everything else
+([machines/laptop.md](machines/laptop.md#what-the-program-finds-and-takes) has the
+parts).
 
 ## What follows from the instruction set
 
@@ -210,22 +213,23 @@ different sockets.
 
 ## What follows from the disk
 
-A token reads 16 rows of 66 bytes from the n-gram table (10.6 GB, 160 million rows) and
+A token reads 16 rows of 72 bytes from the n-gram table (10.7 GiB, 160 million rows) and
 one row of the token embeddings. A hash of the last three tokens picks the rows, so for
 new text nearly every row is new, and the page cache does not keep rows that were read
-once: after days of serving, 2.2 of the 10.7 GB of that split file were in it. Where
-the file lies decides what a missing row costs. On this server it is a ZFS dataset with
-compressed records of 128 KB: 16 rows read one after the other took 11 to 15 ms, the same
-rows again 0.07 ms. Text that nobody ran before therefore paid up to 8 ms a token in
-generation and a fifth of the time of a prompt, on the main thread, between the row
-jobs, where no timer of a section saw it; benchmarks that repeat their texts do not
-show it at all ([D54](decisions.md#d54)).
+once: after days of serving, about a fifth of that split file was in it (2.2 of 10.7 as
+[D54](decisions.md#d54) counted it). Where the file lies decides what a missing row
+costs. On this server it is a ZFS dataset with compressed records of 128 KB: 16 rows
+read one after the other took 11 to 15 ms, the same rows again 0.07 ms. Text that nobody
+ran before therefore paid up to 8 ms a token in generation and a fifth of the time of a
+prompt, on the main thread, between the row jobs, where no timer of a section saw it;
+benchmarks that repeat their texts do not show it at all ([D54](decisions.md#d54)).
 
 - **Ask before reading.** `madvise(WILLNEED)` for the 16 rows of a token, then the
   reads: the kernel fetches them side by side. In a batch the tokens' rows are fetched
   on the worker threads.
 - **Or keep the tables.** With `-P` both tables are copied into private memory at start
-  (10.5 GB, 15 to 35 s), and no request waits for the disk. The pages of the file that
+  (11.0 GiB: the n-gram table and 0.27 GiB of token embeddings; 15 to 35 s), and no
+  request waits for the disk. The pages of the file that
   the copy pulled into the page cache are given back as it goes (`MADV_PAGEOUT`), or
   they would fill one node and push later allocations to the other.
 - **Place first, then take.** Memory that is first written late lands wherever a node
@@ -234,8 +238,9 @@ show it at all ([D54](decisions.md#d54)).
 
 ## What follows from "no libc"
 
-The program is a static binary of about 280 KB that talks to the kernel through system
-calls only (`mmap`, `clone`, `futex`, `sched_setaffinity`, sockets, files). There is no
+The program is one static binary (its size is in the [README](../README.md)) that talks
+to the kernel through system calls only (`mmap`, `clone`, `futex`, `sched_setaffinity`,
+sockets, files). There is no
 allocator, no runtime and no start-up code that the project does not own. This was asked for ([D1](decisions.md#d1), [D7](decisions.md#d7)); its practical side is that
 every instruction on the path of a token is in `src/`.
 
@@ -251,7 +256,7 @@ message.
 |---|---|---|
 | The instructions | CPUID: AVX2 (leaf 7), AVX-VNNI (leaf 7, subleaf 1) | The kernels. AVX: those of `src/qdot.s`, written and placed for the server, on private forms of the weights. AVX2: kernels that multiply 32 bytes an instruction, on the weights in the order of the file (`src/kfile.inc`). AVX-VNNI: the same with `vpdpbusd` for the Q8_0 rows, one instruction for multiply and add, on values stored plus 128 |
 | The cpus the process may use, and for each its core, its kind and its memory node | `sched_getaffinity`; then, on each cpu in turn, CPUID leaf 0xB (the core), leaf 0x1A (an efficiency core) and leaf 4 (a third-level cache: the low-power cores of a Core Ultra have none), and `getcpu` (the node) | The default of `-t`: one thread per core, low-power cores left out. The cpu of every thread: the first half of the threads on the first node, the second half on the others; within a node the performance cores first, then the efficiency cores, the second hardware threads last. On the server that is the order `pin_self` had fixed |
-| The memory | `sysinfo` | Whether the private copy holds every matrix (memory of 1.5 times the copy or more, and a use for it: the private K forms of the AVX kernels, or a second node), or the expert stacks stay in the mapped file (nine tenths of the bytes; an AVX machine then reads them with AVX kernels for the file's layout). Below the copy plus 4 GiB the experts of a pass are read ahead |
+| The memory | `sysinfo`; in the macOS build the layer asks the system for `hw.memsize` (`os_sysinfo` in `src/macos.s`) | Whether the private copy holds every matrix (memory of 1.5 times the copy or more, and a use for it: the private K forms of the AVX kernels, or a second node), or the expert stacks stay in the mapped file (nine tenths of the bytes; an AVX machine then reads them with AVX kernels for the file's layout). Below the copy plus 4 GiB the experts of a pass are read ahead |
 
 The same three machines, as the rules above sort them:
 
@@ -279,4 +284,4 @@ machine with 8 GB has to give.
 | More than two memory nodes | The matrices are split in two parts; nodes after the first share the second |
 | Little memory | Fewer checkpoints and kept conversations (`N_CK`, `N_PARK` in `src/gen.s`), which are fixed sizes |
 | Faster memory, or more channels | Nothing; this is where the engine gains most |
-| Another model | The forward pass in `src/model.s` follows one architecture ([SPEC.md](../SPEC.md)). The kernels, the thread pool, the tokenizer and the server are general |
+| Another model | The forward pass in `src/model.s` follows one architecture ([SPEC.md](../SPEC.md)), with its sizes as constants of the source; a file whose metadata states other numbers is refused when it is loaded (`src/zhparam.s`, [D90](decisions.md#d90)). The kernels, the thread pool, the tokenizer and the server are general |

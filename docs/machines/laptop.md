@@ -18,7 +18,7 @@ branch fixed in its source, the program now finds when it starts.
 | Memory | 32 GB (the system reports 31,574 MiB), one memory node |
 | Graphics | Intel Arc 130T, integrated: its memory is the machine's |
 | Clocks | performance cores up to 4.9 GHz, efficiency cores up to 4.4 GHz, the low-power cores up to 2.5 GHz; the lowest 0.4 GHz. Under a long load of all cores the machine held its performance cores at 1.4 to 1.8 GHz while the efficiency cores stayed at 4.3 GHz (2026-12-11, power profile "balanced") |
-| Caches | of cpu 0, a performance core: L1 data 48 KB, L1 instruction 64 KB, L2 3,072 KB of its own, L3 18,432 KB shared by cpus 0 to 11; the low-power cores do not share the L3. Over the machine `lscpu` reports 22 MB of L2 in 7 instances; how they divide among the efficiency cores was not read |
+| Caches | of cpu 0, a performance core: L1 data 48 KB, L1 instruction 64 KB, L2 3,072 KB of its own, L3 18,432 KB shared by cpus 0 to 11; the low-power cores do not share the L3. Over the machine `lscpu` reports 22 MB of L2 in 7 instances. How they divide, as `/sys/devices/system/cpu/cpu*/cache/index*` says it (read 2026-12-25): each performance core has an L2 of 3,072 KB; the efficiency cores share two L2 of 4,096 KB, one for cpus 4-7 and one for cpus 8-11; the two low-power cores share one of 2,048 KB and have no L3. Every efficiency and low-power core has an L1 of its own, 32 KB for data and 64 KB for instructions |
 | System | Linux (Manjaro, kernel 7.3.9); transparent huge pages `always`, so a private copy of weights gets them without the engine asking (rejected on the server because of its two memory nodes, [hardware.md](../hardware.md); not measured here) |
 | Tools | GNU assembler and linker 2.47, GNU Make 4.4.1, g++ 16.2.1, Python 3.13.12 |
 | Other settings | no hardware threads (`smt/control`: `notsupported`); `perf_event_paranoid` 2 |
@@ -123,6 +123,18 @@ On 2026-12-24, with the build of [D89](../decisions.md#d89) and the build before
 | T-SRV | started against the merged build | **not run**: stopped after seven minutes, before it reported anything, at the owner's word (the machine could not be used while it ran) |
 | T-TOK, T-FWD*, T-AGAIN | as above | not run, for the reasons above |
 
+### After the changes of 2026-12-25
+
+The build of [D90](../decisions.md#d90), 306,688 bytes, on 2026-12-25, before it was
+committed. **Nothing ran with the model:** heavy runs keep the owner from using this
+machine, so only the checks without a model were run, at low priority.
+
+| Check | What ran | Result |
+|---|---|---|
+| T-PLACE, T-LIVE, T-ARGS, T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-ISA on the written file, T-IO, T-ABS, T-MACHO, T-MACEMU, T-MACENV, T-MAKE | `make check-nomodel` | passes: T-ARGS 225 of 225, T-GGUF 148 of 148, T-KFILE 1,257 products with the recorded checksum, T-TOKFILE 86 texts and three vocabularies refused, T-IO 25 of 25, 408 code symbols where `tests/place.txt` has them |
+| The port | `make check-a64`, cross binutils 2.47, `qemu-aarch64-static` 11.1.4, the x86 engine beside it | passes: T-GGUF 41 of 41 files, T-KFILE 1,659 products, T-TOKFILE the same ids in both builds, T-IO 25 of 25 |
+| T-TOK, T-FWD*, T-ISA on the model, T-CHAT, T-BATCH, T-TWO, T-SPEC, T-SRV, T-AGAIN | need the model, some of them a llama.cpp tree or a draft head too | **not run** with this build; so the forward pass, the tokenizer on the model's vocabulary and the server are not checked since these changes |
+
 ## Speed
 
 Measured on 2026-12-24 with the build of [D87](../decisions.md#d87), next to a desktop
@@ -191,3 +203,4 @@ the families do. The least of each is what the processor needs with nothing to w
 - The kernels of D68 to D76 for AVX2 and AVX-VNNI.
 - Whether 12 threads is the best number here, and where the main thread should run.
 - `q4g -k` with the `serve -k` of this build.
+- The checks with the model on the build of [D90](../decisions.md#d90).

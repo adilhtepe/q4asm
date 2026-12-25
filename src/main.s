@@ -19,7 +19,6 @@ s_usage:    .ascii "usage: q4asm [-t <threads>] [--lora <adapter.gguf> ...] <com
             .ascii "       q4asm test-linear <tensor> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm [--lora-scaled <adapter.gguf> <scale>] <command>\n"
             .asciz "       q4asm test-exp\n"
-.equ s_usage_n, . - s_usage - 1
 s_lora:     .asciz "--lora"
 s_lora_scaled: .asciz "--lora-scaled"
 s_list:     .asciz "list"
@@ -74,11 +73,66 @@ e_notensor: .asciz "q4asm: no tensor of that name\n"
 # The constants of the test commands that came with D89 stand here, at the end, and the
 # constants of this file fill a whole page more than they did before: the constants of
 # the files behind it lie where they lay in their pages (docs/agent-engineering.md).
+# What is added to them comes out of the .skip that ends them.
 s_usage_tm: .asciz "       q4asm test-math <file of f32>\n"
 s_tmath:    .asciz "test-math"
 s_nomulti:  .ascii "q4asm: these rows have no kernel for several activations\n"
 .equ s_nomulti_n, . - s_nomulti
-.skip 3991, 0
+# The usage text is written in three pieces: s_usage, these lines, and the line of
+# test-math, which stays its last.  Every command and every option of docs/usage.md is
+# named (tests/args_check.py compares).
+s_usage_2:  .ascii "       q4asm env (without options)\n"
+            .ascii "       q4asm serve <port> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm tokenize <text> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm gen <new tokens> <text> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm gen2 <new tokens> <text A> <text B> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm gen2s <new tokens> <text A> <text B> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm fwd-route <dump file or -> <id,id,...> <file of experts> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm render <request file> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm toolcall <request file> <text file> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm bench-mv <tensor> <rounds> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm test-lookup <tensor> <row> <model.gguf> [<second split file>]\n"
+            .ascii "       q4asm [-b <tokens per batch, 1 to 128>] [-s <drafts per round, auto or gain>] [-q <6, 5 or 4>] [-l] <command>\n"
+            .ascii "       q4asm [-k <file>] [-K <seconds>] [-M <draft block.gguf>] [-F <file of token ids>] [-L <directory>] <command>\n"
+            .asciz "       q4asm [-P] [-G] <command>; the options in any order, each once (--lora, --lora-scaled: eight in all)\n"
+e_port:     .asciz "q4asm: the port of serve must be a number from 1 to 65535\n"
+# The options of two characters, as _start reads them.  An entry: the name, the kind, for
+# a number its lowest and its highest value, the variable the option sets (0: the count of
+# threads, which stays in a register).  The place in the table is the option's bit in the
+# set of those read; -t is the first.
+.equ O_NAME, 0
+.equ O_KIND, 2
+.equ O_MIN, 3
+.equ O_MAX, 4
+.equ O_VAR, 8
+.equ O_SIZE, 16
+.equ OK_FLAG, 0                     # no value: the variable becomes 1
+.equ OK_PATH, 1                     # a word: the variable gets its address
+.equ OK_NUM, 2                      # a number from O_MIN to O_MAX: the variable gets it
+.equ OK_SPEC, 3                     # -s: a number, auto or gain
+.equ O_T, 0
+.macro option name, kind, min, max, var
+    .ascii "\name"
+    .byte \kind, \min
+    .long \max
+    .quad \var
+.endm
+opt_tab:
+    option "-t", OK_NUM, 0, 0xffffffff, 0           # threads (thread.s: 1 to 48)
+    option "-b", OK_NUM, 1, TMAX, batch_n           # tokens per batch: fwd collects their ids in batch_ids
+    option "-s", OK_SPEC, 0, 0, 0                   # speculative decoding
+    option "-q", OK_NUM, 4, 6, lossy_bits           # lossy, fewer bits for the Q8_0 tensors
+    option "-l", OK_FLAG, 0, 0, dump_logits_only    # dump files hold the logits only
+    option "-k", OK_PATH, 0, 0, keep_path           # the server's kept conversations outlive it
+    option "-K", OK_NUM, 0, 2147483, keep_secs      # and are written when it was idle that many seconds (http.s gives poll the time in milliseconds, 31 bits)
+    option "-M", OK_PATH, 0, 0, mtp_path            # the draft block (blk.40) from that file
+    option "-F", OK_PATH, 0, 0, mtp_list            # token ids the draft head covers first
+    option "-L", OK_PATH, 0, 0, req_dir             # every chat request is saved to that directory
+    option "-P", OK_FLAG, 0, 0, tab_mem             # the lookup tables in private memory too
+    option "-G", OK_FLAG, 0, 0, smp_plain           # the sampler without its short cuts (tests)
+.equ O_N, (. - opt_tab) / O_SIZE
+.skip 2497, 0
 
 .bss
 .lcomm batch_ids, TMAX*4
@@ -101,171 +155,96 @@ _start:
     jb .Lusage
     mov qword ptr [rip+batch_n], 1
     mov r14d, 24                    # threads: one per core of this server
+    xor r13d, r13d                  # the options read so far, a bit each
+# The options stand before the command, in any order, each at most once; --lora and
+# --lora-scaled as often as there are adapters.  The first word that is no option is
+# the command.  An option always has a word after it (its value, or the command), so
+# the word read next exists.  The options of two characters are those of opt_tab.
+.Lopt:
     mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x742d      # "-t"
-    jne 1f
-    cmp byte ptr [rsi+2], 0
-    jne 1f
-    cmp rbx, 4
+    movzx eax, word ptr [rsi]
+    lea rdi, [rip+opt_tab]
+    xor ecx, ecx
+1:  cmp ax, [rdi+O_NAME]
+    je 2f
+    add rdi, O_SIZE
+    inc ecx
+    cmp ecx, O_N
+    jb 1b
+    jmp .Lopt_lora
+2:  cmp byte ptr [rsi+2], 0         # a longer word that begins like an option is none
+    jne .Lopt_lora
+    bts r13d, ecx                   # an option a second time
+    jc .Lusage
+    mov r8, [rdi+O_VAR]
+    movzx edx, byte ptr [rdi+O_KIND]
+    cmp edx, OK_FLAG
+    jne 3f
+    cmp rbx, 3                      # (a command has to follow)
     jb .Lusage
-    mov rsi, [rbp+16]
-    call parse_u64
-    mov r14, rax
+    mov qword ptr [r8], 1
+    add rbp, 8
+    dec rbx
+    jmp .Lopt
+3:  cmp rbx, 4                      # (a value and a command have to follow)
+    jb .Lusage
     add rbp, 16                     # drop the option from the argument list
     sub rbx, 2
-1:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x622d      # "-b": tokens per batch
-    jne 2f
-    cmp byte ptr [rsi+2], 0
-    jne 2f
-    cmp rbx, 4
+    mov rsi, [rbp]                  # its value
+    cmp edx, OK_PATH
+    jne 4f
+    mov [r8], rsi
+    jmp .Lopt
+4:  cmp edx, OK_SPEC
+    je .Lopt_s
+    call opt_num                    # a number within the limits of the entry
+    jc .Lusage
+    movzx ecx, byte ptr [rdi+O_MIN]
+    cmp rax, rcx
     jb .Lusage
-    mov rsi, [rbp+16]
-    call parse_u64
-    test rax, rax                   # 1 .. TMAX: fwd collects the ids of a batch in batch_ids
-    jz .Lusage
-    cmp rax, TMAX
+    mov ecx, [rdi+O_MAX]
+    cmp rax, rcx
     ja .Lusage
-    mov [rip+batch_n], rax
-    add rbp, 16
-    sub rbx, 2
-2:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x732d      # "-s 0": no speculative decoding
-    jne 3f
-    cmp byte ptr [rsi+2], 0
-    jne 3f
-    cmp rbx, 4
-    jb .Lusage
-    mov rsi, [rbp+16]
+    test r8, r8
+    jz 5f
+    mov [r8], rax
+    jmp .Lopt
+5:  mov r14, rax                    # -t has no variable: pool_init gets the count, and says
+    lea rax, [rip+env_tstr]         # what a count may be.  The "-t n" that env_start puts in
+    cmp [rbp], rax                  # front of a line that does not begin with -t (zenv.s) is
+    jne .Lopt                       # not an option of the line: the line may still have -t
+    btr r13d, O_T
+    jmp .Lopt
+.Lopt_s:                            # -s, rsi = its value
     cmp dword ptr [rsi], 0x6f747561 # "-s auto": the drafting thresholds follow the running
     jne 32f                         # acceptance (gen.s, policy_auto)
     cmp byte ptr [rsi+4], 0
     jne 32f
     mov dword ptr [rip+sp_mode], 1
-    jmp 31f
+    jmp .Lopt
 32: cmp dword ptr [rsi], 0x6e696167 # "-s gain": drafts by what they are expected to gain (gen.s, gn_hook)
     jne 36f
     cmp byte ptr [rsi+4], 0
     jne 36f
     mov dword ptr [rip+sp_mode], 2
     mov dword ptr [rip+sp_low], 0xbf800000  # no pause
-    jmp 31f
-36: call parse_u64
-    mov [rip+spec_on], rax
+    jmp .Lopt
+36: call opt_num
+    jc .Lusage
+    mov [rip+spec_on], rax          # "-s 0": no speculative decoding
     test rax, rax
-    jz 31f
+    jz .Lopt
     cmp rax, 4                      # -s 4: four drafts with thresholds of their own
     jne 33f
     call sp_four
-    jmp 31f
+    jmp .Lopt
 33: cmp rax, 3
     jbe 30f
     mov eax, 3
 30: mov [rip+sp_depth], rax         # -s N: at most N drafts per round
-31: add rbp, 16
-    sub rbx, 2
-3:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x712d      # "-q 6|5|4": lossy, fewer bits for the Q8_0 tensors
-    jne 4f
-    cmp byte ptr [rsi+2], 0
-    jne 4f
-    cmp rbx, 4
-    jb .Lusage
-    mov rsi, [rbp+16]
-    call parse_u64
-    lea rcx, [rax-4]
-    cmp rcx, 2
-    ja .Lusage
-    mov [rip+lossy_bits], rax
-    add rbp, 16
-    sub rbx, 2
-4:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x6c2d      # "-l": dump files hold the logits only
-    jne 5f
-    cmp byte ptr [rsi+2], 0
-    jne 5f
-    cmp rbx, 3                      # (a command has to follow)
-    jb .Lusage
-    mov qword ptr [rip+dump_logits_only], 1
-    add rbp, 8
-    dec rbx
-5:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x6b2d      # "-k <file>": the server's kept conversations outlive it
-    jne 6f
-    cmp byte ptr [rsi+2], 0
-    jne 6f
-    cmp rbx, 4
-    jb .Lusage
-    mov rax, [rbp+16]
-    mov [rip+keep_path], rax
-    add rbp, 16
-    sub rbx, 2
-6:  mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x4b2d      # "-K <seconds>": and are written when it was idle that long
-    jne 61f
-    cmp byte ptr [rsi+2], 0
-    jne 61f
-    cmp rbx, 4
-    jb .Lusage
-    mov rsi, [rbp+16]
-    call parse_u64
-    mov [rip+keep_secs], rax
-    add rbp, 16
-    sub rbx, 2
-61: mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x4d2d      # "-M <file>": the draft block (blk.40) from that file
-    jne 62f
-    cmp byte ptr [rsi+2], 0
-    jne 62f
-    cmp rbx, 4
-    jb .Lusage
-    mov rax, [rbp+16]
-    mov [rip+mtp_path], rax
-    add rbp, 16
-    sub rbx, 2
-62: mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x462d      # "-F <file>": token ids the draft head covers first
-    jne 63f
-    cmp byte ptr [rsi+2], 0
-    jne 63f
-    cmp rbx, 4
-    jb .Lusage
-    mov rax, [rbp+16]
-    mov [rip+mtp_list], rax
-    add rbp, 16
-    sub rbx, 2
-63: mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x4c2d      # "-L <directory>": every chat request is saved there
-    jne 64f
-    cmp byte ptr [rsi+2], 0
-    jne 64f
-    cmp rbx, 4
-    jb .Lusage
-    mov rax, [rbp+16]
-    mov [rip+req_dir], rax
-    add rbp, 16
-    sub rbx, 2
-64: mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x502d      # "-P": the lookup tables in private memory too
-    jne 65f
-    cmp byte ptr [rsi+2], 0
-    jne 65f
-    cmp rbx, 3                      # (a command has to follow)
-    jb .Lusage
-    mov qword ptr [rip+tab_mem], 1
-    add rbp, 8
-    dec rbx
-65: mov rsi, [rbp+8]
-    cmp word ptr [rsi], 0x472d      # "-G": the sampler without its short cuts (tests)
-    jne 66f
-    cmp byte ptr [rsi+2], 0
-    jne 66f
-    cmp rbx, 3                      # (a command has to follow)
-    jb .Lusage
-    mov qword ptr [rip+smp_plain], 1
-    add rbp, 8
-    dec rbx
-66: mov rsi, [rbp+8]
+    jmp .Lopt
+.Lopt_lora:
+    mov rsi, [rbp+8]
     lea rdi, [rip+s_lora]
     call str_eq
     jne 68f
@@ -277,7 +256,7 @@ _start:
     call lora_register
     add rbp, 16
     sub rbx, 2
-    jmp 66b
+    jmp .Lopt
 68: mov rsi, [rbp+8]
     lea rdi, [rip+s_lora_scaled]
     call str_eq
@@ -300,7 +279,7 @@ _start:
     call lora_register
     add rbp, 24
     sub rbx, 3
-    jmp 66b
+    jmp .Lopt
 67: mov rdi, r14
     call pool_init
     mov rsi, [rbp+8]
@@ -375,17 +354,49 @@ _start:
     je .Lcmd_toolcall
 .Lusage:
     call out_flush
-    mov eax, SYS_write
-    mov edi, 2
-    lea rsi, [rip+s_usage]
-    mov edx, s_usage_n
-    syscall
-    lea rsi, [rip+s_usage_tm]       # (the line of test-math: see the end of the constants)
+    lea rsi, [rip+s_usage]          # (the text stands in three pieces: see the end of the
+    call err_cstr                   # constants)
+    lea rsi, [rip+s_usage_2]
+    call err_cstr
+    lea rsi, [rip+s_usage_tm]
     jmp die
+.Lport:
+    lea rsi, [rip+e_port]
+    jmp die
+
+# rsi = a word -> rax = the number it is, in decimal, and the carry flag clear; the carry
+# flag set when the word is empty, has a character that is no digit, or is a number that
+# does not fit in 64 bits.  Clobbers rcx, rdx, rsi.
+opt_num:
+    xor eax, eax
+    cmp byte ptr [rsi], 1           # (carry: the word is empty)
+    jb 3f
+1:  movzx ecx, byte ptr [rsi]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja 2f
+    mov edx, 10
+    mul rdx
+    jc 3f
+    add rax, rcx
+    jc 3f
+    inc rsi
+    jmp 1b
+2:  cmp byte ptr [rsi], 0           # the end of the word (no carry), or another character
+    je 3f
+    stc
+3:  ret
 
 .Lcmd_serve:                        # q4asm serve <port> <files...>
     cmp rbx, 4
     jb .Lusage
+    mov rsi, [rbp+16]               # the port, before the files are loaded: 1 .. 65535 (the
+    call opt_num                    # socket address has 16 bits for it, and 0 would leave
+    jc .Lport                       # the choice to the system)
+    dec rax
+    cmp rax, 65535
+    jae .Lport
+    mov qword ptr [rip+out_serves], 1   # from here on lost output does not end the run (zzio.s)
     mov r12d, 3
     call load_files
     call tok_init
@@ -395,7 +406,7 @@ _start:
     call gen_init
     call keep_read
     mov rsi, [rbp+16]
-    call parse_u64
+    call parse_u64                  # (checked above)
     mov rdi, rax
     call serve
 
@@ -1655,4 +1666,12 @@ mtp_is40:
 1:  test rsp, rsp                   # ZF clear
     ret
 .text
-.skip 3011, 0xcc                    # keeps the code of the files after this one a whole page (so a multiple of 256 bytes) from where it lay before the test commands above grew (D89); the Makefile checks the size
+# Keeps the code of the files after this one a whole page (so a multiple of 256 bytes) from
+# where it lay before the test commands above grew (D89); the Makefile checks the size.  In
+# the macOS builds a system call takes 5 bytes and not 2, and this file has one less than
+# it had then, so there the padding is 3 bytes longer.
+.ifdef MACOS
+.skip 3283, 0xcc
+.else
+.skip 3280, 0xcc
+.endif

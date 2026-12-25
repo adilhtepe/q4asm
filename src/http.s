@@ -1,5 +1,6 @@
-# HTTP server: one request per connection.  One chat request is computed at a time; others
-# wait in a queue, and a connection that comes while a request runs is read at once (side_door).
+# HTTP server: one request per connection.  Two chat requests are computed at a time, one
+# by each fiber (fiber.s, D35); others wait in a queue, and a connection that comes while
+# a request runs is read at once (side_door).
 #   GET  /health                 {"status":"ok"}
 #   GET  /v1/models              the one model
 #   POST /v1/chat/completions    chat.s
@@ -19,12 +20,22 @@ h_mode: .space 8                    # handle: 0 = read and answer, 1 = side door
                                     # is not run, rax = 1), 2 = the bytes are there (h_len)
 .balign 8
 h_len: .space 8                     # bytes of the request handle found to be a chat request
+# The next three and pq_y are what is left of the ten-second quantum: a prompt that had
+# been processed for ten seconds while a request waited stopped in feed_check (yielded =
+# 1), went to the end of the queue and was run again.  D35 took that out of feed_check
+# when the second fiber came.  Since then yielded is never anything but 0, cur_y and t_run
+# are written and never read, and pq_y is only copied (up the queue and into cur_y).  The
+# instructions that still write and test them (marked "quantum" in serve, f1_main and
+# side_door, and at .Lgone of chat.s) change nothing, and stay with the variables: without
+# them the code and the variables behind them would move, and their place is kept
+# (docs/agent-engineering.md, Code placement).  They can go with a change after which
+# the speed is measured anew.
 .balign 8
-cur_y: .space 8                     # the running request may give way
+cur_y: .space 8                     # quantum: written, never read (the request may give way)
 .balign 8
-t_run: .space 8                     # now_ms when it started
+t_run: .space 8                     # quantum: written, never read (now_ms when it started)
 .balign 8
-yielded: .space 8                   # the running request stopped to let another go first
+yielded: .space 8                   # quantum: always 0 (the request stopped to let another go first)
 .bss
 .balign 64
 .lcomm lfd, 8
@@ -32,11 +43,11 @@ yielded: .space 8                   # the running request stopped to let another
 .lcomm main_tid, 8
 .lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
 .equ PQ_N, 8                        # chat requests that can wait
-.equ QUANTUM, 10000                 # ms of prompt processing after which a waiting request goes first
+.equ QUANTUM, 10000                 # quantum, see cur_y: used nowhere (it was the ten seconds, in ms)
 .lcomm pq_fd, PQ_N*8                # the queue, the oldest first: connection,
 .lcomm pq_buf, PQ_N*8               # request bytes,
 .lcomm pq_len, PQ_N*8               # their number,
-.lcomm pq_y, PQ_N*8                 # and whether the request may still give way (1) or has (0)
+.lcomm pq_y, PQ_N*8                 # (quantum, see cur_y: written and copied, never used)
 .lcomm pq_n, 8
 .lcomm bf, (PQ_N+3)*8               # request buffers not in use
 .lcomm bf_n, 8
@@ -310,7 +321,7 @@ serve:
     mov [rip+req], rax
     mov rax, [rip+pq_len]
     mov [rip+h_len], rax
-    mov rax, [rip+pq_y]
+    mov rax, [rip+pq_y]             # quantum: does nothing, see cur_y
     mov [rip+cur_y], rax
     mov rcx, [rip+pq_n]
     dec rcx
@@ -327,7 +338,7 @@ serve:
     lea rdx, [rip+pq_len]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
-    lea rdx, [rip+pq_y]
+    lea rdx, [rip+pq_y]             # quantum: does nothing, see cur_y
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
     inc rax
@@ -372,18 +383,18 @@ serve:
     jmp 1b
 31: mov [rip+cfd], rax
     mov qword ptr [rip+h_mode], 0
-    mov qword ptr [rip+cur_y], 1
+    mov qword ptr [rip+cur_y], 1    # quantum: does nothing, see cur_y
 4:  mov qword ptr [rip+client_gone], 0
-    mov qword ptr [rip+yielded], 0
+    mov qword ptr [rip+yielded], 0  # quantum: it is 0 already
     mov rdi, [rip+cfd]              # 30 s to receive, 30 s for a send to make progress
     mov esi, 30
     call sock_timeouts
-    call now_ms
+    call now_ms                     # quantum: only for t_run, which is not read
     mov [rip+t_run], rax
     call handle
     mov qword ptr [rip+cur_logits], 0   # the workspaces they lie in are the other fiber's too
-    cmp qword ptr [rip+yielded], 0
-    je 5f
+    cmp qword ptr [rip+yielded], 0  # quantum: always 0, so always to 5; what follows, up
+    je 5f                           # to the jump before 5, is never reached (see cur_y).  It was:
     mov rax, [rip+pq_n]             # it let another go first: to the end of the queue, and
     lea rcx, [rip+pq_fd]            # it does not give way again
     mov rdx, [rip+cfd]
@@ -459,20 +470,20 @@ f1_main:
     lea rdx, [rip+pq_len]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
-    lea rdx, [rip+pq_y]
+    lea rdx, [rip+pq_y]             # quantum: does nothing, see cur_y
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
     inc rax
     jmp 2b
 3:  mov qword ptr [rip+h_mode], 2
-    mov qword ptr [rip+cur_y], 0
+    mov qword ptr [rip+cur_y], 0    # quantum: does nothing, see cur_y
     mov qword ptr [rip+client_gone], 0
-    mov qword ptr [rip+yielded], 0
+    mov qword ptr [rip+yielded], 0  # quantum: it is 0 already
     mov qword ptr [rip+head_last], 0
     mov rdi, [rip+cfd]
     mov esi, 30
     call sock_timeouts
-    call now_ms
+    call now_ms                     # quantum: only for t_run, which is not read
     mov [rip+t_run], rax
     call handle
     mov eax, 3                      # close
@@ -756,7 +767,7 @@ side_door:
     mov [rcx+rax*8], rsi
     lea rcx, [rip+pq_len]
     mov [rcx+rax*8], rdx
-    lea rcx, [rip+pq_y]
+    lea rcx, [rip+pq_y]             # quantum: does nothing, see cur_y
     mov qword ptr [rcx+rax*8], 1
     inc rax
     mov [rip+pq_n], rax
@@ -779,10 +790,11 @@ side_door:
     pop rbx
 9:  ret
 
-# feed_hook of the server (called before every batch of a prompt): client_check, and a
-# prompt that has been processed for QUANTUM ms while a request waits stops here to let it
-# go first (yielded = 1; the request is run again afterwards and finds what it has done
-# among the kept sequences).  A request does that once.  -> rax != 0: stop.
+# feed_hook of the server (called before every batch of a prompt): client_check, which
+# also reads a connection that waits.  -> rax != 0: stop (the client left, or the server
+# is to end).  Clobbers all caller-saved registers.
+# Until D35 a prompt also stopped here after ten seconds to let a waiting request go
+# first (see cur_y); the test and label 8 stood around that and stay so that nothing moves.
 feed_check:
     call client_check
     test rax, rax

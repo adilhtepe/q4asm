@@ -23,6 +23,10 @@ k_tokens:   .asciz "tokenizer.ggml.tokens"
 k_merges:   .asciz "tokenizer.ggml.merges"
 e_tokmeta:  .asciz "q4asm: the model file has no usable tokenizer.ggml.tokens / merges\n"
 e_toklim:   .asciz "q4asm: the tokenizer of the model file is larger than the tables of this engine\n"
+e_tokn0:    .asciz "q4asm: tokenizer.ggml.tokens of the model file is empty\n"
+e_mrgn0:    .asciz "q4asm: tokenizer.ggml.merges of the model file is empty\n"
+e_tokbyte:  .asciz "q4asm: the vocabulary of the model file has no token for one of the 256 bytes\n"
+e_toklong:  .asciz "q4asm: a piece of text without a break has 4 GiB or more\n"
 
 .bss
 .balign 64
@@ -35,6 +39,11 @@ e_toklim:   .asciz "q4asm: the tokenizer of the model file is larger than the ta
 .lcomm sym_off, (MAX_SYM+1)*4       // BPE: start offset of every symbol, then the end
 .lcomm sym_rank, MAX_SYM*4          // BPE: rank of the pair (i, i + 1), -1 = no merge
 .lcomm sym_new, MAX_SYM+1           // BPE: the symbol was made by the pass that just ran
+.lcomm sym_off_p, 8                 // the tables bpe_piece works in: the three above, or
+.lcomm sym_rank_p, 8                // for a piece of more than MAX_SYM bytes the memory
+.lcomm sym_new_p, 8                 // of tok_long
+.lcomm sym_map, 8                   // the memory of tok_long, 0 = none
+.lcomm sym_len, 8                   // its bytes
 
 .text
 .globl find_kv, tok_init, tok_find, tok_piece, tok_encode
@@ -125,7 +134,9 @@ unmap:
     b 1b
 9:  ret
 
-# Build the tables from the metadata of the loaded model.  Call once.
+# Build the tables from the metadata of the loaded model.  Call once.  Stops the program
+# when the file has no usable tokens or merges, an empty array of them, more than the
+# tables hold, or no token for one of the 256 bytes (tok_ready).
 # Clobbers all caller-saved registers.
 # The frame: 0 the end of the byte pool, 8 and 16 what src/ pushes while it reads a merge.
 tok_init:
@@ -145,6 +156,7 @@ tok_init:
     cmp t0w, #8
     b.ne .Lmeta
     ldur r13, [r12, #4]
+    cbz r13, .Ltok_none             // no token
     mov t0, #1 << (HBITS - 1)       // the hash tables stay at most half full
     cmp r13, t0
     b.hi .Ltoklim
@@ -223,6 +235,7 @@ tok_init:
     cmp t0w, #8
     b.ne .Lmeta
     ldur r13, [r12, #4]             // number of merges
+    cbz r13, .Lmrg_none             // no merge
     mov t0, #1 << (HBITS - 1)
     cmp r13, t0
     b.hi .Ltoklim
@@ -290,7 +303,8 @@ tok_init:
     str edx, [rcx, rax, lsl #2]
 8:  add rbx, rbx, #1
     b 6b
-9:  ldr r15, [sp, #80]
+9:  bl tok_ready                    // every byte is a token; the tables of bpe_piece
+    ldr r15, [sp, #80]
     ldp r13, r14, [sp, #64]
     ldp rbp, r12, [sp, #48]
     ldp x30, rbx, [sp, #32]
@@ -302,7 +316,99 @@ tok_init:
 .Ltoklim:
     LA rsi, e_toklim
     b die
+.Ltok_none:
+    LA rsi, e_tokn0
+    b die
+.Lmrg_none:
+    LA rsi, e_mrgn0
+    b die
 .ltorg
+
+# The routines from here to mrg_hash are those of src/ztok.s (there in a file of their
+# own, for the place of the code).
+
+# The end of tok_init.  Each of the 256 bytes must be a token: bpe_piece writes a symbol
+# that is no token as its bytes, and a byte without a token would be lost without a word.
+# Then the tables of bpe_piece are those of this file.  No input, no output; stops the
+# program when a byte has no token.  Clobbers rax, rcx, rdx, rsi, rdi, r8-r11, t0-t2.
+# The frame: 16 the byte as a text of length 1.
+tok_ready:
+    sub sp, sp, #32
+    stp x30, rbx, [sp]
+    mov rbx, #0
+1:  strb ebx, [sp, #16]
+    add rsi, sp, #16
+    mov rdx, #1
+    bl tok_find
+    cmn rax, #1
+    b.eq 2f
+    add ebx, ebx, #1
+    cmp ebx, #256
+    b.lo 1b
+    ldp x30, rbx, [sp]
+    add sp, sp, #32
+    b .Lown
+2:  LA rsi, e_tokbyte
+    b die
+
+# bpe_piece calls this for a piece of more than MAX_SYM bytes: memory for the offsets
+# (u32, one more than symbols), the ranks (u32) and the marks (a byte each) of its
+# symbols, which are its bytes at first.  r13 = bytes of the piece.  Sets sym_off_p,
+# sym_rank_p and sym_new_p; tok_short gives the memory back.  Stops the program when the
+# piece has 2^32 bytes or more (the offsets would not hold them) or the kernel refuses
+# the memory.  Clobbers rax, rdx, rsi, rdi, r8-r10, t0, t6.
+tok_long:
+    PUSH x30
+    lsr rax, r13, #32
+    cbnz rax, 1f
+    add rdi, r13, r13, lsl #3       // 4 (n + 1) + 4 n + n + 1 = 9 n + 5 bytes, and room
+    add rdi, rdi, #16
+    LA t0, sym_len
+    str rdi, [t0]
+    bl alloc
+    LA t0, sym_map
+    str rax, [t0]
+    LA t0, sym_off_p
+    str rax, [t0]
+    add rax, rax, r13, lsl #2
+    add rax, rax, #4
+    LA t0, sym_rank_p
+    str rax, [t0]
+    add rax, rax, r13, lsl #2
+    LA t0, sym_new_p
+    str rax, [t0]
+    POP x30
+    ret
+1:  LA rsi, e_toklong
+    b die
+
+# bpe_piece calls this when the symbols of a piece have become ids: after a long piece
+# the memory of tok_long goes back to the system and the tables are those of this file
+# again; after any other piece nothing happens.  Clobbers rax, rsi, rdi, t0, t6.
+tok_short:
+    LA t0, sym_map
+    ldr rdi, [t0]
+    cbz rdi, 1f
+    LA t0, sym_len
+    ldr rsi, [t0]
+    SYSCALL SYS_munmap
+    LA t0, sym_map
+    str xzr, [t0]
+    b .Lown
+1:  ret
+
+# The tables of this file are the tables of bpe_piece.  Clobbers rax, t0.
+.Lown:
+    LA rax, sym_off
+    LA t0, sym_off_p
+    str rax, [t0]
+    LA rax, sym_rank
+    LA t0, sym_rank_p
+    str rax, [t0]
+    LA rax, sym_new
+    LA t0, sym_new_p
+    str rax, [t0]
+    ret
 
 # Hash slot of a pair.  rsi = left, rdx = its length, rdi = right, rcx = its length.
 # Returns eax = slot.  Clobbers rcx, rdx, rsi, r8, r9, r10, r11.
@@ -633,7 +739,9 @@ pretok_len:
 # Tokens of one pre-tokenizer piece.  rsi = bytes, rdx = length (> 0); the ids are
 # appended at [r14] (u32), r14 advances, r15 = room left (ids).  A piece that is a token
 # is taken whole; else byte-level BPE: merge the pair of lowest rank, leftmost first.
-# A piece longer than MAX_SYM bytes is done in parts of that length.
+# A piece of any length is merged as one: a piece longer than MAX_SYM bytes gets tables
+# of its own for the time (tok_long, tok_short; one of 2^32 bytes or more stops the
+# program).  Returns rax = the length of the piece.
 # Clobbers all caller-saved registers.  The frame: 40 a byte offset while its token is
 # looked up.
 bpe_piece:
@@ -646,10 +754,12 @@ bpe_piece:
     bl tok_find
     cmn rax, #1
     b.ne .Lemit1
-    mov t0, #MAX_SYM                // absurdly long piece: the rest goes to the next call
+    mov t0, #MAX_SYM
     cmp r13, t0
-    csel r13, t0, r13, hi
-    LA rdi, sym_off
+    b.ls 1f
+    bl tok_long                     // more symbols than the tables of this file hold
+1:  LA rdi, sym_off_p
+    ldr rdi, [rdi]
     mov rcx, #0
 2:  str ecx, [rdi, rcx, lsl #2]     // one symbol per byte
     add rcx, rcx, #1
@@ -661,11 +771,13 @@ bpe_piece:
     cmp rax, rbp
     b.hs 4f
     bl .Lpair_rank
-    LA rdi, sym_rank
+    LA rdi, sym_rank_p
+    ldr rdi, [rdi]
     str eax, [rdi, rbx, lsl #2]
     add rbx, rbx, #1
     b 3b
-4:  LA rdi, sym_rank                // the lowest rank among the pairs
+4:  LA rdi, sym_rank_p              // the lowest rank among the pairs
+    ldr rdi, [rdi]
     mov eax, #-1
     mov rcx, #0
     cmp rbp, #32
@@ -696,9 +808,12 @@ bpe_piece:
     // pairs of higher ranks (a merge is learned after its parts), so this gives what
     // merging the leftmost pair of the lowest rank again and again gives, in one pass per
     // rank instead of one per merge.  rcx = symbol read, rbx = symbol written.
-    LA rdi, sym_off
-    LA rsi, sym_rank
-    LA r9, sym_new
+    LA rdi, sym_off_p
+    ldr rdi, [rdi]
+    LA rsi, sym_rank_p
+    ldr rsi, [rsi]
+    LA r9, sym_new_p
+    ldr r9, [r9]
     mov rcx, #0
     mov rbx, #0
     mov r10, #0
@@ -760,7 +875,8 @@ bpe_piece:
 81: add rax, rbx, #1
     cmp rax, rbp
     b.hs 4b
-    LA r9, sym_new
+    LA r9, sym_new_p
+    ldr r9, [r9]
     add rax, rbx, #8
     cmp rax, rbp
     b.hi .Lcheck_pair
@@ -775,14 +891,16 @@ bpe_piece:
     orr t0w, t0w, t1w
     cbz t0w, 82f
     bl .Lpair_rank
-    LA rdi, sym_rank
+    LA rdi, sym_rank_p
+    ldr rdi, [rdi]
     str eax, [rdi, rbx, lsl #2]
 82: add rbx, rbx, #1
     b 81b
 9:  mov rbx, #0                     // symbols -> ids
 11: cmp rbx, rbp
     b.hs 15f
-    LA rdi, sym_off
+    LA rdi, sym_off_p
+    ldr rdi, [rdi]
     add t0, rdi, rbx, lsl #2
     ldp eax, edx, [t0]
     sub edx, edx, eax
@@ -792,7 +910,8 @@ bpe_piece:
     b.eq 12f
     bl .Lput
     b 14f
-12: LA rdi, sym_off                 // not a token: its bytes one by one
+12: LA rdi, sym_off_p               // not a token: its bytes one by one (each is a token)
+    ldr rdi, [rdi]
     ldr ecx, [rdi, rbx, lsl #2]
 13: add rsi, r12, rcx
     mov rdx, #1
@@ -801,14 +920,16 @@ bpe_piece:
     bl .Lput
     ldr rcx, [sp, #40]
     add ecx, ecx, #1
-    LA rdi, sym_off
+    LA rdi, sym_off_p
+    ldr rdi, [rdi]
     add t0, rdi, rbx, lsl #2
     ldr t0w, [t0, #4]
     cmp ecx, t0w
     b.lo 13b
 14: add rbx, rbx, #1
     b 11b
-15: mov rax, r13                    // bytes consumed
+15: bl tok_short                    // after a long piece: the tables of this file again
+    mov rax, r13                    // the length of the piece
     b 17f
 .Lemit1:
     bl .Lput
@@ -818,7 +939,7 @@ bpe_piece:
     ldp x30, rbx, [sp]
     add sp, sp, #48
     ret
-.Lput:                              // append eax when there is room and it is a token
+.Lput:                              // append eax when there is room (and it is a token: always, since tok_ready)
     cmn rax, #1
     b.eq 16f
     cbz r15, 16f
@@ -826,7 +947,8 @@ bpe_piece:
     sub r15, r15, #1
 16: ret
 .Lpair_rank:                        // eax = rank of the pair (rbx, rbx + 1)
-    LA rdi, sym_off
+    LA rdi, sym_off_p
+    ldr rdi, [rdi]
     add t0, rdi, rbx, lsl #2
     ldp eax, edx, [t0]
     ldr ecx, [t0, #8]
@@ -839,9 +961,8 @@ bpe_piece:
 # Encode plain text (no special tokens are recognized in it).
 # rsi = text, rdx = length, rdi = destination (u32 ids), rcx = room (ids).
 # Returns rax = number of ids written.  Clobbers all caller-saved registers.
-# The frame: 48 the bytes of the piece that are left.
 tok_encode:
-    sub sp, sp, #64
+    sub sp, sp, #48
     stp x30, rbx, [sp]
     stp r12, r13, [sp, #16]
     stp r14, r15, [sp, #32]
@@ -856,20 +977,13 @@ tok_encode:
     bl pretok_len
     mov rsi, r12
     mov rdx, rax
-    str rax, [sp, #48]
-2:  bl bpe_piece                    // returns the bytes it consumed
-    ldr rcx, [sp, #48]
+    bl bpe_piece                    // returns the length of the piece
     add r12, r12, rax
-    subs rcx, rcx, rax
-    b.eq 1b
-    mov rsi, r12
-    mov rdx, rcx
-    str rcx, [sp, #48]
-    b 2b
+    b 1b
 3:  sub rax, r14, rbx
     lsr rax, rax, #2
     ldp r14, r15, [sp, #32]
     ldp r12, r13, [sp, #16]
     ldp x30, rbx, [sp]
-    add sp, sp, #64
+    add sp, sp, #48
     ret

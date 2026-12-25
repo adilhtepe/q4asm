@@ -292,8 +292,8 @@ chat_init:
     mov edi, TMP_SIZE
     call alloc
     mov [rip+tmp], rax
-    lea rax, [rip+feed_check]       # a prompt is not processed for a client that left, and
-                                    # gives way to a waiting request after a while (http.s)
+    lea rax, [rip+feed_check]       # a prompt is not processed for a client that left, or
+                                    # when the server is to end (http.s)
     mov [rip+feed_hook], rax
     mov rdi, [rip+n_vocab]
     shl rdi, 2
@@ -2740,8 +2740,8 @@ chat_complete:
     call http_reply
     jmp .Ldone
 .Lgone:
-    cmp qword ptr [rip+yielded], 0  # it only gave way: it is run again, nothing to report
-    jne 1f
+    cmp qword ptr [rip+yielded], 0  # never taken: yielded is always 0 since D35 (the
+    jne 1f                          # quantum, see cur_y in http.s); it stays so that nothing moves
     call now_ms
     mov [rip+t_prompt], rax
 .Ldone:
@@ -2886,8 +2886,9 @@ req_file:
 7:  mov eax, SYS_write
     mov edi, 2
     lea rsi, [rip+e_reqsave]
-    mov edx, e_reqsave_n
-    syscall
+    mov edx, offset e_reqsave_n     # "offset": the name is defined behind this line, where
+    .byte 0x66, 0x90                # the bare name is a load from address 34 (tests/abs_check.py).
+    syscall                         # That load stood here, two bytes longer: hence the no-op
     mov rsi, rbx
     call cstr_len
     mov eax, SYS_write

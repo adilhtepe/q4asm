@@ -9,11 +9,14 @@ polynomial is good to about 1e-7 (7.4e-8 at its worst of these values). With sev
 same bit for bit (the AArch64 port against the x86 engine). The bound alone does not see
 an operation that is fused or reordered (that moves a value by less); the bits do. Where
 the x86 engine cannot be built, on an AArch64 machine, `--bits <sha256>` asks every binary
-for the output with that checksum, the one of the x86 engine. No model needed.
+for the output with that checksum, the one of the x86 engine. Without `--bits`, EXP_BITS=1
+prints the checksum of the output (of the first binary; the others wrote the same): run
+on the x86 engine, that is how the recorded one is renewed. No model needed.
 
 Usage: exp_check.py [--bits <sha256>] <q4asm> [<second q4asm> ...]
 """
 import hashlib
+import os
 import subprocess
 import sys
 
@@ -57,4 +60,6 @@ if bits and not failures:
             print(f"T-EXP: {binary}: not the bits of the x86 engine (sha256 {hashlib.sha256(out).hexdigest()})")
     if not failures:
         print("T-EXP: the bits of the x86 engine as recorded")
+elif os.environ.get("EXP_BITS") and not failures:
+    print("EXPBITS", hashlib.sha256(outputs[0]).hexdigest())
 sys.exit(1 if failures else 0)

@@ -25,6 +25,7 @@ e_trunc:        .asciz "q4asm: the model file ends inside its header or a tensor
 e_align:        .asciz "q4asm: general.alignment is not a u32 power of two\n"
 e_ttype:        .asciz "q4asm: a tensor of the model file has a type this engine does not read\n"
 e_data:         .asciz "q4asm: the data of a tensor is not whole blocks, not aligned, or past the end of the file\n"
+e_dim:          .asciz "q4asm: a tensor of the model file has a dimension of 0\n"
 
 .text
 .globl gguf_load
@@ -178,6 +179,7 @@ gguf_load:
 2:  cmp edx, ecx
     b.hs 3f
     ldr rax, [r12], #8
+    cbz rax, .Lerr_dim              // a dimension of 0: a tensor without elements
     add t0, rdi, rdx, lsl #3
     str rax, [t0, #T_DIMS]
     add edx, edx, #1
@@ -252,6 +254,9 @@ gguf_load:
 .Lerr_ttype:
     LA rsi, e_ttype
     b die
+.Lerr_dim:
+    LA rsi, e_dim
+    b die
 .Lerr_data:
     LA rsi, e_data
     b die
@@ -265,7 +270,8 @@ need:
     ret
 
 # Stop unless the tensor rdi has whole blocks in a row and its data, at its offset from
-# the data section rbx, starts aligned and ends inside the file (end r14).
+# the data section rbx, starts aligned and ends inside the file (end r14). No dimension
+# is 0 here: gguf_load stops on one where it reads them.
 # Clobbers rax, rcx, rdx, rsi.
 tensor_fit:
     ldr eax, [rdi, #T_TYPE]

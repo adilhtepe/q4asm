@@ -16,7 +16,7 @@ every sum and a reference to the line of llama.cpp it was read from, is
 | Vocabulary | 248,320 tokens |
 | Experts per block | 256, of which a token uses 8, plus one shared expert |
 | Context | block-sparse beyond 2051 tokens; q4asm allows 131,072 |
-| Weight formats in the file | Q8_0 (most matrices), Q4_K and Q5_K (experts), Q6_K (output layer), IQ4_NL (embedding tables), F32 and BF16 (small tensors) |
+| Weight formats in the file | Q8_0 (most matrices), Q4_K, Q5_K and Q6_K (experts), Q6_K (output layer), IQ4_NL (embedding tables), F32, F16 and BF16 (small tensors) |
 
 The name says 35 billion parameters with about 3 billion active per token: of the 256
 experts of every block only 8 are read. That is why one pass touches 2.9 GB of a 36 GB
@@ -50,7 +50,9 @@ The mixer is a low-rank gate: normalize the 8192 values, project them down to 25
 extra outputs that become the weights of the combine step), apply SiLU, project back up to
 8192, apply a sigmoid, and use the result to weight the normalized streams, which are then
 averaged. Two matrices of 2.2 MB each, twice per block: the mixers are small, but there
-are 80 of them per pass, and they are 14% of the time.
+are 80 of them per pass, and they were 14% of the time of a pass when this page was
+written (2026-12-08: the engine's section timers on the server, plain decoding after a
+short prompt; the figure in [performance.md](performance.md#the-limit-is-the-memory-bus)).
 
 There is no other normalization in a block. The mixer is the pre-norm.
 
@@ -95,7 +97,8 @@ batch, tokens that choose the same expert can share one read of it.
   hashed into a table of 160 million rows of 128 values; the rows found are mixed into the
   residual. The table is 11.5 GB of the file and is read a few rows at a time.
 - **The output layer** multiplies the mixed residual with a 248,320 x 2048 matrix: 0.4 GB
-  read for every token whose logits are wanted, 12% of a pass.
+  read for every token whose logits are wanted, 12% of a pass by the same timers
+  (2026-12-08).
 - **The draft head** (block 40, called `nextn` in the file) is one more block with full
   attention. Given the residual after block 39 and the token chosen next, it predicts the
   token after that. llama.cpp uses it for speculative decoding, and so does q4asm
@@ -105,17 +108,20 @@ batch, tokens that choose the same expert can share one read of it.
 
 ## Where the bytes are
 
-What one pass reads, by weight format:
+What one pass reads, by weight format, as the engine's timers counted it on the server
+when this page was written (2026-12-08; the sum is in
+[machines/dl360p.md](machines/dl360p.md#what-was-measured-here)). Which format the
+experts of a block have is read from the tensor table of the file (`q4asm list`):
 
 | Format | Read per pass | Used by |
 |---|---|---|
 | Q8_0 | 1.71 GB | mixers, linear and full attention, shared expert |
-| Q6_K | 0.54 GB | output layer (the draft head reads a copy of 32,768 of its rows, [D40](decisions.md#d40), [D41](decisions.md#d41), [D86](decisions.md#d86)) |
-| Q5_K | 0.29 GB | the 8 chosen experts, down projection |
-| Q4_K | 0.21 GB | the 8 chosen experts, up and gate projections |
+| Q6_K | 0.54 GB | output layer; the 8 chosen experts of blocks 16 to 39, down projection (the draft head reads a copy of 32,768 rows of the output layer, [D40](decisions.md#d40), [D41](decisions.md#d41), [D86](decisions.md#d86)) |
+| Q5_K | 0.29 GB | the 8 chosen experts: down projection in blocks 0 to 15, up and gate projections in blocks 24 to 39; the matrices of the draft block in this file |
+| Q4_K | 0.21 GB | the 8 chosen experts of blocks 0 to 23, up and gate projections |
 | F32, BF16 | 0.12 GB | routers, indexer |
 
-These 2.9 GB, not the 21 GB of the file, are what the speed of the engine depends on
+These 2.9 GB, not the 36 GB of the file, are what the speed of the engine depends on
 ([performance.md](performance.md)).
 
 ## What q4asm does not reproduce bit for bit

@@ -3272,3 +3272,192 @@ copy; every commit of theirs is in the history of `main` (their last ones: `871e
 `bd6beaa`, `e532c58`, `c430e4b`). The port goes on on `main`. A session that still has
 the port's branch and pushes it makes the branch again; what it adds is merged as this
 was.
+
+<a id="d90"></a>**D90 - What was missing in the engine and needs no model to be checked: eight groups (2026-12-25, on request: update the README and do what is still missing in the engine).**
+A survey of the whole repository came first, by reading only: 306 items, of which 200 are
+open and 106 were closed or rejected by a later decision. What the 200 need: 58 no model
+and any machine, 54 the model on the laptop, 39 the server, 30 a decision, 8 the MacBook,
+2 an ARM machine; for 9 the survey could not say. The list of what is open is now in one
+place, [plan.md](plan.md#open).
+
+**Chosen.** What can be done and verified without the model, in eight groups. They hold 19
+of the 58 items; others of the 58 were corrections of documents, made the same day. The
+rest was left for these reasons. The owner had said on 2026-12-24 that heavy runs on the
+laptop keep him from using it, so nothing that loads the model was started. The server,
+the MacBook and an ARM machine were not at hand. The items that need a decision are the
+owner's. The next milestones of the AArch64 port are work of their own
+([arm64.md](arm64.md#milestones)). What is left of the 58 is mostly checks, and is in the
+list.
+
+**The eight groups.** "Before" is the build of `84d3c8f`.
+
+- **A request file that cannot be opened** (`src/chat.s`). `req_file` had `mov edx,
+  e_reqsave_n` above the line that defines the constant. GNU as takes such a name for an
+  address, so the instruction read memory at address 0x22. With `-L` and a directory that
+  is missing or cannot be written, the server ended with a fault on its first chat
+  request, since `946af80` (2026-12-10). It is `offset e_reqsave_n` now and a two-byte
+  no-op, 7 bytes as before. T-ABS, new (`make check-abs`), looks for this mistake in every
+  object of the three builds; on the objects of `84d3c8f` it names this one instruction in
+  each. The remains of the
+  ten-second quantum that [D35](#d35) took out are marked in the source as dead; their
+  instructions stay, since the code and the variables behind them would move.
+- **Output that was lost without a word** (`src/io.s`, `src/util.s`, new `src/zzio.s`;
+  `a64/io.s`, `a64/util.s`). `out_flush` and `out_bytes` did not read what a write
+  returned: `q4asm env > /dev/full` ended with status 0. A short write is continued now, an
+  interrupted one made again, and any other failure ends the program with `q4asm: cannot
+  write to standard output` and status 1. The command `serve` drops the output, as
+  before: it prints a line when it has read or saved its conversations, and would end
+  when a journal restarts. The old places call or jump to the new file through instructions of the same
+  length, with filling. T-IO, new (`make check-io`), has 25 cases; before, 10 passed.
+- **A dimension of 0, and sizes that wrap** (`src/gguf.s`, `a64/gguf.s`). A tensor with a
+  dimension of 0 passed the reader. It is refused with a message; the 77 bytes came out of
+  the padding of the file, which has 9 left. That sizes wrap in a row or in the third and
+  fourth dimension was refused already and had no case. T-GGUF has 11 more files for both.
+  A tensor without dimensions is still read as one element, as gguf-py reads it.
+- **The tokenizer** (`src/tok.s`, new `src/ztok.s`; `a64/tok.s`). A piece of more than
+  65,536 bytes was merged in parts of that length, which gave other ids than BPE defines;
+  it is merged as one now, in tables mapped for its length and given back. A vocabulary
+  without a token for one of the 256 bytes lost that byte of a text; such a file is
+  refused. An empty array of tokens or of merges ended with "out of memory" and has its
+  own message. The calls came out of the padding of `src/tok.s`. T-TOKFILE has five more
+  texts and three vocabularies that must be refused, T-GGUF three more files; before,
+  T-TOKFILE fails on six texts and the three vocabularies. The recorded checksum of
+  T-TOKFILE is a new one, because its vocabulary now has all 256 bytes and there are five
+  more texts.
+- **The engine's numbers against the file** (new `src/zhparam.s`, `src/model.s`). The
+  widths, counts, rope and PLE constants are constants of the source, and a file that
+  states others was run with the wrong ones. `hp_check` compares 38 keys of the metadata
+  before the first tensor is looked up, and stops with the key, the value found and the
+  value expected. `model_init` begins with a jump to it, in the place of three
+  instructions of the same 5 bytes together. A key the file does not have is not checked.
+  T-GGUF has 105 more files for it, 64 that must be refused and 41 that must pass.
+- **The command line** (`src/main.s`). The port of `serve` was looked at after the model
+  files were opened; it must be a number from 1 to 65535 and is checked first. The usage
+  text names every command and option. The options are read by a loop over a table and may
+  stand in any order, each once (`--lora` and `--lora-scaled` up to eight times together); a number with something behind it, which was read up to
+  there (`-t 2x`), ends with the usage text. All of it lies in the two paddings of
+  [D89](#d89), and `MAIN_SIZES` holds. T-ARGS has 225 cases instead of 55; before, 177 of
+  them pass.
+- **The memory of a Mac** (`src/macos.s`). The macOS build had no call that tells the
+  memory, and `env` printed "not known". It asks `sysctl` for `hw.memsize` now. On the
+  8 GB MacBook the rule gives the choice it gave before; a Mac with more than the copy
+  plus 4 GiB stops reading the experts ahead. The code of the layer is padded to one more
+  page, so that what lies behind it in the macOS builds keeps its place in a page. The
+  Linux build has none of this code. T-MACENV, new (`make check-macenv`), fails on the
+  programs of `84d3c8f`.
+- **The checks themselves** (`Makefile`, `tests/`). `make check-nomodel` runs the checks
+  that need no model, no llama.cpp tree and no server, and `make check` begins with it,
+  then asks for the model, the dumps of `make refs` and the llama.cpp tree before a check
+  loads the model.
+  New in it, beside the three above: T-PLACE (`make check-place`), which compares where
+  the code lies, and how the constants and variables lie in their pages, with the list
+  `tests/place.txt`; T-MACHO as a script (`make
+  check-macho`), which was a reading by hand; `make check-macemu`, the checks without the
+  model through `q4asm-macemu`; the part of T-ISA on the written file (`make
+  check-isa-file`); and T-MAKE (`make check-make`), the targets of the Makefile against
+  themselves. `EXP_BITS=1` and `MATH_BITS=1` print the two checksums that had no command.
+
+**Where the code lies.** `nm` of the build of `84d3c8f` and of this one, both linked under
+`en_US.UTF-8`:
+
+| Symbols | Not moved | Moved |
+|---|---|---|
+| Code | 497 | 10 of `src/main.s` by -269 bytes, 8 of `src/gguf.s` by 21, one of `src/tok.s` by 23 |
+| Read-only data | 0 | 444, by 4,096 |
+| Data | 0 | 40, by 4,096 |
+| Variables | 0 | 426 by 4,096, and `_end` by 4,152 |
+
+No code symbol of a file that was not changed moved, and none of the files with the
+kernels. In the macOS builds the code before `src/macos.s` did not move and the 274
+symbols behind `src/main.s` moved by one page; there `src/main.s` has a padding of its
+own, since a system call is 5 bytes and not 2, and the Makefile guards its size too.
+The data moved by a page because the new code at the end of the link is 2,077 bytes and
+1,992 were free before the next page. A `z*.s` file is not always linked last: a name that
+sorts before `zk_avx.s` or `zk_avx2.s` puts its code before those kernels. So the output
+file is `zzio.s`, and the code of `zhparam.s` lies in a section of its own, `zcode`, which
+the linker puts behind `.text`. The program has 306,688 bytes; it had 294,344. Against the
+list recorded for `84d3c8f`, T-PLACE names the nine symbols of `src/gguf.s` and
+`src/tok.s`, two new labels, and that the instructions of `model_init` begin elsewhere,
+which is the jump to `hp_check`. `tests/place.txt` was then written anew from this build,
+with the three `zk_*.s` files, which hold the kernels for AVX2 and AVX-VNNI.
+
+**A long piece costs more.** With the model's vocabulary (248,320 tokens, 247,587 merges)
+a long piece without a break takes 3 to 5 times as long as before. Measured by the
+verifier on the laptop, one thread, with a file that holds the model's tokenizer only, and
+two test builds whose `tokenize` reads the text from a file:
+
+| One piece | Before | Now |
+|---|---|---|
+| 1 MiB of random lower-case letters | 0.67 s | 3.23 s |
+| 4 MiB of them | 3.62 s | 17.25 s |
+| 16 MiB of them | 17.50 s | 84.50 s |
+| 16 MiB of the vocabulary's letter tokens | 31.75 s | 123.08 s |
+
+The first two, run again for this entry with the same builds: 0.75 and 3.01 s, 3.26 and
+17.82 s. A request may have 16 MiB, so one request can hold the server for two minutes
+where it held it for half a minute. A long piece also maps 9 bytes for each of its bytes,
+and when the system refuses them the program ends, the server too. Text with breaks is not
+affected (8 MB of short pieces: 0.906 s before, 0.905 s now). The ids are right now and
+were not before; what the cost should be is open.
+
+**Changed while the eight were put together.** T-ABS runs its tools in the C locale: in
+French and four other languages it did not find its own examples. `out_write` asks whether
+the program is a server before it makes an interrupted write again: as it was, a server
+whose standard output is a full pipe would not have ended on SIGTERM. The stand-in for the macOS kernel answers 8 GiB, the MacBook's memory, and not that
+of the Linux machine: with the laptop's 31,574 MiB `q4asm-macemu` no longer read the
+experts ahead, and the checks with the model would not have run that loop of the macOS
+layer here.
+
+**Verified on the laptop**, on the tree with all eight and the corrections under
+"Review". `make check-nomodel` passes: T-ARGS
+225 of 225, T-GGUF 148 of 148, T-IO 25 of 25, T-TOKFILE 86 texts and three vocabularies
+refused, T-KFILE 1,257 products with the recorded checksum, T-ABS the objects of the
+three builds without a failure, and T-LIVE, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, the part of T-ISA
+on the written file, T-PLACE, T-MACHO, T-MACENV and T-MAKE; twelve of them also through
+`q4asm-macemu`. `make check-a64` passes under emulation: T-GGUF 41 of 41 with 107 not run
+(they need `fwd`), T-IO 25 of 25, and the checksums of T-EXP, T-MATH, T-LINEAR, T-KFILE
+and T-TOKFILE as recorded. By hand: `serve` with a standard output that is full, closed or
+a pipe nobody reads, in a build whose `serve` loads no model: it listens and ends on
+SIGTERM and SIGINT in seven cases of seven.
+
+**Not verified.** Nothing ran with the model, on the server, on the MacBook or on an ARM
+processor. These changes lie on the path of a model run and are verified by the checks
+above only: the jump at the head of `model_init`, the reading of the options, every write
+to standard output, the tokenizer, and the six bytes in `req_file`, which was run alone and
+not in a server. The metadata of the model's two files, copied without their tensors,
+passes `hp_check`, and its vocabulary passes the check of the 256 bytes; the files
+themselves were not loaded. No speed was measured but the tokenizer's.
+
+**Review.** Each patch was made in a work tree of its own and given to a verifier who had
+not written it. The verifier applied it to a clean tree, compared the placement, read the
+assembly, ran the checks and took the change out to see the check fail. Two patches were
+sent back once: T-ABS passed the mistake for a constant of 4 MiB or more, and T-MAKE
+failed under a locale that is not English. All eight were then accepted. What the
+verifiers found and was not changed is in the list of [plan.md](plan.md#open), but for
+remarks on the wording of messages and comments.
+
+Three readers then reviewed the eight together: the x86 sources, the checks with the
+Makefile, and the port. They found no fault on the path of a model run. What they found
+that no verifier of a single patch could see, or that the verifiers had passed:
+
+- In the macOS builds two patches together moved the code behind `src/main.s` by 4,093
+  bytes and not by a page: one had taken a system call out of `src/main.s`, which is 2
+  bytes in the Linux build and 5 there. Corrected, and the size is guarded.
+- `serve -k` prints how many conversations it has read before it listens. With a standard
+  output that is full or closed it ended there, after the model was loaded; the build of
+  `84d3c8f` went on. The exception holds for the whole command now (`out_serves`).
+- T-PLACE did not follow the kernels of the `zk_*.s` files, nor data; T-ABS did not run on
+  the macOS objects; T-IO was not part of `make check-a64`; `make check` asked for the
+  llama.cpp tree only after a check had loaded the model; T-MAKE passed a check whose
+  failure is ignored, one that runs nothing and a script that no target runs. All are
+  corrected, and each correction was tried with the fault put into a copy.
+
+Left as they are, and in the list of plan.md: the port reads its options as before; T-IO
+without `strace` leaves out the interrupted write; and no saved check starts a server
+whose output is lost.
+
+**Not done.** The list is [plan.md](plan.md#open), section Open. The run that would close
+the gap named above, on the laptop, is under "Needs the model": the logits of 48 tokens
+and the state of `gen` against the build of `84d3c8f`, T-ISA with the model, T-CHAT,
+T-BATCH, T-TWO, T-SPEC and T-SRV. It takes the machine while it runs and waits for the
+owner's word.

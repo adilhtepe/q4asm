@@ -12,6 +12,10 @@ LDFLAGS := -static -e env_start
 # src/main.s lies in the middle of the link: its code and its constants are padded so
 # that each grew by a whole page, and what lies behind it keeps its place within a page (D89).  A change
 # of their size stops the build here; the two .skip of src/main.s are what to change.
+# A file added before it in the link, or code added to another file, this does not see:
+# check-place (T-PLACE) sees a code symbol that moved and a file whose code grew, and in
+# the files with the kernels an instruction that moved (tests/place_check.py says what it
+# does not see).
 MAIN_SIZES := 9258 5195
 q4asm: $(OBJ)
 	@set -- $$(size -A build/main.o | awk '$$1 == ".text" || $$1 == ".rodata" {print $$2}'); \
@@ -26,7 +30,11 @@ build/%.o: src/%.s $(INC)
 MACDEF := --defsym MACOS=1
 q4asm-macos: build/mac/q4asm.elf tools/elf2macho.py
 	python3 tools/elf2macho.py $< $@
+# src/main.s has another size there (its system calls are calls), guarded as above.
+MAIN_SIZES_MAC := 9267 5195
 build/mac/q4asm.elf: $(SRC:src/%.s=build/mac/%.o)
+	@set -- $$(size -A build/mac/main.o | awk '$$1 == ".text" || $$1 == ".rodata" {print $$2}'); \
+	 test "$$1 $$2" = "$(MAIN_SIZES_MAC)" || { echo "q4asm-macos: code and constants of src/main.s are $$1 and $$2 bytes, not $(MAIN_SIZES_MAC): change its .skip under MACOS (docs/agent-engineering.md, Code placement)"; exit 1; }
 	ld $(LDFLAGS) -o $@ $^
 build/mac/%.o: src/%.s $(INC)
 	@mkdir -p build/mac
@@ -77,21 +85,29 @@ build/a64/run: q4asm-a64
 # The checks of the port, as far as it goes: T-GGUF for the files read with `list` and
 # `tokenize`; T-LIST and T-DEQUANT on files written by the tests; T-EXP, T-MATH, T-LINEAR,
 # T-KFILE and T-TOKFILE, where the port must also write what the x86 engine writes; T-POOL,
-# the thread pool against itself; and T-LORA.  On an x86-64 machine the x86 engine is built
+# the thread pool against itself; T-LORA; and T-IO.  On an x86-64 machine the x86 engine is built
 # and run beside the port; on an AArch64 machine it cannot be, and the checksums below
-# stand for its output in T-EXP, T-MATH, T-LINEAR, T-KFILE and T-TOKFILE (of 2026-12-24:
-# when src/math.s, src/math2.s, src/vec.s, the kernels, the tokenizer or the commands
-# change what they write, they change too; `LINEAR_BITS=1 python3 tests/linear_check.py
-# ./q4asm`, `KFILE_BITS=1 python3 tests/kfile_check.py ./q4asm` and `TOKFILE_BITS=1 python3
-# tests/tokfile_check.py ./q4asm` print the last three).  T-LORA has no checksum: on an
-# AArch64 machine it compares with NumPy only, and with the x86 engine's bits only where
-# that engine runs.  No model needed.
+# stand for its output in T-EXP, T-MATH, T-LINEAR, T-KFILE and T-TOKFILE (of 2026-12-24).
+# T-LORA has no checksum: on an AArch64 machine it compares with NumPy only, and with the
+# x86 engine's bits only where that engine runs.  No model needed.
+# The checksums are of what the x86 engine writes: when src/math.s, src/math2.s, src/vec.s,
+# the kernels, the tokenizer or the commands change that, they change too.  Each is renewed
+# by its check, run on the x86 engine without --bits and with a switch that prints the
+# checksum behind the word named here; the check must pass against its own oracle, and why
+# the bits changed belongs in the commit:
+#   A64_EXP_BITS      EXP_BITS=1 python3 tests/exp_check.py ./q4asm           EXPBITS
+#   A64_MATH_BITS     MATH_BITS=1 python3 tests/math_check.py ./q4asm         MATHBITS
+#   A64_LINEAR_BITS   LINEAR_BITS=1 python3 tests/linear_check.py ./q4asm     LINEARBITS
+#   A64_KFILE_BITS    KFILE_BITS=1 python3 tests/kfile_check.py ./q4asm       KFILEBITS
+#   A64_TOKFILE_BITS  TOKFILE_BITS=1 python3 tests/tokfile_check.py ./q4asm   TOKFILEBITS
+# check-kfile and check-tokfile hold the x86 engine to the last two; check-make (T-MAKE)
+# runs the first three commands and asks for the checksums that stand here.
 A64_X86 := $(if $(A64NATIVE),,./q4asm)
 A64_EXP_BITS := 2488cfb0f3935d8bc41ad6da88aacb818bf7e6a547ee6ee61c0015a851b34488
 A64_MATH_BITS := d2e8ddd7e0e6f2611594658b5dece21c7761ff718d815de47183f103de0d327d
 A64_LINEAR_BITS := 6613ffba47257766356c7d8c86b2ab1ab1c66e05c730cbb30fb8a1cba0c34d76
 A64_KFILE_BITS := 3b9c3fd6e4d1f7abedc4ddffc578372a88ed3f97c236672dbfeee9958975c3ee
-A64_TOKFILE_BITS := b436700bd4fca23425e003ac90baaa290b029a06bbdc5a8f43d06f91170b6a91
+A64_TOKFILE_BITS := f52e396ed51931af0cba8398fed6bf9a39147b7975e7d1833bcdc7443ddd2322
 .PHONY: check-a64 check-list
 check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/gguf_check.py build/a64/run build/gguf-tmp-a64 list,tokenize
@@ -103,13 +119,14 @@ check-a64: build/a64/run $(if $(A64NATIVE),,q4asm)
 	python3 tests/kfile_check.py --bits $(A64_KFILE_BITS) $(A64_X86) build/a64/run
 	python3 tests/pool_check.py build/a64/run
 	python3 tests/lora_check.py $(A64_X86) build/a64/run
+	python3 tests/io_check.py $(A64_X86) build/a64/run
 	python3 tests/tokfile_check.py --bits $(A64_TOKFILE_BITS) $(A64_X86) build/a64/run
 W ?=
 MODEL ?=
 MTP ?=
 GGUF_PY ?= $(W)/gguf-py
 export GGUF_PY
-.PHONY: need-w need-model refs check check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again clean
+.PHONY: need-w need-model need-refs refs check check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again clean
 need-w:
 	@test -n "$(W)" || { echo "q4asm: set W=<llama.cpp tree> on the command line or in local.mk"; exit 1; }
 need-model:
@@ -129,8 +146,13 @@ refs: build/ref need-model
 	rm -rf build/ref1 build/ref5 && mkdir -p build/ref1 build/ref5
 	build/ref $(firstword $(GGUF)) dump build/ref1 $(firstword $(IDS5))
 	build/ref $(firstword $(GGUF)) dump build/ref5 $(IDS5)
-# T-FWD1, T-FWD5, T-FWD5F (docs/plan.md, M4).  Needs `make refs` once.
-check-fwd: $(Q) need-model
+# The dumps `make refs` writes; logits.bin is the file a dump ends with.  The checks that
+# read them stop here when they are missing: writing them loads the model in llama.cpp,
+# which no check does by itself.
+need-refs:
+	@test -f build/ref1/logits.bin -a -f build/ref5/logits.bin || { echo "q4asm: the reference dumps build/ref1 and build/ref5 are missing: run 'make refs' once (it needs W and MODEL and loads the model in llama.cpp, about two minutes)"; exit 1; }
+# T-FWD1, T-FWD5, T-FWD5B, T-FWD5F (docs/plan.md, M4), against the dumps of `make refs`.
+check-fwd: $(Q) need-model need-refs
 	rm -f build/fwd1.bin build/fwd5r.bin build/fwd5b.bin build/fwd5.bin
 	$(Q) fwd build/fwd1.bin $(firstword $(IDS5)) $(GGUF)
 	python3 tests/fwd_check.py build/fwd1.bin build/ref1
@@ -188,9 +210,10 @@ check-again: $(Q) need-model
 check-two: $(Q) need-model
 	python3 tests/two_check.py $(Q) $(GGUF)
 # T-GGUF: damaged and hostile model files stop the program with a message (no model needed;
-# one scratch file is sparse, 11.5 GB on paper).
+# one scratch file is sparse, 11.5 GB on paper).  Every run has a directory of its own in
+# the one named here, and removes it.
 check-gguf: $(Q)
-	python3 tests/gguf_check.py $(Q) build/gguf-tmp
+	python3 tests/gguf_check.py $(Q) build/gguf-tmp$(patsubst q4asm%,%,$(notdir $(Q)))
 # T-ARGS: command lines without a command or without the value of an option end with the
 # usage text, never with a signal (no model needed).
 .PHONY: check-args
@@ -222,6 +245,10 @@ check-exp: $(Q)
 check-isa: $(Q) need-model
 	@mkdir -p build
 	python3 tests/isa_check.py $(Q) build $(IDS48) $(GGUF)
+# T-ISA, the part on the small file alone: no model needed.
+.PHONY: check-isa-file
+check-isa-file: $(Q)
+	python3 tests/isa_check.py $(Q)
 # T-LORA: synthetic GGUF adapter checked against NumPy.
 .PHONY: check-lora
 check-lora: $(Q)
@@ -229,9 +256,11 @@ check-lora: $(Q)
 # T-KFILE: the kernels for K rows in the file's form (src/kfile.inc, with every level the
 # processor has) and for Q8_0 rows against NumPy on gguf-py weights, one activation and
 # several; no model needed, gguf-py from GGUF_PY or an installed gguf package.
+# KFILE_THREADS=1 runs it with one thread only (the check's own choice: 1 2 4).
 .PHONY: check-kfile
+KFILE_THREADS ?=
 check-kfile: $(Q)
-	python3 tests/kfile_check.py --bits $(A64_KFILE_BITS) $(Q)
+	python3 tests/kfile_check.py --bits $(A64_KFILE_BITS) $(Q) $(KFILE_THREADS)
 # T-TOKFILE: the tokenizer on a vocabulary the test writes, against a tokenizer in Python
 # (T-TOK is the check against llama.cpp on the model's vocabulary).  The texts that are no
 # UTF-8 have no such reference: for them, and for all, the ids must have the checksum
@@ -243,7 +272,67 @@ check-tokfile: $(Q)
 # not part of `make check`.  Starts its own server.
 check-ctx: $(Q) need-model
 	python3 tests/ctx_check.py $(PORT) $(Q) $(GGUF)
-check: check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
+# T-PLACE: the code of the files that are not src/main.s and not z*.s (but the zk_*.s,
+# which hold kernels) lies where tests/place.txt records it: every code symbol, where the
+# code of each file begins and how long it is, and for the files with the kernels and the
+# code measured around them where the instructions begin inside each symbol; and the
+# constants and variables of the files have the sizes, and begin at the places within a
+# page, that are recorded.  Not seen: code that moves between two symbols of a file
+# without kernels.  Of the Linux build, whatever Q is.
+# `python3 tests/place_check.py --write q4asm tests/place.txt` renews the list and prints
+# what the commit has to explain.  No model needed; reads the objects with nm and objdump.
+.PHONY: check-place
+check-place: q4asm
+	python3 tests/place_check.py q4asm tests/place.txt
+# T-ABS: tests/abs_check.py on the objects of the three builds (its head says what it asks
+# of them; src/macos.s has code in the macOS builds only).  No model needed.
+.PHONY: check-abs
+check-abs: q4asm q4asm-macos q4asm-macemu
+	python3 tests/abs_check.py build build/mac build/macemu
+# tests/io_check.py on the program (its head says what it asks of it).  No model needed.
+.PHONY: check-io
+check-io: $(Q)
+	python3 tests/io_check.py $(Q)
+# T-MACHO: q4asm-macos is a Mach-O file the loader of macOS 10.14 accepts, read with
+# llvm-objdump (LLVM; the check fails where it is not installed, LLVM_OBJDUMP names it
+# where it has another name), and holds the segments of the ELF file it was made from.
+# No model needed.
+.PHONY: check-macho
+check-macho: q4asm-macos
+	python3 tests/macho_check.py q4asm-macos build/mac/q4asm.elf
+# T-MACEMU, the part that needs no model: the checks below through the macOS build's
+# engine with tests/darwin_emu.s in the place of the kernel.  They are the checks without
+# a model that start the program they are given.  The others have nothing to run there:
+# T-LIVE starts no engine, T-PLACE and T-ABS read objects, T-MACHO reads
+# q4asm-macos, T-MACENV starts both builds itself, and T-MAKE is about this file.
+# With the model, by hand: `make check-batch check-two Q=./q4asm-macemu` (T-SRV does not
+# pass through it as it is written: docs/machines/mbp2019.md).
+MACEMU_CHECKS := check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-io
+.PHONY: check-macemu
+check-macemu: q4asm-macemu
+	$(MAKE) $(MACEMU_CHECKS) Q=./q4asm-macemu
+# T-MACENV: the macOS build asks the system for its memory (hw.memsize), and the stand-in
+# answers with the MacBook's 8 GiB; the Linux build prints the machine's.  No model needed.
+.PHONY: check-macenv
+check-macenv: q4asm q4asm-macemu
+	python3 tests/macenv_check.py ./q4asm ./q4asm-macemu
+# T-MAKE: the targets of this file against themselves: every check is in `check` or named
+# as left out, those without a model are all in check-nomodel and, where they are given
+# the program, in check-macemu; `check` asks for the model and the dumps before a check
+# loads the model; check-fwd stops without both dumps; the three checksums above that no
+# other target of `check` compares are those the engine writes.  No model needed.
+.PHONY: check-make
+check-make: $(Q)
+	python3 tests/make_check.py $(Q)
+# The checks that need no model, no llama.cpp tree and no server.  They need Python with
+# NumPy and gguf-py (GGUF_PY or an installed gguf package) and, for T-MACHO, llvm-objdump.
+.PHONY: check-nomodel
+check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-io check-abs check-macho check-macemu check-macenv check-make
+# All checks but T-CTX above and check-a64: those without the model first, then
+# need-model, need-refs and build/ref (which asks for W), so that a tree without the
+# model, the dumps of `make refs` or the llama.cpp tree is told so before the first check
+# loads the model.
+check: check-nomodel need-model need-refs build/ref check-isa check-tok check-chat check-fwd check-batch check-two check-spec check-srv check-again
 clean:
 	rm -rf build q4asm q4asm-macos q4asm-macemu q4asm-a64
 .PHONY: clean refs check-gguf check-fwd check-tok check-chat check-batch check-two check-spec check-srv check-again check-ctx check check-isa q4g

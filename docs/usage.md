@@ -16,7 +16,8 @@ command line as `<split 1> <split 2>`.
 
     ./q4asm env
 
-prints what the program found and what it takes from it. On a laptop with a Core Ultra 5
+prints what the program found and what it takes from it. It takes no options: `env` must
+be the first word. On a laptop with a Core Ultra 5
 225H:
 
     processor: AVX2 and AVX-VNNI
@@ -35,7 +36,7 @@ order that was fixed in the source before (not printed there yet).
 |---|---|
 | `processor` | The highest of AVX, AVX2, AVX2 and AVX-VNNI that the processor and the system support. Without AVX and F16C the program ends with a message |
 | `kernels` | The kernels that go with it: `avx` are those of `src/qdot.s`, on Q8_0 rows and K blocks in private forms (where the experts stay in the file, the AVX kernels of `src/kfile.inc` for the K blocks); `avx2` and `vnni` are those of `src/kfile.inc`, on the weights in the order of the file. All give the same results, bit for bit, on this model. Two exceptions that it does not meet: a block of an activation with a NaN, an infinity or no value above 4e-37 is multiplied differently by `vpdpbusd`; and a stack of experts in Q8_0 (this model's are K types) is summed in another order when it stays in the file than when it is copied, so its last bits differ between the two. The timers that some commands print count Q8_0 rows in the order of the file as type 8, the rows of `qdot.s` as type 31 |
-| `memory`, `weights` | When a model is loaded: with memory of 1.5 times the private copy of all weights (34 GiB for the 22.7 GiB of this model) and a use for the copy (the private K forms of the `avx` kernels, or a second memory node), every matrix is copied. Otherwise the expert stacks (20.4 GiB) stay in the mapped file and the copy is 2.3 GiB. With memory below the copy plus 4 GiB, the experts a pass has chosen are also read ahead (`madvise`) |
+| `memory`, `weights` | The memory is what Linux tells with `sysinfo` and macOS with `hw.memsize`. When a model is loaded: with memory of 1.5 times the private copy of all weights (34 GiB for the 22.7 GiB of this model) and a use for the copy (the private K forms of the `avx` kernels, or a second memory node), every matrix is copied. Otherwise the expert stacks (20.4 GiB) stay in the mapped file and the copy is 2.3 GiB. With memory below the copy plus 4 GiB, the experts a pass has chosen are also read ahead (`madvise`) |
 | `nodes` | 1, or 2 when the cpus lie on more than one memory node. With 2, the first half of the threads and of every matrix belongs to the first node |
 | `threads` | The default of `-t`: the cores, without the second hardware thread of a core and without low-power cores (the cores of a Core Ultra that have no third-level cache), 48 at most |
 | `cpus` | Thread i runs on the i-th cpu of this list; after a bar, the cpus of the second half of the threads. Only cpus the process may run on are used (`taskset`, control groups). On macOS threads are not pinned |
@@ -45,8 +46,9 @@ the threads whatever its size, so a mask that leaves two cpus of one node and tw
 the other puts seven threads on the two (give `-t`, or a mask within one node); nodes
 after the first share the second half. On a system with more than 256 possible cpus
 the cpus are not found: threads are not pinned and their number is the cores of one
-package. On a processor without CPUID leaf 0xB every hardware thread counts as a core. Where the system does not tell the memory, it counts as short. `q4asm env`
-shows each of these.
+package. On a processor without CPUID leaf 0xB every hardware thread counts as a core.
+Where the system does not tell the memory, it counts as short. `q4asm env` shows each of
+these.
 
 Three variables of the environment are for tests and measurements:
 
@@ -60,7 +62,9 @@ Three variables of the environment are for tests and measurements:
 
     ./q4asm serve <port> <split 1> <split 2>
 
-Listens on 127.0.0.1 only. Start-up takes about 5 s (it copies 10.5 GB of weights into
+`<port>` is a number from 1 to 65535. Anything else ends with `q4asm: the port of serve
+must be a number from 1 to 65535`, before a file is opened. The server listens on
+127.0.0.1 only. Start-up takes about 5 s (it copies 10.5 GB of weights into
 memory placed for the two processor sockets), with `-P` 15 to 35 s (10.5 GB of lookup
 tables more, read from the file). Two requests are served at a time
 ([D35](decisions.md#d35)); others wait in a queue.
@@ -71,8 +75,10 @@ tables more, read from the file). Two requests are served at a time
 | `GET /v1/models` | the one model, id `qwen4-35b-a3b` |
 | `POST /v1/chat/completions` | OpenAI chat completion; `stream`, `tools`, `tool_choice`, `stop`, `response_format`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stream_options.include_usage`, `reasoning_effort`, `enable_thinking`, `chat_template_kwargs` are read; other fields are ignored |
 
-Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95 (the values
-in the model file), reasoning off. The `model` field of a request is not checked.
+Defaults when the request does not say: temperature 1.0, top_k 20, top_p 0.95, reasoning
+off. The three numbers are constants of the engine. They equal `general.sampling.*` of the
+model file, which the engine does not read: a file with other values changes nothing.
+The `model` field of a request is not checked.
 
 Each request prints one line on stderr: prompt tokens, how many came from the cache, the
 times, tokens per second, and the drafts accepted so far; and a line more when it went
@@ -85,19 +91,27 @@ this provider under `models.providers` of `openclaw.json` and name
     "q4asm": {
       "baseUrl": "http://127.0.0.1:8189/v1", "api": "openai-completions", "apiKey": "none",
       "timeoutSeconds": 1800,
-      "models": [{"id": "qwen4-35b-a3b", "name": "Qwen4 35B-A3B on q4asm", "reasoning": false,
+      "models": [{"id": "qwen4-35b-a3b", "name": "Qwen4 35B-A3B on q4asm", "reasoning": true,
                   "input": ["text"], "contextWindow": 131072, "maxTokens": 8192,
                   "compat": {"supportsTools": true, "toolSchemaProfile": "llamacpp"}}]
     }
+
+The development server's entry says `"reasoning": true` since 2026-12-16, with
+`agents.defaults.thinkingDefault` set to `"low"` in the same file: the framework's
+requests then carry `reasoning_effort` `low` ([D83](decisions.md#d83)). What that gains
+and costs is in the server's record
+([machines/dl360p.md](machines/dl360p.md#rules-for-working-on-this-machine)). Until then,
+and in the trial below, the entry said `"reasoning": false`: the requests named no effort
+and the model did not reason.
 
 Tried on 2026-12-07 with OpenClaw 2026.12.4 in a state directory of its own
 (`OPENCLAW_STATE_DIR`, `OPENCLAW_CONFIG_PATH`):
 `openclaw agent --local` read a file with its tool and answered from it, two requests, the
 second with 11585 of 11605 prompt tokens from the cache. The first request of a new
 server processes OpenClaw's system prompt of about 11600 tokens, which took four to
-five minutes in that trial; since [D48](decisions.md#d48) a prompt of 17327 tokens takes
-about 240 s (72 tokens/s), so about two and a half minutes are to be expected for OpenClaw's
-(OpenClaw itself was not run again for this measurement).
+five minutes in that trial; since [D75](decisions.md#d75) a prompt of 17327 tokens takes
+174 s on the development server (99.5 tokens/s), so about two minutes are to be expected for
+OpenClaw's (OpenClaw itself was not run again for this measurement).
 
 As a service: `deploy/q4asm.service` is a systemd user unit for port 8189; put the paths
 of the binary and of the model files into it, copy it to `~/.config/systemd/user/` and
@@ -108,23 +122,34 @@ holds about 11 GB of memory while it runs (22 GB with `-P`) and uses no processo
 Two q4asm servers at once do not fit the memory of the first processor socket and both
 get slower.
 
-## Options (before the command, in this order)
+<a id="options-before-the-command-in-this-order"></a>
+
+## Options (before the command, in any order)
+
+Since 2026-12-25 ([D90](decisions.md#d90)) the options may stand in any order. The first
+word that is no option is the command. Each option may stand once; `--lora` and
+`--lora-scaled` as often as there are adapters, eight in all. The program ends with the
+usage text and exit status 1 when an option is given twice, has no value or no command
+behind it, or has a value it does not take: no number, a number with something behind it,
+or one outside the limits. A thread count outside its limits and a ninth adapter have
+messages of their own. `q4asm` without a command prints that text, which names every
+command and every option of this page.
 
 | Option | Meaning | Default |
 |---|---|---|
-| `-t <n>` | threads | one per core that is not a low-power core: 24 on the development server ([The machine](#the-machine)) |
+| `-t <n>` | threads, 1 to 48; 0 or a count from 49 to 4,294,967,295 ends with `q4asm: thread count must be 1 to 48`, a larger number with the usage text | one per core that is not a low-power core: 24 on the development server ([The machine](#the-machine)) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128; activations of `test-linear` and `test-linear-at` (several: the product with all of them, then one product for each) | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for. The text is the same with every value | 3 |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
-| `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after | off |
+| `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after. At most 2,147,483 (the server waits in milliseconds, in 31 bits) | off |
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)); when the file has the key `q4asm.gain.cal`, its 52 numbers are the table of `-s gain` for that block ([D85](decisions.md#d85)) | the model's own |
 | `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 32,768 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 32,768 ids |
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
-| `-G` | the sampler without its short cuts ([D63](decisions.md#d63)): every logit is compared alone and, under a grammar, every token is put to the grammar's reader. The answers are the same; the test suite uses it to check that | off |
 | `-P` | the two lookup tables (token embeddings and the n-gram table, 10.5 GB) are copied into private memory at start. A token reads 17 of their rows from the mapped file; where that file is not wholly in the page cache (it rarely is: the rows are random and read once), and most of all on a filesystem with large or compressed records, a row costs up to a millisecond. With the copy no request waits for the disk ([D54](decisions.md#d54)) | off |
-| `--lora <file>` | Load a Qwen4 GGUF LoRA adapter at scale 1. Up to eight adapters, in argument order, after the other options. | off |
+| `-G` | the sampler without its short cuts ([D63](decisions.md#d63)): every logit is compared alone and, under a grammar, every token is put to the grammar's reader. The answers are the same; the test suite uses it to check that | off |
+| `--lora <file>` | Load a Qwen4 GGUF LoRA adapter at scale 1. Up to eight adapters, applied in the order in which they are given; other options may stand between them. | off |
 | `--lora-scaled <file> <scale>` | Load a Qwen4 GGUF LoRA with an explicit finite multiplier (including negative or zero). Repeat alongside `--lora`. | off |
 
 LoRA adapters are loaded at startup and must target tensors in the same base model.
@@ -211,6 +236,36 @@ kept conversations stays valid. Another list can be made from other texts with
 | `test-linear-at <tensor> <first> <count> <files>` | deterministic product for a partial row range in one matrix/expert, including LoRA |
 | `test-lookup <tensor> <row> <files>` | a dequantized embedding row, including LoRA |
 
+The numbers behind a command (`gen <n>`, `dequant <tensor> <max>`) are read less strictly
+than those of the options: up to the first character that is no digit. The port of `serve`
+is the exception.
+
+## What the program refuses
+
+A failure ends the program with a message on standard error and exit status 1. The message
+has `q4asm: ` in front; when the model lacks a tensor or a tensor has another shape than
+the engine's, the name of the tensor comes before that. A server that listens answers a
+bad request with an HTTP error instead and goes on. The messages a model file or the output can cause since
+[D90](decisions.md#d90):
+
+| When | Message |
+|---|---|
+| The metadata of the file states another number than the engine is built for. 38 keys are compared when the model is loaded for a pass (`general.architecture` and 37 under `qwen4exp.`: widths, counts of heads, experts and blocks, the constants of rope and of the n-gram embedding) | `q4asm: the model file has qwen4exp.block_count = 42, this engine is built for 41`, with the key and the two values |
+| A value of those keys has a type or a length the engine does not read | `... has qwen4exp.block_count of GGUF type 8, a type this engine does not read for it`; `... with 3 values, this engine is built for 4` |
+| A tensor has a dimension of 0 | `q4asm: a tensor of the model file has a dimension of 0` |
+| The vocabulary lacks one of the 256 bytes: a text with that byte would lose it | `q4asm: the vocabulary of the model file has no token for one of the 256 bytes` |
+| The list of tokens or of merges is empty | `q4asm: tokenizer.ggml.tokens of the model file is empty`, or `tokenizer.ggml.merges` |
+| Standard output cannot be written (a full disk; a closed pipe where SIGPIPE is ignored) | `q4asm: cannot write to standard output` |
+
+A key that the file does not have is not checked. `context_length` and
+`general.sampling.*` are not compared.
+
+Output is written whole or the run fails: a short write is continued, and one that a
+signal interrupted is made again. In an ordinary shell a closed pipe (`q4asm list ... |
+head -1`) ends the program with the signal SIGPIPE, status 141, without a message. The
+command `serve` is the exception: it goes on without the lines it cannot write, so a full
+disk or a journal that restarts does not end it.
+
 ## Limits
 
 - Context 131,072 tokens ([D82](decisions.md#d82)). The memory for the attention caches
@@ -219,6 +274,13 @@ kept conversations stays valid. Another list can be made from other texts with
 - A request is at most 16 MiB, its prompt at most 4 MiB of text ([D15](decisions.md#d15)).
   Errors: 400 (not a valid JSON object, no `messages` array, prompt too long), 411 (POST
   without `Content-Length`), 413 (too large), 404.
+- A piece of text without any break is tokenized as one whatever its length, which takes
+  time: one piece of 1 MiB of random lower-case letters 3.2 s, one of 4 MiB 17 s (one
+  thread, measured on the laptop on 2026-12-25 with a file that holds only the model's
+  tokenizer, [D90](decisions.md#d90)). Such a piece in a request holds the server for
+  that time. Above 65,536 bytes it also needs 9 bytes of memory for each of its bytes;
+  when the system refuses them the program ends with "out of memory", the server too.
+  Text with breaks is not affected.
 - A prompt that does not continue the previous one goes back to the last state checkpoint
   inside the common part (one every 256 tokens of a prompt and one at its end, the 16 most
   recent are kept), else to the start. The same prompt again costs nothing.

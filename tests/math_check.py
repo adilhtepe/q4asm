@@ -12,7 +12,9 @@ for sincos, none for f16_round), of the function as NumPy computes it in double
 precision. With several binaries, their outputs must also
 be the same bit for bit (the AArch64 port against the x86 engine); `--bits <sha256>` asks
 every binary for the output with that checksum, the one of the x86 engine, where that
-engine cannot be built. No model needed.
+engine cannot be built. Without `--bits`, MATH_BITS=1 prints the checksum of the output
+(of the first binary; the others wrote the same): run on the x86 engine, that is how the
+recorded one is renewed. No model needed.
 
 Usage: math_check.py [--bits <sha256>] <q4asm> [<second q4asm> ...]
 """
@@ -144,4 +146,6 @@ if bits and not failures:
             print(f"T-MATH: {binary}: not the bits of the x86 engine (sha256 {hashlib.sha256(out).hexdigest()})")
     if not failures:
         print("T-MATH: the bits of the x86 engine as recorded")
+elif os.environ.get("MATH_BITS") and not failures:
+    print("MATHBITS", hashlib.sha256(outputs[0]).hexdigest())
 sys.exit(1 if failures else 0)

@@ -4,6 +4,8 @@
 .section .rodata
 e_map:      .asciz "q4asm: cannot open or map the file\n"
 e_mem:      .asciz "q4asm: out of memory\n"
+# (e_write is not used since out_write, zzio.s, has the message of a failed write; it
+# stays so that the constants behind it keep their place.)
 e_write:    .asciz "q4asm: write failed\n"
 
 .text
@@ -85,22 +87,20 @@ alloc:
 1:  lea rsi, [rip+e_mem]
     jmp die
 
-# Write rdx bytes at rsi to stdout, past the output buffer. Flushes the buffer first.
+# Write rdx bytes at rsi to stdout, past the output buffer, all of them.  Flushes the
+# buffer first.  A write that fails ends the program with a message and exit status 1
+# (out_write, zzio.s: the loop that stood here, which also makes an interrupted write
+# again; the filling keeps the code behind it where it was, SYSC being the bytes of the
+# system call instruction).  Clobbers rax, rcx, rsi, rdi, r11.
+.ifdef MACOS
+.equ SYSC, 5
+.else
+.equ SYSC, 2
+.endif
 write_all:
     call out_flush
-1:  test rdx, rdx
-    jz 2f
-    mov eax, SYS_write
-    mov edi, 1
-    syscall
-    test rax, rax
-    jle 3f
-    add rsi, rax
-    sub rdx, rax
-    jmp 1b
-2:  ret
-3:  lea rsi, [rip+e_write]
-    jmp die
+    jmp out_write
+    .skip 36+SYSC, 0xcc
 
 # Map a file read-only.  rdi = path -> rax = address, rdx = size in bytes.  Exits when the
 # file cannot be opened or mapped.  Clobbers rcx, rsi, rdi, r8-r11.

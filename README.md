@@ -4,13 +4,15 @@
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 27,000 lines of GNU
-assembler, links to nothing, and builds into a static binary of 280 KB. On that server it
-generates text 1.5 to 2 times as fast as llama.cpp does with the same model file, and
-produces text of the same quality.
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 28,700 lines of GNU
+assembler (the port to AArch64 begun under `a64/` is 6,800 more), links to nothing, and
+builds into a static binary of 300 KB. On that server it
+generated text 1.4 to 2 times as fast as llama.cpp with the same model file when the two
+were measured back to back (2026-12-07), it has become faster since ([Results](#results)),
+and it produces text of the same quality.
 
-The server is the machine the engine was written and measured on, and every number on this
-page is from it. The same build also runs elsewhere: when it starts it asks the processor
+The server is the machine the engine was written and measured on, and every number of
+speed on this page is from it. The same build also runs elsewhere: when it starts it asks the processor
 and the system what they are (AVX, AVX2 or AVX-VNNI; cores and memory nodes; memory) and
 takes the kernels, the threads and the form of the weights that fit
 ([Machines](#machines)).
@@ -19,7 +21,7 @@ takes the kernels, the threads and the form of the weights that fit
 
 ## Why it exists
 
-As the owner of an HPE ProLiant DL360p Gen8 server, I wanted an engine written for exactly
+As the owner of an HP ProLiant DL360p Gen8 server, I wanted an engine written for exactly
 this model and exactly this hardware, in assembly from the first instruction to the last,
 fast above all, with an endpoint that an agent framework can connect to, and without giving
 up quality
@@ -54,8 +56,9 @@ the downloaded one, the text unchanged ([D85](docs/decisions.md#d85)); its weigh
 this repository, and the table above is without it. A draft head in two stages and kernels for
 passes with drafts add about 2 to 3% on code and 1% on Turkish, measured on a disturbed night
 ([D86](docs/decisions.md#d86)). With `-P` (the lookup
-tables in memory) text the server never saw runs at these speeds too; without it the
-first contact was 12 to 38% slower on this server ([D54](docs/decisions.md#d54)). The llama.cpp server
+tables in memory) no request waits for the disk, and text the server never saw runs at
+these speeds too; before [D54](docs/decisions.md#d54) the first contact with such text
+was 11 to 28% slower on this server (English 20.7 tokens per second against 28.1). The llama.cpp server
 ran with its own speculative decoding. The two columns were not measured on the same day;
 dates, conditions and every other measurement are in [docs/plan.md](docs/plan.md).
 
@@ -97,10 +100,11 @@ story with its measurements.
 
 ### One program from the socket to the memory bus
 
-There is no layer the project does not own. `http.s` reads the request, `json.s` parses
+There is no layer the project does not own. `zenv.s` finds the machine at the start,
+`http.s` reads the request, `json.s` parses
 it, `chat.s` renders the chat template and handles tools and sampling, `gen.s` drives
 speculative decoding, `model.s` is the forward pass, `qdot.s` and `blas.s` are the
-kernels, `thread.s` is the thread pool, `fiber.s` runs two requests at a time. The program talks to Linux through system calls
+kernels (`kfile.inc` holds those for AVX2 and AVX-VNNI), `thread.s` is the thread pool, `fiber.s` runs two requests at a time. The program talks to Linux through system calls
 only. [docs/architecture.md](docs/architecture.md) walks through all of it.
 
 ### The model
@@ -139,10 +143,12 @@ so the output is exactly that of plain decoding.
 
 ## Quick start
 
-Requirements: Linux on x86-64 with AVX and F16C, GNU binutils (`as`, `ld`), `make`, and
-the two split files of the model (`...-UD-Q4_K_XL-00001-of-00002.gguf` and
-`...-00002-of-00002.gguf`). The thread placement assumes the processor numbering of the
-target server; see [docs/hardware.md](docs/hardware.md#running-it-on-another-machine).
+Requirements: Linux on x86-64 with AVX and F16C, GNU binutils (`as`, `ld`, `size`), `make`,
+`awk`, and the two split files of the model (`...-UD-Q4_K_XL-00001-of-00002.gguf` and
+`...-00002-of-00002.gguf`). The program finds the processor's instructions, the cores and
+the memory when it starts and places its threads by them; `./q4asm env` prints what it
+found ([Machines](#machines),
+[docs/hardware.md](docs/hardware.md#running-it-on-another-machine)).
 
 ```bash
 make
@@ -160,15 +166,19 @@ curl -s http://127.0.0.1:8189/v1/chat/completions -H 'Content-Type: application/
 ```
 
 The server listens on 127.0.0.1 only and implements `/v1/chat/completions` (streaming,
-tools, the usual sampling parameters), `/v1/models` and `/health`. It keeps the state of
-the last conversation, so a request that continues it pays only for the new tokens.
+tools, reasoning on request, the usual sampling parameters), `/v1/models` and `/health`.
+It keeps the state of the current conversation and of up to four others (with `-k` in a
+file, across restarts), so a request that continues one of them pays only for the new
+tokens. LoRA adapters in GGUF form are loaded with `--lora`.
 Commands, options, limits and the provider entry for an agent framework are in
 [docs/usage.md](docs/usage.md); `deploy/q4asm.service` is a systemd unit.
 
 ## Machines
 
-One branch, `main`, and one build. Until 2026-12-24 there were four branches, one for each
-machine; they are merged ([D87](docs/decisions.md#d87)), and the program now finds the
+One branch, `main`, and one build. Until 2026-12-24 there were five: `main` and `dl360p`
+for the server, `laptop`, `mbp2019`, and the branch of the AArch64 port. They are merged
+([D87](docs/decisions.md#d87), [D89](docs/decisions.md#d89)) and were deleted on
+2026-12-25; every commit of theirs is in the history of `main`. The program now finds the
 machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
 
 | What it finds | What it takes |
@@ -179,8 +189,12 @@ machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
 | Less memory | The expert stacks, nine tenths of the bytes, stay in the mapped file; where the model does not fit into memory at all, the experts a pass has chosen are read ahead |
 | Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together (`-t` sets the number) |
 
-Every choice computes the same numbers for this model, bit for bit (test T-ISA; the two exceptions it does not meet are in [docs/usage.md](docs/usage.md#the-machine)). The machines it has run
-on, each with its record:
+Every choice computes the same products, bit for bit: on files of small matrices with
+every choice of kernels and of the copy, and on this model with the kernels of every level
+and the experts in the file (tests T-ISA and T-KFILE). The model with a private copy of
+every matrix, the server's arrangement, has not been compared with the others; the two
+exceptions the model does not meet are in [docs/usage.md](docs/usage.md#the-machine). The
+machines it has run on, each with its record:
 
 | Machine | Record |
 |---|---|
@@ -191,25 +205,29 @@ on, each with its record:
 The speed of the engine was worked out on the server only; what was taken into account
 for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
 
-An AArch64 port is begun under `a64/`, for an ARM server (2026-12-24). It reads model
-files, dequantizes every element type, has the vector functions, a thread pool, the
-product of a matrix with a vector (with integer kernels for the rows of the model file),
-LoRA adapters and the tokenizer; it does not run the model yet. Plan, conventions and
-what is checked: [docs/arm64.md](docs/arm64.md).
+An AArch64 port is begun under `a64/`, for an ARM server (2026-12-24; on `main` since
+[D89](docs/decisions.md#d89)): 6,800 lines so far, milestones A1 to A3 and A5 of eight and
+a part of A4. It reads model files, dequantizes every element type, has the vector
+functions, a thread pool, the product of a matrix with a vector (with integer kernels for
+the rows of the model file), LoRA adapters and the tokenizer; it does not run the model
+yet. `make q4asm-a64` builds it and `make check-a64` checks it, on an x86 machine with the
+cross binutils and `qemu-aarch64-static`; it has run in the emulator only, not on an ARM
+processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md).
 
 ## Repository layout
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 24 assembly files and their shared definitions (`defs.inc`, `kfile.inc`). `zenv.s` finds the machine; the `zk_*.s` files are the kernels for AVX2 and AVX-VNNI |
+| `src/` | The engine: 27 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
 | `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
-| `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests |
+| `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests; the benchmarks (`bench_requests.py`, `bench_long.py`, `bench_live.py`); `darwin_emu.s`, a stand-in for the macOS kernel |
+| `data/` | `draft-ids.txt`, the tokens the draft head covers first (`-F`), and the prompts it was made from |
 | `docs/` | Documentation (below) and its figures (`docs/img/`) |
 | `SPEC.md` | The mathematics of the model's forward pass |
-| `tools/` | `membw.c` measures what the memory of a machine delivers, `figures.py` draws the figures, `snap.sh` packs the sources before scripted edits |
+| `tools/` | `membw.c` measures what the memory of a machine delivers, `figures.py` draws the figures, `elf2macho.py` turns the macOS build into a Mach-O file, `draft_ids.py` makes a token list for `-F`, `replay.py` and `ids_text.py` send again and print the requests saved with `-L`, `snap.sh` packs `src/`, the documents and the tests (not `a64/`) before scripted edits |
 | `deploy/` | The systemd unit as a template; `deploy/dl360p/` holds the unit and the `local.mk` of the development server |
 | `gpu/` | `q4g`, a program of its own that runs the forward pass on an integrated GPU (`make q4g`); `gpu/first/` is the record of an earlier design |
-| `Makefile` | `make` builds, `make check` runs the test suite |
+| `Makefile`, `local.mk.example` | `make` builds, `make check` runs the test suite with the two paths of `local.mk`; `make q4asm-macos`, `make q4asm-a64` and `make q4g` build the other programs, `make check-a64` checks the port |
 
 ## Documentation
 
@@ -217,14 +235,17 @@ what is checked: [docs/arm64.md](docs/arm64.md).
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | How a request becomes tokens: modules, data flow, threads, state, speculative decoding |
 | [docs/model.md](docs/model.md) | What the model computes, block by block, in plain words |
-| [docs/hardware.md](docs/hardware.md) | The target processor and what was taken into account for it |
+| [docs/hardware.md](docs/hardware.md) | The target processor, what was taken into account for it, and what the program finds and chooses on another machine |
+| [docs/machines/](docs/machines/) | The machines the engine has run on, one record each: [dl360p.md](docs/machines/dl360p.md), [laptop.md](docs/machines/laptop.md), [mbp2019.md](docs/machines/mbp2019.md) |
 | [docs/performance.md](docs/performance.md) | Where the time goes, what made it faster, what did not, and the limit |
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D89) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D90) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
+| [docs/arm64.md](docs/arm64.md) | The AArch64 port: plan, conventions, milestones A1 to A8 and what is checked |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
+| [docs/agent-engineering.md](docs/agent-engineering.md) | The map for work on the code: code map, test identities, environment, workflow |
 
 [docs/README.md](docs/README.md) is the full index.
 
@@ -238,25 +259,42 @@ tokenizer, for the intermediate vectors of all 40 blocks, and for the logits.
 make check
 ```
 
-runs the suite (about 30 minutes; it needs the model files and, for the reference data, a
-llama.cpp build that knows the architecture: two paths, given in `local.mk`). It covers the tokenizer, the chat template
-and tool calls, the forward pass for one token and for batches, speculative decoding
-against plain decoding, the server, including about 45 malformed or hostile requests, and
-29 damaged or hostile model files.
+runs the suite in two parts. The first, `make check-nomodel`, needs no model: nineteen
+checks of command lines, of 148 damaged or hostile model files, of the reader, the
+dequantizers, the exponential and the functions built on it, the float kernel, the
+integer kernels for rows as the file holds them, LoRA adapters and the tokenizer, each on
+files the tests write; of what happens when output cannot be written; of where the code
+lies; of the Mach-O file; and of the same checks through the macOS layer. The second
+needs the model files: every choice of kernels the processor can run, the tokenizer and
+the forward pass for one token and for five against llama.cpp, the chat template and
+tool calls, batches against single tokens, two sequences in one pass, speculative
+decoding against plain decoding, the server, including about 45 malformed or hostile
+requests, and a request asked again. It needs Python 3 with NumPy and gguf-py,
+`llvm-objdump` and, for the reference data, a llama.cpp build that knows the
+architecture and `make refs` once: two paths, `MODEL` and `W`, given in `local.mk` (a
+third, `MTP`, is optional). No time is on record for the suite as it is today.
+`make check-a64` checks the AArch64 port and is not part of it.
 [docs/testing.md](docs/testing.md) lists every test with what it proves.
 
 ## Status and limits
 
 The engine does what it was built for and runs as a service on its target server;
-[docs/plan.md](docs/plan.md) lists the milestones and what is still open. By design it serves one model on one
-machine, two requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 131,072 tokens. Details: [docs/usage.md](docs/usage.md#limits).
+[docs/plan.md](docs/plan.md) lists the milestones and what is still open. The numbers of
+speed on this page are of the builds up to 2026-12-20 ([D86](docs/decisions.md#d86)). The
+build of `main` since the merges of 2026-12-24 ([D87](docs/decisions.md#d87),
+[D89](docs/decisions.md#d89)) was checked on the laptop only, and what was added on
+2026-12-25 ([D90](docs/decisions.md#d90)) there without the model; `make check` on the server
+and a measurement there against the build measured last are open, so that the server's
+speed is what it was is expected, not measured. By design it serves one model, two
+requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 131,072 tokens. Details: [docs/usage.md](docs/usage.md#limits).
 
 ## How it was built
 
 The engine was written with [Claude Code](https://claude.com/claude-code), working with
-me over two days: first a specification read from llama.cpp's
+me, from 2026-12-07 on. In the first two days: a specification read from llama.cpp's
 implementation of the architecture, then each layer checked against llama.cpp's own
-intermediate results, then the speed work, one measured step at a time. The decisions
+intermediate results. In the two weeks after them: the speed work, one measured step at a
+time. Then the other machines. The decisions
 along the way, including the ones that were measured and rejected, are in
 [docs/decisions.md](docs/decisions.md).
 

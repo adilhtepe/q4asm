@@ -3,9 +3,9 @@
 
 T-TOK compares the tokenizer with llama.cpp on the vocabulary of the model; it needs the
 model and a llama.cpp tree. This check needs neither. It writes a GGUF file that holds
-only a tokenizer: the bytes in the GPT-2 byte-to-character encoding, in a shuffled order
-and without three of them (0, which no argument can hold, `~` and 0xFE); the tokens of
-400 merges learned here from a fixed text, without every seventh; whole words and runs
+only a tokenizer: the 256 bytes in the GPT-2 byte-to-character encoding, in a shuffled
+order; the tokens of 400 merges learned here from a fixed text, without every seventh
+(such a symbol is written as its bytes); whole words and runs
 that no merge makes; the contractions; runs of digits, which the pre-tokenizer never
 makes; a token that repeats the bytes of an earlier one; tokens of characters the
 encoding does not use, and with a sequence of it that is cut short; a token longer than
@@ -18,11 +18,17 @@ last byte (see `main`).
 Every text that is UTF-8 is tokenized by each binary and by `encode` below, which is
 written from the expression of the pre-tokenizer and the definition of byte-level BPE
 (merge the leftmost pair of the lowest rank, again and again), not from the engine's
-code. Two things in it are the engine's own rules: a piece that is a token is taken
-whole, and a piece of more than 65,536 bytes is merged in parts of that length. The
-classes of characters are those of src/unitab.inc; for the characters of the texts their
-letter, mark and number bits must agree with the Unicode database of Python, and above
-ASCII their whitespace bit with `str.isspace`.
+code. One thing in it is the engine's own rule: a piece that is a token is taken whole.
+A piece of any length is merged as one: the engine has tables for 65,536 symbols and
+maps others for a longer piece, and the texts go up to the longest argument the system
+passes (131,071 bytes), with merges over the 65,536th byte. The classes of characters
+are those of src/unitab.inc; for the characters of the texts their letter, mark and
+number bits must agree with the Unicode database of Python, and above ASCII their
+whitespace bit with `str.isspace`.
+
+A symbol that is no token is written as its bytes, so a vocabulary without a token for
+one of the 256 bytes would lose input: the same file without the first byte, without
+`~` and without the last must stop each binary with its message and status 1.
 
 Texts that are no UTF-8 have no such reference: the binaries are compared with each
 other, and the outputs of all texts with a checksum. `--bits <sha256>` asks for the
@@ -44,7 +50,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SLOW = 1500                 # bytes of the longest piece merged by the definition as it stands
-MAX_SYM = 65536             # the engine merges a longer piece in parts of this length
+MAX_SYM = 65536             # symbols of the engine's own tables: a longer piece gets others
+NO_BYTE = b"has no token for one of the 256 bytes"
 
 
 def lcg(seed):
@@ -160,19 +167,17 @@ def merged_fast(part, ranks):
 
 
 def bpe(piece, tokens, ranks):
+    if piece in tokens:                         # the engine's rule: such a piece is not merged
+        return [tokens[piece]]
+    syms = merged_fast(piece, ranks)
+    if len(piece) <= SLOW:
+        assert syms == merged(piece, ranks), piece
     out = []
-    while piece:
-        if piece in tokens:                     # the engine's rule: such a piece is not merged
-            return out + [tokens[piece]]
-        part, piece = piece[:MAX_SYM], piece[MAX_SYM:]      # the engine's limit
-        syms = merged_fast(part, ranks)
-        if len(part) <= SLOW:
-            assert syms == merged(part, ranks), part
-        for sym in syms:
-            if sym in tokens:
-                out.append(tokens[sym])
-            else:           # not a token: its bytes one by one, those that are tokens
-                out += [tokens[bytes([b])] for b in sym if bytes([b]) in tokens]
+    for sym in syms:
+        if sym in tokens:
+            out.append(tokens[sym])
+        else:               # not a token: its bytes one by one (every byte is a token)
+            out += [tokens[bytes([b])] for b in sym]
     return out
 
 
@@ -330,11 +335,16 @@ TEXTS = [
     "x" * 65536,
     "x" * 70000 + " tail",
     letters(5, 66000, "abcdefgh") + " end",
-    # 65,553 bytes without a break: the cut after 65,536 falls inside a character, where
-    # a merge of its first two bytes then finds no pair, and a merge over the end of the
-    # last such character must still be found in the part after the cut
+    # 65,553 bytes without a break: the 65,536th byte is the first of a character, whose
+    # first two bytes are a merge, and a merge goes over the end of the last such character
     "\ud55c" * 21846 + "\uae00" * 5,
     "\ud55c" * 21845 + "\uae00" * 5,
+    # pieces beyond the engine's own tables: by one byte; close to the longest argument
+    # the system passes; and between short pieces, which are merged in the engine's own
+    # tables before and after it
+    "ab" * 32768 + "c",
+    letters(6, 131000, "abcdefgh"),
+    "the tokenizer " + letters(8, 70000, "etaoinsh") + " of the international tokenizer I'm",
     # malformed UTF-8: a character of no class each
     b"abc\xff\xfe def \xc3 \xe4\xbd tail\xc0\x80x \xf0\x9f\x98 \xed\xa0\x80 \xf8\x88\x80\x80\x80z\xe4",
     b"\x80\x81 caf\xc3\xa9 \xc3\xa9\xc3 \xe2\x82 \xf4\x90\x80\x80 ok\xc2",
@@ -368,7 +378,7 @@ def main():
         sys.exit(__doc__)
     merges = learn(CORPUS, 400)
     numbers = lcg(11)
-    singles = [bytes([b]) for b in range(1, 256) if b not in (ord("~"), 0xfe)]
+    singles = [bytes([b]) for b in range(256)]
     for i in range(len(singles) - 1, 0, -1):       # a shuffled order of the ids
         j = next(numbers) % (i + 1)
         singles[i], singles[j] = singles[j], singles[i]
@@ -382,7 +392,8 @@ def main():
     # only if the lookup goes past the first, whatever it is the two differ in.  A text
     # with its number in `must` has to give the tokens named there, one with its number
     # in `runs` those tokens one after the other.
-    abc, must, runs = "abcdefghijklmnopqrstuvwxyz", {}, {}
+    # One with its number in `never` must not give the tokens named there.
+    abc, must, runs, never = "abcdefghijklmnopqrstuvwxyz", {}, {}, {}
     # Tokens: two of equal length, and a longer one stored before its beginning.
     twins = collision([(a + b + c + d).encode() for a in "qz" for b in abc for c in abc for d in abc], token_slot)
     longer = (b"ahyvb", b"ahyv")
@@ -445,7 +456,8 @@ def main():
                      # (not as pieces of their own: a piece that is a token is not merged)
                      "".join(k.decode() for k in joined + joined[::-1]) + " " + " ".join(k.decode() * 2 for k in joined),
                      "oddodd\noddq\noddroddr\nhqzhqz\nhqzw\noddqoddhqzwhqz",
-                     # what is left of an over-long piece after the cut is a token
+                     # the bytes of a long piece after the 65,536th are a token: only a
+                     # whole piece is taken as one, so these are merged with the rest
                      "y" * MAX_SYM + twins[1].decode(),
                      "\n".join(k.decode() for k in (there, absent, absent + there, (lefts[0][0] + b"Y") * 2,
                                                     lefts[1][0] + b"Y", (b"W" + others[0][1]) * 2, b"W" + others[1][1],
@@ -453,7 +465,7 @@ def main():
     must[len(TEXTS)] = twins + longer
     must[len(TEXTS) + 1] = tuple(joined)
     must[len(TEXTS) + 2] = (b"odd", b"ddq", b"oddr", b"hqz", b"qzw")
-    must[len(TEXTS) + 3] = twins[1:]
+    never[len(TEXTS) + 3] = twins[1:]
     must[len(TEXTS) + 4] = (there, lefts[0][0] + b"Y", b"W" + others[0][1], passed_by[0], passed_by[1])
     must[TEXTS.index("a\n\u0e01\u0e32")] = ("\u0e01\u0e32".encode(),)
     must[TEXTS.index("x;\r\ny x;\ry")] = (b";\r",)
@@ -469,6 +481,13 @@ def main():
     probes = "é\u0663\u0301\u00a0×你\u2167\u3000€\u0e31１😀\U0001d7d9\U00010348\U000e0100\U00044e00\U00104e00"
     beside = [form.format(c).encode() for c in probes for form in (" {}", "x{}", "{}x", "x{}x", "#{}")]
     texts += ["\n".join(b.decode() for b in beside), " ".join(b.decode() for b in beside) + probes]
+    # Merges over the 65,536th byte of a piece: o + ddr with the `o` there, and d + d
+    # with the first `d` there (then dd + q, which comes before o + dd).  A piece merged
+    # in parts of 65,536 bytes gives ddr for the first and no ddq for the second.
+    texts += ["y" * (MAX_SYM - 1) + "oddr", "y" * (MAX_SYM - 2) + "oddq" + "y" * 40000 + " oddr"]
+    must[len(texts) - 2] = (b"oddr",)
+    must[len(texts) - 1] = (b"ddq", b"oddr")
+    never[len(texts) - 2] = (b"ddr",)
     raw = singles + made + words + list(twins) + list(longer) + [there, passed_by[0], passed_by[1]] + beside + ODD
     file_tokens = [mapped(t) for t in raw]
     raw += CUT                                      # copied as they are
@@ -498,8 +517,9 @@ def main():
                 assert cls(ord(ch)) & 7 == want, f"U+{ord(ch):04X} is {major} for Python, class {cls(ord(ch))} in unitab.inc"
             if ord(ch) >= 128:
                 assert bool(cls(ord(ch)) & 8) == ch.isspace(), f"U+{ord(ch):04X}: whitespace for one of Python and unitab.inc"
-    assert all(n < len(texts) for n in list(must) + list(runs))
-    failures, referenced, outputs = 0, 0, []
+    assert all(n < len(texts) for n in list(must) + list(runs) + list(never))
+    assert all(len(t.encode() if isinstance(t, str) else t) < 131072 for t in texts)    # MAX_ARG_STRLEN of Linux
+    failures, referenced, outputs, refused = 0, 0, [], 0
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "tok.gguf"
         body = (struct.pack("<4sIQQ", b"GGUF", 3, 0, 2) + strings("tokenizer.ggml.tokens", file_tokens)
@@ -512,6 +532,7 @@ def main():
                 want = encode(text, tokens, ranks)
                 referenced += 1
                 assert all(tokens[k] in want for k in must.get(n, ())), f"text {n} does not give the tokens it is for"
+                assert not any(tokens[k] in want for k in never.get(n, ())), f"text {n} gives a token it must not"
                 for run in runs.get(n, ()):
                     ids = [tokens[k] for k in run]
                     assert any(want[i:i + len(ids)] == ids for i in range(len(want))), f"text {n}: {run} do not meet"
@@ -543,12 +564,35 @@ def main():
                 elif run.stdout != first:
                     failures += 1
                     print(f"T-TOKFILE: {label}: not the ids of {args[0]}")
+        # The same vocabulary without the token of one byte: refused when it is loaded.
+        for byte in (0, ord("~"), 255):
+            kept = [t for t, r in zip(file_tokens, raw) if r != bytes([byte])]
+            assert len(kept) == len(file_tokens) - 1
+            body = (struct.pack("<4sIQQ", b"GGUF", 3, 0, 2) + strings("tokenizer.ggml.tokens", kept)
+                    + strings("tokenizer.ggml.merges", lines))
+            path.write_bytes(body + bytes(-len(body) % 32))
+            for binary in args:
+                label = f"{binary}: the vocabulary without the byte {byte}"
+                try:
+                    run = subprocess.run([binary, "-t", "1", "tokenize", "a b", str(path)], capture_output=True, timeout=120)
+                except subprocess.TimeoutExpired:
+                    failures += 1
+                    print(f"T-TOKFILE: {label}: no end after 120 s")
+                    continue
+                if run.returncode != 1 or NO_BYTE not in run.stderr or run.stdout:
+                    failures += 1
+                    print(f"T-TOKFILE: {label}: status {run.returncode}, output {run.stdout[:40]!r}, "
+                          f"message {run.stderr[-100:]!r}; expected status 1 and {NO_BYTE.decode()!r}")
+                else:
+                    refused += 1
     if failures:
         print(f"T-TOKFILE: {failures} failures")
         sys.exit(1)
     assert referenced == len(texts) - 5            # those that are no UTF-8
+    assert refused == 3 * len(args)
     print(f"T-TOKFILE: {len(texts)} texts; {referenced} tokenized as the tokenizer in Python does"
-          + (f"; all the same in {len(args)} binaries" if len(args) > 1 else ""))
+          + (f"; all the same in {len(args)} binaries" if len(args) > 1 else "")
+          + "; 3 vocabularies without a byte refused")
     found = hashlib.sha256(b"".join(outputs)).hexdigest()
     if bits and found != bits:
         print(f"T-TOKFILE: not the ids of the x86 engine (sha256 {found})")

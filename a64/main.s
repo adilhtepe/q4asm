@@ -11,6 +11,8 @@
 # Options before the command, in this order: -t <threads> (1 to 64; 2 if not given, the
 # cores of the machine the port was begun for), -b <activations of test-linear> (1 to 128),
 # then any number of --lora <adapter.gguf> and --lora-scaled <adapter.gguf> <scale>.
+# A number is read up to the first character that is no digit (parse_u64); src/main.s
+# refuses such a word, and takes its options in any order.
 # Every other command of src/main.s ends with the usage text, and so does any other option
 # (-s, -l, -k, ...: not read yet).  The usage text names what this build has, so it is
 # not the one of src/main.s.  docs/arm64.md says what is ported and what is next.

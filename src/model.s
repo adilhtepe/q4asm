@@ -129,7 +129,8 @@ gn5:  .asciz "per_layer_token_embd.weight"
 .balign 8
 gn_tab:     .quad gn0, gn1, gn2, gn3, gn4, gn5
 
-# PLE hash constants (SPEC.md 7.1; the values of the ple.* keys of this model file)
+# PLE hash constants (SPEC.md 7.1; the values of the ple.* keys of this model file, which
+# hp_check of zhparam.s compares with the keys of the file that is loaded)
 ple_mul:    .quad 23703573157769, 20109073645365, 8052911324071
 ple_off:    .quad 0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771
             .quad 80000960, 90001183, 100001412, 110001659, 120001912, 130002173, 140002444, 150002747
@@ -453,6 +454,7 @@ o_logits:   .quad O_logits
 .globl mtp_follow, par_copy
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
 .globl loc_type, loc_skip, loc_q8_main, loc_next, g_tab, cur_lt, ex_cnt, X_FGE, X_FDE, tab_local   # zenv.s
+.globl model_init_go, ple_mul, ple_off, ple_voc    # zhparam.s
 .globl fwd_batch2, model_swap
 .globl mtp_fill, mtp_commit, mtp_draft, mtp_draft_end
 .globl n_vocab, n_past, ws_base, model_reset, state_save, state_restore, state_size, state_hash
@@ -615,13 +617,15 @@ model_lora_kind:
     pop rbx
     ret
 
-# Find every tensor the forward pass uses and allocate the per-block state.
+# Find every tensor the forward pass uses and allocate the per-block state.  Before that
+# the numbers the engine is built for are compared with the metadata of the files
+# (hp_check, zhparam.s).  Stops with a message on a number, a tensor or a shape that is
+# not the engine's.
 # Call once, after the model files are loaded.  Clobbers all caller-saved registers.
 model_init:
-    push rbx
-    push r12
-    push r13
-    push r14
+    jmp hp_check                    # (zhparam.s) the engine's numbers against the metadata of
+model_init_go:                      # the files; it comes back with rbx, r12 and r13 pushed,
+    push r14                        # which the jump took the place of
     xor r12d, r12d
 1:  lea rax, [rip+gn_tab]
     mov rsi, [rax+r12*8]
