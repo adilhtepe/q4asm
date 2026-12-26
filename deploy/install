@@ -11,8 +11,10 @@
 It installs a finished binary (`make` builds it) and asks that binary what the machine has
 (`q4asm env`) and what the model holds (`q4asm list`).  Binary and draft list are copied to
 <install directory>/releases/<hash>/; the unit names that directory, so one rename of the
-unit file changes all of it.  Model, -M and adapter files stay where they are.  Nothing is
-ever deleted but the installer's own unfinished directories.
+unit file changes all of it.  Model, -M and adapter files stay where they are.  Every unit
+that is replaced is kept: the last one for `rollback`, and a copy of each under
+<install directory>/previous/<hash>.service.  No release and no file of conversations is
+ever deleted.
 
 A service that runs is stopped and started again only with --restart.  Without it `apply`
 checks everything, writes the release, leaves the unit alone and prints the command.
@@ -24,11 +26,13 @@ Exit status:
   0  done; plan: `apply` would go on; status: the server answers
   1  the new service failed and what was there before is back; status: no answer
   2  the command line is wrong
-  3  refused, with the reasons; nothing was changed (plan: `apply` would refuse)
-  4  the engine does not take the chosen files, or a file could not be written; the
-     service and its unit were not touched
+  3  refused, with the reasons; nothing was changed but for the installer's lock file
+     (plan: `apply` would refuse)
+  4  the engine does not take the chosen files, a file could not be written, or it was
+     interrupted; the service and its unit were not touched
   5  the time ran out and the process is still at work; the new unit is in place
-  6  the new service failed, and what was there before could not be brought back
+  6  the new service failed, and what was there before could not be brought back; or a
+     change of the unit was cut off (`status` shows what is in place)
 """
 import argparse
 import difflib
@@ -42,6 +46,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -50,6 +55,7 @@ import time
 from types import SimpleNamespace
 
 UNIT = "q4asm.service"
+OURS = b"# Written by deploy/install of q4asm"       # how the installer's own units begin
 PROC, SYS = "/proc", "/sys"
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 OK, FAILED, REFUSED, INVALID, WAITING, BROKEN = 0, 1, 3, 4, 5, 6
@@ -59,6 +65,9 @@ GIB, GB = 1 << 30, 10 ** 9
 BLOCK = {0: (1, 4), 1: (1, 2), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210),
          20: (32, 18), 30: (1, 2)}
 BF16 = 30
+# What tools/q8_convert.py leaves in BF16: the matrices that only choose cells or experts, and
+# the output layer.
+STAYS_BF16 = r"\.indexer\.|\.ffn_gate_inp\.|^output\.weight$"
 TABLES = ("token_embd.weight", "per_layer_token_embd.weight")
 HEAD_ROWS = 32768               # rows of the output layer the draft head has a copy of
 # What a conversation takes (src/model.s, src/gen.s): a state set, 17 of them and 16
@@ -137,34 +146,45 @@ def tensor_bytes(kind, dims):
 def parse_list(text):
     """`q4asm list`: name, type, dimensions, offset -> [(name, type, dims)]."""
     found = []
-    for line in text.splitlines():
-        name, kind, dims, _ = line.rsplit("\t", 3)
-        found.append((name, int(kind), [int(d) for d in dims.split(",")]))
+    for line in text.split("\n")[:-1]:
+        m = re.fullmatch(r"(.*)\t(\d+)\t(\d+(?:,\d+){0,3})\t\d+", line, re.S)
+        if not m or int(m.group(2)) not in BLOCK:    # (a name is whatever the file says)
+            raise Stop(REFUSED, f"`q4asm list` has a line this program does not read: {line[:100]!r}")
+        found.append((m.group(1), int(m.group(2)), [int(d) for d in m.group(3).split(",")]))
     return found
 
 
 def weigh(tensors, draft=()):
     """Bytes of a model: everything but the two tables (all), of it the stacks of experts,
-    the tables, and the BF16 matrices that a conversion to Q8_0 would make faster."""
-    names = {name: (kind, dims) for name, kind, dims in tensors}
+    the tables, and the BF16 matrices that a conversion to Q8_0 would make faster.  Of two
+    tensors of one name (a file of converted matrices before the model) the engine uses the
+    first and copies both."""
+    names = {}
+    for name, kind, dims in tensors:
+        names.setdefault(name, (kind, dims))
     missing = [t for t in TABLES + ("output.weight",) if t not in names]
     if missing:
         raise Stop(REFUSED, "not a model of this engine: it has no tensor " + ", ".join(missing))
+    block = {}
     for name, kind, dims in draft:              # -M replaces the draft block, blk.40
-        if name.startswith("blk.40.") and name in names:
-            names[name] = (kind, dims)
+        if name.startswith("blk.40."):
+            block.setdefault(name, (kind, dims))
     w = SimpleNamespace(all=0, experts=0, tables=0, adapters=0, bf16=0, bf16_bytes=0)
-    for name, (kind, dims) in names.items():
+    seen = set()
+    for name, kind, dims in tensors:
+        kind, dims = block.get(name, (kind, dims))
+        used = name not in seen
+        seen.add(name)
         size = tensor_bytes(kind, dims)
         dims = dims + [1] * (4 - len(dims))
-        if name in TABLES:
+        if name in TABLES and used:
             w.tables += size
             continue
         w.all += size
         if dims[2] > 1:
             w.experts += size
-        # (the indexer's matrices stayed BF16 in the conversion that was measured)
-        if kind == BF16 and dims[1] > 1 and dims[0] % 256 == 0 and "indexer." not in name:
+        if (used and kind == BF16 and dims[1] > 1 and dims[2] == 1 and dims[0] % 256 == 0 and dims[0] <= 8192
+                and not re.search(STAYS_BF16, name)):
             w.bf16 += 1
             w.bf16_bytes += size
     kind, dims = names["output.weight"]
@@ -342,8 +362,10 @@ def systemctl(*words, timeout=60):
     return run(["systemctl", "--user", *words], timeout)
 
 
-def unit_state():
-    """What systemd says of the unit, or None without a user manager."""
+def unit_state(unit_path=None):
+    """What systemd says of the unit, or None without a user manager.  With the path of the
+    unit also the drop-in files beside it that systemd has not loaded yet: the installer's
+    own daemon-reload would bring them in."""
     names = ("LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result,FragmentPath,"
              "DropInPaths,ControlGroup")
     got = systemctl("show", UNIT, "-p", names)
@@ -352,12 +374,18 @@ def unit_state():
     s = dict(line.split("=", 1) for line in got.stdout.decode(errors="replace").splitlines() if "=" in line)
     u = SimpleNamespace(active=s.get("ActiveState", ""), sub=s.get("SubState", ""), pid=number(s.get("MainPID"), 0),
                         restarts=number(s.get("NRestarts"), 0), result=s.get("Result", ""),
-                        path=s.get("FragmentPath", ""), enabled=s.get("UnitFileState", "") == "enabled",
+                        path=s.get("FragmentPath", ""), masked=s.get("LoadState", "") == "masked",
+                        enabled=s.get("UnitFileState", "") == "enabled",
                         group=s.get("ControlGroup", ""))
     try:
         dropins = shlex.split(s.get("DropInPaths", ""))
     except ValueError:
         dropins = s.get("DropInPaths", "").split()
+    folder = f"{unit_path}.d"
+    if unit_path and os.path.isdir(folder):
+        dropins += [p for p in (os.path.join(folder, n) for n in sorted(os.listdir(folder)))
+                    if p.endswith(".conf") and p not in dropins]
+    dropins = [p for p in dropins if os.path.exists(p)]     # (or moved away, and still loaded)
     u.replacing = [p for p in dropins if re.search(r"^\s*ExecStart\s*=", read(p), re.M)]
     u.dropins = [p for p in dropins if p not in u.replacing]
     u.running = u.pid > 0
@@ -428,11 +456,13 @@ def slow_disk(path):
 
 
 def split_files(paths):
-    """One file of a split model stands for all of them."""
-    m = re.fullmatch(r"(.*-)(\d{5})-of-(\d{5})\.gguf", paths[0]) if len(paths) == 1 else None
-    if not m:
-        return paths
-    return [f"{m.group(1)}{i:05d}-of-{m.group(3)}.gguf" for i in range(1, int(m.group(3)) + 1)]
+    """One file of a split model stands for all of them, unless others of it are named."""
+    found = []
+    for path in paths:
+        m = re.fullmatch(r"(.*-)(\d{5})-of-(\d{5})\.gguf", path, re.S)
+        parts = [f"{m.group(1)}{i:05d}-of-{m.group(3)}.gguf" for i in range(1, int(m.group(3)) + 1)] if m else []
+        found += parts if path in parts and not set(parts) & (set(paths) - {path}) else [path]
+    return found
 
 
 # ---- the plan ----
@@ -493,12 +523,13 @@ def make_plan(o):
     w.adapters = sum(s.st_size for s, _, _ in adapters)
 
     # The service as it is.
-    u = p.unit = unit_state()
+    u = p.unit = unit_state(o.unit_path)
     p.old = read_bytes(o.unit_path)
     if not u:
         p.refusals.append("no systemd user manager answers `systemctl --user show` (over ssh or su: a login of the "
                           "account itself, with XDG_RUNTIME_DIR set)")
-        u = SimpleNamespace(running=False, pid=0, replacing=[], dropins=[], words=[], path="", active="", enabled=False)
+        u = SimpleNamespace(running=False, pid=0, replacing=[], dropins=[], words=[], path="", active="", enabled=False,
+                            masked=False)
         p.unit = u
     old = served(u.words)
     if u.replacing:
@@ -506,7 +537,12 @@ def make_plan(o):
                           + ", ".join(u.replacing) + ". Move them away first; the installer does not touch them")
     if u.dropins:
         p.warnings.append("files beside the unit add to it and stay: " + ", ".join(u.dropins))
-    if u.path and u.path != o.unit_path:
+    if u.masked:
+        p.refusals.append(f"the unit is masked: `systemctl --user unmask {UNIT}` first, if it is to run")
+    elif os.path.islink(o.unit_path):
+        p.warnings.append(f"{o.unit_path} is a link to {os.path.realpath(o.unit_path)}: a file takes its place, and "
+                          "`rollback` brings the text back, not the link")
+    if u.path and u.path != o.unit_path and not u.masked:
         p.warnings.append(f"the unit in use is {u.path}; {o.unit_path} takes its place")
     others = other_engines(u.pid)
     if others:
@@ -734,7 +770,7 @@ def make_plan(o):
 
 def unit_text(o, stop, words):
     env = "Environment=Q4ASM_MEM=file\n" if o.experts_in_file else ""
-    return f"""# Written by deploy/install of q4asm, which shows with `plan` why each option is there.
+    return f"""{OURS.decode()}, which shows with `plan` why each option is there.
 # Change it by running the installer again; `deploy/install rollback` goes back.
 [Unit]
 Description=q4asm: Qwen4-35B-A3B inference server in assembly (127.0.0.1:{o.port}, OpenAI chat API)
@@ -785,7 +821,8 @@ def show_plan(o, p):
     elif p.old is None:
         changes.append(f"new: {o.unit_path}")
     else:
-        changes.append(f"the unit is replaced; the one of now goes to {previous(o)}")
+        changes.append(f"the unit is replaced; the one of now goes to {previous(o)}, for `rollback`, and a copy that "
+                       f"stays to {copy_of(o, p.old)}")
         changes += difference(p.old, p.text.encode(), UNIT)
     if not p.unit.running:
         changes.append("the service is not running: it is enabled and started")
@@ -799,6 +836,20 @@ def show_plan(o, p):
 
 
 # ---- changes ----
+
+def say(text):
+    """Prints while the unit is being changed: a reader that has gone (`| head`, a terminal
+    that was closed) must not look like a service that failed."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        no_output()
+
+
+def no_output():
+    """What is still to be printed goes nowhere, also what Python writes when it ends."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
 
 def sync_dir(path):
     fd = os.open(path, os.O_RDONLY)
@@ -827,6 +878,23 @@ def put(path, data, mode=0o644):
 
 def previous(o):
     return os.path.join(o.install_dir, "previous", UNIT)
+
+
+def copy_of(o, data):
+    return os.path.join(o.install_dir, "previous", hashlib.sha256(data).hexdigest()[:16] + ".service")
+
+
+def keep(o, *units):
+    """A copy of each unit that is about to be replaced or moved, under a name of its own:
+    `previous` holds one unit only, and one written by hand is nowhere else."""
+    os.makedirs(os.path.dirname(previous(o)), exist_ok=True)
+    for data in units:
+        if data is not None and read_bytes(copy_of(o, data)) != data:
+            put(copy_of(o, data), data, 0o600)
+
+
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o644
 
 
 def lock(o):
@@ -899,7 +967,7 @@ def ask(port, route):
 def wait_ready(program, port, limit, before):
     """Follows a start.  -> ("ok" | "failed" | "waiting", text).  The engine opens its port
     after the weights, the tables, a first pass and the kept conversations: an answer
-    shows that all of it is done."""
+    shows that all of it is done.  program: what the process must be, or None."""
     start, first, told = time.monotonic(), 0, 0.0
     while True:
         u, passed = unit_state(), time.monotonic() - start
@@ -910,7 +978,7 @@ def wait_ready(program, port, limit, before):
                                   f"state {u.active}/{u.sub}, result {u.result})")
             if u.pid and not first:
                 first = u.pid
-                print(f"  process {first} started; it loads the weights (up to {limit} s)", flush=True)
+                say(f"  process {first} started; it loads the weights (up to {limit} s)")
             if first and '"ok"' in ask(port, "/health"):
                 if "qwen4-35b-a3b" not in ask(port, "/v1/models"):
                     return "failed", f"port {port} answers and is not a q4asm server: /v1/models names another model"
@@ -918,14 +986,15 @@ def wait_ready(program, port, limit, before):
                     exe = os.readlink(f"{PROC}/{first}/exe")
                 except OSError as e:
                     exe = e.strerror
-                if exe != os.path.realpath(program):
+                if program and exe != os.path.realpath(program):
                     return "failed", f"process {first} is {exe}, not {program}"
                 return "ok", f"the server answers on port {port} after {passed:.0f} s"
         if passed > limit:
-            return "waiting", f"no answer on port {port} after {passed:.0f} s, and process {first} still runs"
+            return "waiting", (f"no answer on port {port} after {passed:.0f} s, and "
+                               + (f"process {first} still runs" if first else "systemd names no process"))
         if passed - told >= 30:
             told = passed
-            print(f"  {passed:.0f} s: still loading, {gib(unit_memory(u))} of private memory", flush=True)
+            say(f"  {passed:.0f} s: still loading, {gib(unit_memory(u))} of private memory")
         time.sleep(0.5)
 
 
@@ -935,7 +1004,14 @@ def journal(since):
 
 
 def stop_seconds(*units):
-    return max([300] + [int(n) for unit in units for n in re.findall(rb"^TimeoutStopSec=(\d+)", unit or b"", re.M)])
+    """The longest time the units allow a stop, 300 s at least and an hour at most."""
+    longest = 300
+    for unit in units:
+        for value in re.findall(r"^\s*Timeout(?:Stop)?Sec\s*=(.*)$", (unit or b"").decode(errors="replace"), re.M):
+            spans = re.findall(r"(\d+)(?!\d)\s*(h|min|m(?!s)|s|(?![a-z]))", value)
+            longest = max(longest, 3600 if "infinity" in value else
+                          sum(int(n) * {"h": 3600, "min": 60, "m": 60}.get(span, 1) for n, span in spans))
+    return min(longest, 3600)
 
 
 def start_unit(data, limit, stop_limit):
@@ -954,20 +1030,24 @@ def start_unit(data, limit, stop_limit):
     port = served(words).port
     if not port:
         return "waiting", "the unit has no `serve <port>`: started, not checked"
-    return wait_ready(words[0], port, limit, before)
+    # A unit written by hand may start the engine through another program, or name it with
+    # one of systemd's %: only for the installer's own the program is known.
+    return wait_ready(words[0] if data.startswith(OURS) else None, port, limit, before)
 
 
-def switch(o, new, limit, stop_limit):
+def switch(o, new, limit, stop_limit, new_mode=0o644):
     """Puts the unit `new` in place and starts it; on failure what was there comes back."""
     old, was = read_bytes(o.unit_path), unit_state()
     os.makedirs(os.path.dirname(o.unit_path), exist_ok=True)
-    earlier = read_bytes(previous(o))
+    earlier, mode = read_bytes(previous(o)), mode_of(o.unit_path)
+    earlier_mode = mode_of(previous(o))
+    keep(o, old, earlier)
     if old is not None and old != new:
-        os.makedirs(os.path.dirname(previous(o)), exist_ok=True)
-        put(previous(o), old)
+        put(previous(o), old, mode)
     since = time.time()
     try:
-        put(o.unit_path, new)
+        o.touched = True
+        put(o.unit_path, new, new_mode)
         state, text = start_unit(new, limit, stop_limit)
     except KeyboardInterrupt:
         raise Stop(WAITING, "interrupted; the new unit is in place. `deploy/install status` shows the service, "
@@ -975,15 +1055,15 @@ def switch(o, new, limit, stop_limit):
     except OSError as e:
         state, text = "failed", str(e)
     if state != "failed":
-        print("\n".join([text] + journal(since)))
+        say("\n".join([text] + journal(since)))
         u = unit_state()
         if u:
-            print(f"memory: {gib(unit_memory(u))} private now")
+            say(f"memory: {gib(unit_memory(u))} private now")
         if state == "waiting":
             raise Stop(WAITING, "The new unit stays: the process may still be loading. `deploy/install status` asks "
                                 "again, `deploy/install rollback --restart` goes back")
         return
-    print("\n".join(["The new service failed: " + text] + journal(since)))
+    say("\n".join(["The new service failed: " + text] + journal(since)))
 
     # Back.
     try:
@@ -995,17 +1075,17 @@ def switch(o, new, limit, stop_limit):
             systemctl("daemon-reload")
             systemctl("reset-failed", UNIT)
             raise Stop(FAILED, "There was no unit before: the new one is removed, its release stays for a look")
-        put(o.unit_path, old)
+        put(o.unit_path, old, mode)
         if earlier is not None:
-            put(previous(o), earlier)
+            put(previous(o), earlier, earlier_mode)
         elif old != new:
             os.remove(previous(o))
         if was and was.running:
-            print("Back to the unit before")
+            say("Back to the unit before")
             state, text = start_unit(old, limit, stop_limit)
             if not was.enabled:
                 systemctl("disable", UNIT)
-            print("  " + text)
+            say("  " + text)
             if state == "failed":
                 raise Stop(BROKEN, "the unit before is in place again and did not start either: "
                                    f"`journalctl --user -u {UNIT}`")
@@ -1043,7 +1123,8 @@ def apply(o):
     # The machine may have changed while the engine read.
     again = make_plan(o)
     if again.refusals or again.name != p.name or again.old != p.old:
-        raise Stop(REFUSED, "the machine has changed since the plan was made; run it again. Nothing was changed",
+        raise Stop(REFUSED, "the machine or a file has changed since the plan was made; run it again. The service and its "
+                            "unit were not touched",
                    *again.refusals)
     write_release(p)
     print(f"Release {p.release} is written and checked")
@@ -1057,34 +1138,41 @@ def apply(o):
             os.mkdir(d, 0o700)
     switch(o, p.text.encode(), o.limit, stop_seconds(p.text.encode(), p.old))
     held.close()
-    print("Installed. `deploy/install status` shows it, `deploy/install rollback --restart` goes back")
+    say("Installed. `deploy/install status` shows it, `deploy/install rollback --restart` goes back")
 
 
 def rollback(o):
-    new, old = read_bytes(previous(o)), read_bytes(o.unit_path)
-    if new is None:
+    if not os.path.exists(previous(o)):
         raise Stop(REFUSED, f"there is no unit to go back to ({previous(o)})")
+    held = lock(o)
+    new, old = read_bytes(previous(o)), read_bytes(o.unit_path)
     if new == old:
         raise Stop(REFUSED, "the unit in place is the one before already")
-    u = unit_state()
+    u = unit_state(o.unit_path)
     if not u:
         raise Stop(REFUSED, "no systemd user manager answers")
+    if u.masked:
+        raise Stop(REFUSED, "the unit is masked")
     if u.replacing:
         raise Stop(REFUSED, "files beside the unit replace its command line: " + ", ".join(u.replacing))
     others = other_engines(u.pid)
     if others:
         raise Stop(REFUSED, "another q4asm runs: " + ", ".join(others))
     words = exec_words(new.decode(errors="replace"))
-    if not words or not os.access(words[0], os.X_OK):
+    if not words or words[0].startswith("/") and "%" not in words[0] and not os.access(words[0], os.X_OK):
         raise Stop(REFUSED, f"the unit before starts a program that is not there: {' '.join(words[:1])}")
     s = served(words)
     if s.port and not (u.running and served(u.words).port == s.port) and port_free(s.port):
         raise Stop(REFUSED, f"port {s.port} is taken")
     print("\n".join(difference(old, new, UNIT)))
-    held = lock(o)
+    new_mode = mode_of(previous(o))
     if u.running and not o.restart:
-        put(o.unit_path, new)
-        put(previous(o), old)
+        mode = mode_of(o.unit_path)
+        keep(o, old, new)
+        o.touched = True
+        put(o.unit_path, new, new_mode)
+        if old is not None:
+            put(previous(o), old, mode)
         got = systemctl("daemon-reload")
         if got.returncode != 0:
             raise Stop(BROKEN, f"the unit before is in place; systemctl --user daemon-reload: {said(got)}")
@@ -1093,13 +1181,13 @@ def rollback(o):
         return
     sizes = [os.path.getsize(f) for f in s.files + [s.kept] if f and os.path.isfile(f)]
     limit = o.start_timeout or max(300, math.ceil(120 + sum(sizes) / READ_RATE))
-    switch(o, new, limit, stop_seconds(new, old))
+    switch(o, new, limit, stop_seconds(new, old), new_mode)
     held.close()
-    print("The unit before is back. `rollback` once more returns to the other")
+    say("The unit before is back. `rollback` once more returns to the other")
 
 
 def status(o):
-    u = unit_state()
+    u = unit_state(o.unit_path)
     if not u:
         raise Stop(FAILED, "no systemd user manager answers")
     unit = read(o.unit_path)
@@ -1214,6 +1302,7 @@ def arguments(argv):
 
 def main(argv=None):
     o = arguments(sys.argv[1:] if argv is None else argv)
+    o.touched = False                           # the unit's file has been, or is being, replaced
     try:
         if o.command == "plan":
             p = make_plan(o)
@@ -1225,9 +1314,13 @@ def main(argv=None):
         print("\n  ".join(("" if o.command == "status" else "deploy/install: ") + line if i == 0 else line
                           for i, line in enumerate(e.lines)), file=sys.stderr)
         return e.status
-    except OSError as e:                        # (after the unit was touched, switch() has them)
-        print(f"deploy/install: {e}. The unit was not touched", file=sys.stderr)
-        return INVALID
+    except (OSError, KeyboardInterrupt) as e:
+        if isinstance(e, BrokenPipeError):
+            no_output()
+        print(f"deploy/install: {str(e) or 'interrupted'}. " + (
+            "The unit was being changed: `deploy/install status` shows what is in place" if o.touched else
+            "The unit was not touched"), file=sys.stderr)
+        return BROKEN if o.touched else INVALID
     return OK
 
 
