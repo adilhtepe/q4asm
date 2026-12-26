@@ -451,7 +451,7 @@ ws_size:    .quad WS_SIZE
 o_logits:   .quad O_logits
 
 .text
-.globl mtp_follow, par_copy
+.globl mtp_follow, par_copy, SET_SIZE
 .globl model_init, model_localize, fwd_batch, fwd_commit, dump_open, route_load
 .globl loc_type, loc_skip, loc_q8_main, loc_next, g_tab, cur_lt, ex_cnt, X_FGE, X_FDE, tab_local   # zenv.s
 .globl model_init_go, ple_mul, ple_off, ple_voc    # zhparam.s
@@ -5070,11 +5070,11 @@ model_swap:
 # Copy the committed state that cannot be rebuilt from the caches (conv windows, delta-net
 # states, PLE history, pending raw indexer keys, the two last token ids) to rdi
 # (state_size bytes).  The K / V caches and pooled keys are indexed by position and stay.
-# Clobbers rax, rcx, rdx, rsi, rdi.
+# Clobbers all caller-saved registers (set_copy works on all threads).
 state_save:
     mov rsi, [rip+sets]
-    mov ecx, SET_SIZE/8
-    rep movsq
+    call set_copy                   # (zpark.s) SET_SIZE bytes, in the place of mov ecx, SET_SIZE/8
+    xor rcx, rcx                    # and rep movsq
     mov edx, 3
 1:  lea rax, [rip+st_r]
     mov rsi, [rax+rdx*8]
@@ -5097,11 +5097,11 @@ state_save:
     ret
 
 # The reverse of state_save: rsi = saved state.  The caller sets the position (n_past).
-# Clobbers rax, rcx, rdx, rsi, rdi.
+# Clobbers all caller-saved registers.
 state_restore:
     mov rdi, [rip+sets]
-    mov ecx, SET_SIZE/8
-    rep movsq
+    call set_copy                   # as in state_save
+    xor rcx, rcx
     mov edx, 3
 1:  lea rax, [rip+st_r]
     mov rdi, [rax+rdx*8]
