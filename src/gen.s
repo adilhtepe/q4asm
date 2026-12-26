@@ -187,6 +187,7 @@ pending_pair: .space 4
 .globl gen_reset, gen_feed, sample, gen_init, ck_take, ck_pin, ck_end, gen_rewind, gen_begin, gen_next, park_switch
 .globl keep_write, keep_read, gen_init2, gen_park
 .globl park_fill, keep_head, keep_io, keep_seq, parked_logits    # zpark.s
+.globl pk_ctx, ck_pos, ck_age, ck_mem, N_CK, PARK_MIN     # zserve.s
 
 # Allocate the checkpoint memory.  Call once, after model_init.
 # In-memory prompt logits per parking slot, never serialized (their positions: parked_pos

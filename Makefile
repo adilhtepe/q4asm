@@ -301,6 +301,13 @@ check-ctx: $(Q) need-model
 .PHONY: check-place
 check-place: q4asm
 	python3 tests/place_check.py q4asm tests/place.txt
+# T-STUB: requests that wait at the server (src/zserve.s, and what http.s, chat.s, gen.s and
+# fiber.s do with several requests), over HTTP on free ports of 127.0.0.1, with
+# tests/serve_stub.s in the place of the model and the tokenizer.  It links the objects of
+# the Linux build, whatever Q is.  About a quarter of a minute; no model needed.
+.PHONY: check-serve-stub
+check-serve-stub: q4asm
+	python3 tests/serve_stub_check.py build
 # T-ABS: tests/abs_check.py on the objects of the three builds (its head says what it asks
 # of them; src/macos.s has code in the macOS builds only).  No model needed.
 .PHONY: check-abs
@@ -344,7 +351,7 @@ check-make: $(Q)
 # The checks that need no model, no llama.cpp tree and no server.  They need Python with
 # NumPy and gguf-py (GGUF_PY or an installed gguf package) and, for T-MACHO, llvm-objdump.
 .PHONY: check-nomodel
-check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-q8convert check-isa-file check-hc check-keep check-io check-abs check-macho check-macemu check-macenv check-make
+check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-q8convert check-isa-file check-hc check-serve-stub check-keep check-io check-abs check-macho check-macemu check-macenv check-make
 # All checks but T-CTX above and check-a64: those without the model first, then
 # need-model, need-refs and build/ref (which asks for W), so that a tree without the
 # model, the dumps of `make refs` or the llama.cpp tree is told so before the first check

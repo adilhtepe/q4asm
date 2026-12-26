@@ -23,10 +23,13 @@
 .bss
 .balign 64
 .globl fb_on, fb_state, fb_joint
+.globl fb_cur, fb_n, fb_twin_b      # zserve.s
 .lcomm fb_on, 8                     # there are two fibers (the server); else fwd_run is fwd_batch
 .lcomm fb_cur, 8                    # the fiber that runs: 0 or 1
 .lcomm fb_state, 16                 # of the fiber that does not run: 0 = has no request,
-                                    # 1 = waits for a pass, 2 = its pass was run for it
+                                    # 1 = waits for a pass, 2 = its pass was run for it,
+                                    # 4 = waits for the prompt the other reads (sv_switch
+                                    # in zserve.s; to fwd_run as 1, its fb_n is TMAX)
 .lcomm fb_rsp, 16                   # its stack pointer
 .lcomm fb_n, 16                     # the pass it waits for: tokens,
 .lcomm fb_idbuf, 2*32*4             # and their ids when they are few enough to share a pass
@@ -47,7 +50,8 @@ fb_feed_max:
     mov rcx, [rip+fb_cur]
     xor rcx, 1
     lea rdx, [rip+fb_state]
-    cmp qword ptr [rdx+rcx*8], 0
+    test byte ptr [rdx+rcx*8], 3    # (not for one that waits for this very prompt: state 4)
+    nop                             # as long as the comparison with 0 it replaced
     je 9f
     mov eax, 32
 9:  ret

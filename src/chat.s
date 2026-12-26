@@ -154,6 +154,8 @@ def_top_k:  .long 20
 
 .text
 .globl chat_render, chat_toolcall
+.globl ids, n_ids, f_stream, n_cached, n_shared, t_start, t_prompt, created     # zserve.s
+.globl sse_begin, sse_end, lit33, req_save, log_request     # zserve.s
 .globl chat_init, chat_complete, rb_cstr, rb_mem, rb_u64, rb_reset, fmt_u64, now_ms, mem_find
 
 # Milliseconds of the monotonic clock -> rax.  Clobbers rcx, rdx, rsi, rdi, r11.
@@ -2415,7 +2417,8 @@ chat_complete:
     mov eax, 201                    # time
     xor edi, edi
     syscall
-    mov [rip+created], rax
+    call rq_start                   # mov [rip+created], rax; a request that gave way keeps the first (zserve.s)
+    .byte 0x66, 0x90
     xor eax, eax
     mov [rip+in_tool], rax
     mov [rip+n_tc], rax
@@ -2562,8 +2565,8 @@ chat_complete:
     jmp 10b
 101:mov rsi, [rip+ids]              # a prompt of another conversation: the current sequence
     mov rdx, [rip+n_ids]            # is kept, and a kept one that the prompt continues comes
-    mov rcx, rbx                    # back (park_switch in gen.s)
-    call park_switch
+    mov rcx, rbx                    # back (park_switch in gen.s),
+    call sv_switch                  # ... or that of the other fiber, after a wait (zserve.s)
     test rax, rax
     jz 11f
     mov rax, [rip+park_resumed]
@@ -2571,7 +2574,7 @@ chat_complete:
     # park_load restored any available prompt-end logits.
     jmp 100b
 11: mov [rip+n_shared], rbx
-    call req_save
+    call rq_save                    # req_save, once a request (zserve.s)
     mov rdi, [rip+ids]              # the draft head takes up the prompt's tokens (D57)
     mov rsi, [rip+n_ids]
     call mtp_follow
@@ -2604,7 +2607,8 @@ chat_complete:
     jne 13f
     mov rax, [rip+pe_logits]
     mov [rip+cur_logits], rax
-13: mov [rip+n_cached], rbx
+13: call rq_cached                  # mov [rip+n_cached], rbx; without a request's own work (zserve.s)
+    .byte 0x66, 0x90
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence as it was
     test r12, r12
     jnz .Lpin_found
@@ -2667,7 +2671,7 @@ chat_complete:
     cmp qword ptr [rip+f_stream], 0
     je 15f
     lea rsi, [rip+lit33]
-    call rb_cstr
+    call ka_head                    # rb_cstr, unless the head was sent before (zserve.s)
     call sse_begin
     lea rsi, [rip+lit34]
     call rb_cstr
