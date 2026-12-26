@@ -31,11 +31,11 @@ if len(sys.argv) != 2:
 BINARY = sys.argv[1]
 FLAGS = ["-l", "-P", "-G"]                                          # options without a value
 VALUED = [["-t", "2"], ["-b", "2"], ["-s", "0"], ["-q", "6"], ["-k", "f"], ["-K", "9"],
-          ["-M", "f"], ["-F", "f"], ["-L", "d"], ["--lora", "f"]]    # in the order of docs/usage.md
+          ["-c", "3"], ["-M", "f"], ["-F", "f"], ["-L", "d"], ["--lora", "f"]]    # in the order of docs/usage.md
 SCALED = ["--lora-scaled", "f", "1.5"]
 # The options and the commands that docs/usage.md documents.  A command: the words
 # between it and the model files; None: it takes no model.
-OPTIONS = ["-t", "-b", "-s", "-q", "-l", "-k", "-K", "-M", "-F", "-L", "-G", "-P", "--lora",
+OPTIONS = ["-t", "-b", "-s", "-q", "-l", "-k", "-K", "-c", "-M", "-F", "-L", "-G", "-P", "--lora",
            "--lora-scaled"]
 COMMANDS = {
     "env": None, "serve": ["8197"], "tokenize": ["text"], "gen2": ["1", "a", "b"],
@@ -99,19 +99,19 @@ usage += [FLAGS[:2], FLAGS, ["-t", "2", "-l"], ["-b", "2", "-P"], ["-l", "-k", "
 for option in VALUED:
     usage.append(option[:1])            # the option alone
     usage.append(option)                # with its value and no command
-usage += [SCALED[:1], SCALED[:2], SCALED, [o for option in VALUED[:9] for o in option],
+usage += [SCALED[:1], SCALED[:2], SCALED, [o for option in VALUED[:10] for o in option],
           ["no-such-command"], ["-l", "no-such-command"], ["list"]]
 # A value that is not what the option takes.
 for option, values in [("-t", ["x", "2x", "", "-1", "4294967296"]),
                        ("-b", ["0", "129", "x", "2x", "", "18446744073709551617"]),
                        ("-s", ["x", "1x", "", "autox", "gains", "codex", "cod", "hermesx", "herme"]),
                        ("-q", ["7", "3", "x", "6x", ""]),
-                       ("-K", ["x", "9x", "", "2147484"])]:
+                       ("-K", ["x", "9x", "", "2147484"]), ("-c", ["0", "17", "x", "3x", "", "-1"])]:
     usage += [[option, value] + EXP for value in values]
 usage += [SCALED[:2] + [value] + EXP for value in ["x", "1.5x", "", "nan", "1e999", "-1e999"]]
 # An option twice; one that the engine puts in front itself (-t) twice behind another.
 usage += [[flag, flag] + EXP for flag in FLAGS]
-usage += [option + option + EXP for option in VALUED[:9]]
+usage += [option + option + EXP for option in VALUED[:10]]
 usage += [["-t", "2", "-b", "2", "-t", "2"] + EXP, ["-b", "2", "-t", "2", "-t", "2"] + EXP,
           ["-l", "-b", "2", "-G", "-l"] + EXP, ["-s", "auto", "-P", "-s", "gain"] + EXP]
 # The limits of a value hold wherever the option stands; a word that begins like an option.
@@ -163,17 +163,17 @@ complete += [option + EXP for option in VALUED] + [SCALED + EXP]
 # The ends of the limits, and the kinds of -s.
 complete += [[option, value] + EXP for option, value in
              [("-t", "1"), ("-t", "48"), ("-b", "1"), ("-b", "128"), ("-b", "0128"), ("-q", "4"),
-              ("-q", "6"), ("-K", "0"), ("-K", "2147483"), ("-s", "1"), ("-s", "4"), ("-s", "9"),
+              ("-q", "6"), ("-K", "0"), ("-K", "2147483"), ("-c", "1"), ("-c", "16"), ("-s", "1"), ("-s", "4"), ("-s", "9"),
               ("-s", "auto"), ("-s", "gain"), ("-s", "code"), ("-s", "hermes")]]
 # Other orders: all options from the last to the first, every option before the one that
 # docs/usage.md lists above it, the adapters among the others, and as many adapters as fit.
-groups = VALUED[:9] + [[flag] for flag in FLAGS]
-everything = groups + [VALUED[9], SCALED]
+groups = VALUED[:10] + [[flag] for flag in FLAGS]
+everything = groups + [VALUED[10], SCALED]
 complete.append([word for group in reversed(everything) for word in group] + EXP)
 complete.append([word for group in everything[1::2] + everything[0::2] for word in group] + EXP)
 complete += [later + earlier + EXP for earlier, later in zip(everything, everything[1:])]
 complete += [["-b", "2", "-t", "2"] + EXP, ["-G", "-t", "2", "-l"] + EXP,
-             VALUED[9] + ["-l"] + SCALED + ["-t", "2"] + VALUED[9] + ["-b", "2"] + EXP,
+             VALUED[10] + ["-l"] + SCALED + ["-t", "2"] + VALUED[10] + ["-b", "2"] + EXP,
              ["--lora", "f"] * 8 + EXP, SCALED * 4 + ["-P"] + ["--lora", "f"] * 4 + EXP]
 for line in complete:
     got = run(line)

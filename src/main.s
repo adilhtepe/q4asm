@@ -94,7 +94,7 @@ s_usage_2:  .ascii "       q4asm env (without options)\n"
             .ascii "       q4asm test-linear-at <tensor> <first row> <rows> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm test-lookup <tensor> <row> <model.gguf> [<second split file>]\n"
             .ascii "       q4asm [-b <tokens per batch, 1 to 128>] [-s <drafts per round, auto, gain, code or hermes>] [-q <6, 5 or 4>] [-l] <command>\n"
-            .ascii "       q4asm [-k <file>] [-K <seconds>] [-M <draft block.gguf>] [-F <file of token ids>] [-L <directory>] <command>\n"
+            .ascii "       q4asm [-k <file>] [-c <kept conversations, 1 to 16>] [-K <seconds>] [-M <draft block.gguf>] [-F <file of token ids>] [-L <directory>] <command>\n"
             .asciz "       q4asm [-P] [-G] <command>; the options in any order, each once (--lora, --lora-scaled: eight in all)\n"
 e_port:     .asciz "q4asm: the port of serve must be a number from 1 to 65535\n"
 # The options of two characters, as _start reads them.  An entry: the name, the kind, for
@@ -125,6 +125,7 @@ opt_tab:
     option "-q", OK_NUM, 4, 6, lossy_bits           # lossy, fewer bits for the Q8_0 tensors
     option "-l", OK_FLAG, 0, 0, dump_logits_only    # dump files hold the logits only
     option "-k", OK_PATH, 0, 0, keep_path           # the server's kept conversations outlive it
+    option "-c", OK_NUM, 1, N_PARK, n_park          # the most conversations kept besides the current one (zpark.s)
     option "-K", OK_NUM, 0, 2147483, keep_secs      # and are written when it was idle that many seconds (http.s gives poll the time in milliseconds, 31 bits)
     option "-M", OK_PATH, 0, 0, mtp_path            # the draft block (blk.40) from that file
     option "-F", OK_PATH, 0, 0, mtp_list            # token ids the draft head covers first
@@ -132,7 +133,7 @@ opt_tab:
     option "-P", OK_FLAG, 0, 0, tab_mem             # the lookup tables in private memory too
     option "-G", OK_FLAG, 0, 0, smp_plain           # the sampler without its short cuts (tests)
 .equ O_N, (. - opt_tab) / O_SIZE
-.skip 2483, 0
+.skip 2432, 0
 
 .bss
 .lcomm batch_ids, TMAX*4

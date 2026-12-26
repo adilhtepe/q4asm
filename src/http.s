@@ -429,7 +429,7 @@ serve:
     mov [rip+bf_n], rax
     jmp 1b
 .Lquit:
-    call keep_write
+    call keep_stop                  # (zpark.s) keep_write, if a request ran since the last time
     jmp exit_ok
 .Lsock:
     lea rsi, [rip+e_sock]

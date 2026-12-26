@@ -351,6 +351,7 @@ hp_check:
     jmp .Ldie
 
 .Lpass:
+    call lossy_id                       # (zpark.s) -q enters the id of the weights
     add rsp, 256
     pop r15
     pop r14

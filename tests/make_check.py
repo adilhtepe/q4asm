@@ -51,6 +51,7 @@ LEFT_OUT = {
 }
 NOT_MACEMU = {
     "check-hc": "links the objects of the Linux build with a driver of its own",
+    "check-keep": "links the objects of the Linux build with a driver of its own",
     "check-make": "about the Makefile, not the engine",
     "check-macenv": "starts q4asm-macemu itself, beside the Linux build",
 }

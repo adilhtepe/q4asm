@@ -28,6 +28,7 @@
 .equ MAX_TENSORS, 4096
 .equ MAX_CTX, 131072     # tokens of context
 .equ TMAX, 128           # tokens per batch
+.equ N_PARK, 16          # the most kept conversations -c allows (zpark.s)
 .equ N_SLOT, 8*TMAX+64   # activation slots of a product: the experts take token * 8 + rank
 .equ MAX_SEG, 1280       # segments of a product: {first row ptr, rows, pairs, first pair ptr}
 .equ MAX_PAIR, 2560      # activation / result pairs of a product: {y, q, d, bs}
