@@ -309,7 +309,8 @@ check-macho: q4asm-macos
 # engine with tests/darwin_emu.s in the place of the kernel.  They are the checks without
 # a model that start the program they are given.  The others have nothing to run there:
 # T-LIVE starts no engine, T-PLACE and T-ABS read objects, T-MACHO reads
-# q4asm-macos, T-MACENV starts both builds itself, and T-MAKE is about this file.
+# q4asm-macos, T-MACENV starts both builds itself, T-INSTALL is about an installer for
+# Linux with systemd, and T-MAKE is about this file.
 # With the model, by hand: `make check-batch check-two Q=./q4asm-macemu` (T-SRV does not
 # pass through it as it is written: docs/machines/mbp2019.md).
 MACEMU_CHECKS := check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-io
@@ -321,6 +322,12 @@ check-macemu: q4asm-macemu
 .PHONY: check-macenv
 check-macenv: q4asm q4asm-macemu
 	python3 tests/macenv_check.py ./q4asm ./q4asm-macemu
+# T-INSTALL: deploy/install, the installer of the systemd user service, with stand-ins for
+# systemctl, loginctl, journalctl and the engine, and model files that are headers only;
+# what it says to the engine is also tried on the program itself.  No model, no systemd.
+.PHONY: check-install
+check-install: $(Q)
+	python3 tests/install_check.py $(Q)
 # T-MAKE: the targets of this file against themselves: every check is in `check` or named
 # as left out, those without a model are all in check-nomodel and, where they are given
 # the program, in check-macemu; `check` asks for the model and the dumps before a check
@@ -332,7 +339,7 @@ check-make: $(Q)
 # The checks that need no model, no llama.cpp tree and no server.  They need Python with
 # NumPy and gguf-py (GGUF_PY or an installed gguf package) and, for T-MACHO, llvm-objdump.
 .PHONY: check-nomodel
-check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-hc check-io check-abs check-macho check-macemu check-macenv check-make
+check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-hc check-io check-abs check-macho check-macemu check-macenv check-install check-make
 # All checks but T-CTX above and check-a64: those without the model first, then
 # need-model, need-refs and build/ref (which asks for W), so that a tree without the
 # model, the dumps of `make refs` or the llama.cpp tree is told so before the first check
