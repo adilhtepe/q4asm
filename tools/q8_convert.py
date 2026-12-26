@@ -36,7 +36,7 @@ none. verify compares a result with the model: what is not converted byte for by
 what is with a second calculation, in double precision and integers. All three read and
 write in pieces of 1 MiB.
 
-What is converted: matrices (two dimensions) in BF16, with --floats in F16 and F32 too,
+What is converted: matrices (two dimensions; further ones are 1) in BF16, with --floats in F16 and F32 too,
 whose rows are a multiple of 256 and at most 8,192 long, and whose name is one of
 MEASURED or OTHERS below: those the engine uses in a plain product and nowhere else.
 Not converted are the indexer's projections (indexer.*) and the router (ffn_gate_inp),
@@ -348,7 +348,7 @@ def stays(t, with_floats):
     for names, why in STAYS:
         if names.fullmatch(t.name):
             return why
-    if t.ndim != 2:
+    if t.ndim < 2 or any(d != 1 for d in t.dims[2:]):   # some writers give a matrix 4 dimensions
         return "not a matrix"
     if t.dims[0] % 256 or t.dims[0] > 8192:
         return "rows that are no multiple of 256, or longer than 8192"
@@ -416,7 +416,7 @@ def overlay_header(models, tensors):
     head = struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(keys)) + b"".join(keys)
     offset = 0
     for t in tensors:
-        head += string(t.name) + struct.pack("<IQQIQ", 2, *t.dims, Q8_0, offset)
+        head += string(t.name) + struct.pack(f"<I{t.ndim}QIQ", t.ndim, *t.dims, Q8_0, offset)
         offset += q8_size(t) + pad(q8_size(t), 32)
     head += bytes(pad(len(head), 32))
     return head, len(head) + offset

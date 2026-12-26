@@ -164,11 +164,11 @@ def tensors():
     edges = edge_rows(rng)
     return [make("token_embd.weight", BF16, (256, 6)),
             make("blk.0.hc_attn_norm.weight", F32, (1024,)),
-            make("blk.0.hc_attn_down_inject.weight", BF16, (8192, 6)),
+            make("blk.0.hc_attn_down_inject.weight", BF16, (8192, 6, 1, 1)),
             make("blk.0.hc_attn_up.weight", BF16, (256, len(edges)), edges),
             make("blk.0.indexer.q_proj.weight", BF16, (512, 7)),
-            make("blk.0.ssm_beta_alpha.weight", BF16, (2048, 5)),
-            make("blk.0.ffn_gate_inp.weight", F32, (256, 9)),
+            make("blk.0.ssm_beta_alpha.weight", BF16, (2048, 5, 1)),
+            make("blk.0.ffn_gate_inp.weight", F32, (256, 9, 1, 1)),
             make("blk.0.ffn_gate_exps.weight", BF16, (256, 4, 3)),
             make("blk.0.attn_k.weight", Q8_0, (256, 5)),
             make("blk.1.ple_conv1d.weight", BF16, (4, 96)),
@@ -181,6 +181,11 @@ def tensors():
             make("blk.40.nextn.hc_head_down.weight", BF16, (1024, 3)),
             make("output_hc_up.weight", BF16, (256, 33)),
             make("output.weight", BF16, (256, 6))]
+
+
+def matrix(t):
+    """Two dimensions, or more of which the others are 1, as some model files are written."""
+    return len(t.dims) >= 2 and all(d == 1 for d in t.dims[2:])
 
 
 CONVERTED = {"blk.0.hc_attn_down_inject.weight", "blk.0.hc_attn_up.weight", "blk.0.ssm_beta_alpha.weight",
@@ -387,7 +392,7 @@ def check_engine(binary, model, plain, overlay, whole):
     for t in model:
         n, rows = t.dims[0], int(np.prod(t.dims[1:], dtype=int))
         commands = [(["dequant", t.name, str(n * rows)], False)]
-        if len(t.dims) == 2:
+        if matrix(t):
             commands += [(["test-linear", t.name], False), (["test-linear", t.name], True)]
         for command, placed in commands:
             label = f"{binary}: {command[0]} {t.name}{', placed' if placed else ''}"
@@ -722,7 +727,7 @@ def main():
             products += check_engine(binary, model, plain, overlay, whole)
             products += check_engine(binary, model, plain, path("floats.gguf"), path("floats-whole.gguf"))
             for t in model:                             # the split model with its overlay
-                if len(t.dims) == 2 and engine(binary, ["test-linear", t.name], [path("of-split.gguf"), *split], True) \
+                if matrix(t) and engine(binary, ["test-linear", t.name], [path("of-split.gguf"), *split], True) \
                         != engine(binary, ["test-linear", t.name], halves, True):
                     fault(f"{binary}: {t.name}: the overlay before the split files does not give what the converted ones give")
     if failures:
