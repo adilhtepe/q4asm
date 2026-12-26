@@ -193,7 +193,7 @@ if (got.returncode != 0 or got.stderr
         or not threads or not 1 <= int(threads.group(1)) <= 48):
     fail(["env"], got, "status 0 and the seven lines")
 
-# On an AMD processor with one memory node and two third-level caches (D92) the halves of the
+# On an AMD processor with one memory node and two third-level caches (D93) the halves of the
 # threads take a cache each; where the caches have unlike numbers of cpus or of cores, the
 # order is one list, the second hardware threads last.  The shape is asked of the system.
 allowed, caches, first = os.sched_getaffinity(0), {}, set()

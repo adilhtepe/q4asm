@@ -3462,7 +3462,7 @@ and the state of `gen` against the build of `84d3c8f`, T-ISA with the model, T-C
 T-BATCH, T-TWO, T-SPEC and T-SRV. It takes the machine while it runs and waits for the
 owner's word.
 
-<a id="d91"></a>**D91 - Kernels for AVX-512 with VNNI (2026-12-26, on request: optimize for the server's processor, a Ryzen 9 7950X).** Zen 4 has `vpdpbusd` in the EVEX form only.
+<a id="d92"></a>**D92 - Kernels for AVX-512 with VNNI (2026-12-26, on request: optimize for the server's processor, a Ryzen 9 7950X).** Zen 4 has `vpdpbusd` in the EVEX form only.
 The program looked for AVX-VNNI and gave this processor the AVX2 kernels. `src/zenv.s`
 now knows a fourth level, `avx512` (F, DQ, BW, VL, VNNI and a system that keeps the zmm
 registers), and `src/zk_zen4.s` holds its kernels:
@@ -3485,7 +3485,7 @@ the `zk_*.s` files behind `src/zenv.s` moved by one page, filled on purpose; `te
 was renewed for that and nothing else. **Not done:** the float kernel, the vector functions
 and the quantization of the activations stay with AVX.
 
-<a id="d92"></a>**D92 - Threads on both chiplets, and drafts by the costs of this machine (2026-12-26, on request, the second part of [D91](#d91)).** D91 left generation as it was, because the memory is its
+<a id="d93"></a>**D93 - Threads on both chiplets, and drafts by the costs of this machine (2026-12-26, on request, the second part of [D92](#d92)).** D92 left generation as it was, because the memory is its
 limit. Two things were in the way of the memory's speed on the Ryzen 9 7950X.
 
 *The threads.* The processor is two chiplets, each with its own third-level cache and its own

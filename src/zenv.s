@@ -604,7 +604,7 @@ env_topo:
     test eax, eax
     jz .Lt_thr
     mov r14d, eax
-    # Where a pass is dear and a position cheap, more drafts pay (gn_tau of gen.s, D92).
+    # Where a pass is dear and a position cheap, more drafts pay (gn_tau of gen.s, D93).
 .Lt_thr:
     lea rax, [rip+gn_tau]
     lea rdx, [rip+gn_sig]
@@ -728,7 +728,7 @@ env_ccd:
 # -s gain on a processor with AVX-512 and one memory node.  Measured on a Ryzen 9 7950X with
 # two channels of DDR5: a pass costs 212 million cycles without drafts and 242, 268, 292,
 # 339, 382 with 1, 2, 3, 5, 7, a draft step about 5, a token is worth 105.  The memory is
-# what a pass waits for, and a further position reads little of it (D92).
+# what a pass waits for, and a further position reads little of it (D93).
 .balign 4
 env_tau: .float 0.286, 0.252, 0.223, 0.229, 0.229, 0.205, 0.205, 0.205
          .float 0.205, 0.205, 0.205, 0.205, 0.205, 0.205, 0.205

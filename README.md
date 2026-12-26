@@ -185,7 +185,7 @@ machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
 |---|---|
 | AVX | The kernels the engine was written with, on private forms of the weights (`src/qdot.s`); with too little memory for those, AVX kernels on the experts as the file holds them |
 | AVX2, or AVX2 with AVX-VNNI | Kernels of 256 bits on the weights in the order of the file (`src/kfile.inc`): Q8_0 rows through `vpdpbusd` where the processor has it |
-| AVX-512 with VNNI | Kernels of 512 bits on the same K blocks and on rearranged Q8_0 rows (`src/zk_zen4.s`, [D91](docs/decisions.md#d91)) |
+| AVX-512 with VNNI | Kernels of 512 bits on the same K blocks and on rearranged Q8_0 rows (`src/zk_zen4.s`, [D92](docs/decisions.md#d92)) |
 | Memory of 1.5 times the weights or more, and a use for it | A private copy of every matrix, each half on the memory node that reads it |
 | Less memory | The expert stacks, nine tenths of the bytes, stay in the mapped file; where the model does not fit into memory at all, the experts a pass has chosen are read ahead |
 | Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together, half the threads on each chiplet of a Ryzen that has two (`-t` sets the number) |
@@ -243,7 +243,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D92) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D93) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/arm64.md](docs/arm64.md) | The AArch64 port: plan, conventions, milestones A1 to A8 and what is checked |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
