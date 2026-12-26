@@ -8,7 +8,8 @@
 #   kernels   AVX: those of qdot.s, on the private forms of model_localize (as on main).
 #             AVX2, or AVX2 with AVX-VNNI: those of kfile.inc, on Q8_0 rows in the order of
 #             the file and on K blocks as the file holds them (as on the two branches).
-#             AVX-512 with VNNI (Zen 4 has it without AVX-VNNI): zk_zen4.s, the same forms.
+#             AVX-512 with VNNI (Zen 4 has it without AVX-VNNI): zk_zen4.s, on the same
+#             K blocks and on Q8_0 rows with the values of eight blocks in turn.
 #   weights   The private copy holds every matrix when memory is 1.5 times its size or
 #             more and the copy has a use (the private K forms of the AVX kernels; a place
 #             on the memory node that reads it).  Otherwise the expert stacks, nine tenths
@@ -17,7 +18,8 @@
 #             experts a pass has chosen are read ahead (exp_ahead).
 #   threads   One for every core that is not a low-power core, unless -t says how many;
 #             thread i runs on the i-th cpu of an order that takes the cores of a memory
-#             node first and their second hardware threads last.
+#             node first and their second hardware threads last; half of them on each
+#             chiplet of a Ryzen that has two (env_ccd).
 #
 # Q4ASM_ISA=avx|avx2|vnni|avx512 and Q4ASM_MEM=copy|file in the environment take the choice of
 # kernels and of the copy away from this file (a level the processor does not have is
@@ -610,6 +612,8 @@ env_topo:
     jne 1f
     cmp qword ptr [rip+env_nnode], 1
     jne 1f
+    cmp qword ptr [rip+env_na], 0   # (cpus not known: neither are the nodes)
+    je 1f
     lea rax, [rip+env_tau]
     lea rdx, [rip+env_sig]
 1:  mov [rip+gn_taup], rax
@@ -664,7 +668,7 @@ env_l3:
     mov [rbp+R_L3], dx
 9:  ret
 
-# One memory node, but two third-level caches with as many cpus each (a Ryzen of two
+# One memory node, but two third-level caches with as many cpus and cores each (a Ryzen of two
 # chiplets): each chiplet has its own way to the memory, so half the threads go to each, as
 # they do with two nodes.  Then the caches stand in the records in place of the nodes, r8d
 # is the lower one and the dword at 40 of env_topo's frame is 1.  Other shapes stay as
@@ -673,6 +677,7 @@ env_ccd:
     mov dword ptr [rsp+48], 0       # (48: behind the return address)
     lea rsi, [rip+env_rec]
     mov r9d, -1                     # the lowest cache
+    xor edi, edi                    # and the highest
     xor ecx, ecx
     mov rdx, rsi
 1:  cmp [rdx+R_NODE], r8d
@@ -680,19 +685,29 @@ env_ccd:
     movzx eax, word ptr [rdx+R_L3]
     cmp eax, r9d
     cmovb r9d, eax
+    cmp eax, edi
+    cmova edi, eax
     add rdx, 16
     inc rcx
     cmp rcx, r13
     jb 1b
-    xor r10d, r10d                  # cpus of the lower cache less those of the next
+    xor r10d, r10d                  # cpus of the lowest cache less those of the highest,
+                                    # and 1024 times the same for the cores
     xor ecx, ecx
     mov rdx, rsi
 2:  movzx eax, word ptr [rdx+R_L3]
-    sub eax, r9d
-    cmp eax, 1
-    ja 9f
-    lea r10d, [r10+rax*2-1]
-    add rdx, 16
+    mov esi, 1
+    cmp eax, r9d
+    je 21f
+    mov esi, -1
+    cmp eax, edi
+    jne 9f                          # a third cache
+21: add r10d, esi
+    cmp byte ptr [rdx+R_SIB], 0
+    jne 22f
+    shl esi, 10
+    add r10d, esi
+22: add rdx, 16
     inc rcx
     cmp rcx, r13
     jb 2b
@@ -700,6 +715,7 @@ env_ccd:
     jnz 9f
     mov r8d, r9d
     mov dword ptr [rsp+48], 1
+    lea rsi, [rip+env_rec]
     xor ecx, ecx
 3:  movzx eax, word ptr [rsi+R_L3]
     mov [rsi+R_NODE], eax
@@ -982,7 +998,7 @@ env_loc_pick:
 # their place, rdx = their number, [rsp+24] = the bytes of a row, rbx = tensor entry.
 # For the kernels of qdot.s the code there goes on (loc_q8_main).  For those of kfile.inc
 # a row is all its f16 block scales, then its values in the order of the file, each plus
-# 128 with AVX-VNNI (lossless).  Then on to loc_next.  r8 = the blocks of a row, as the
+# 128 with AVX-VNNI (lossless); for zk_zen4.s eight blocks in turn (zk_tr8).  Then on to loc_next.  r8 = the blocks of a row, as the
 # two instructions it replaces leave it; clobbers rax, rcx, rdx, rsi, rdi, r11, xmm0-xmm2.
 env_q8copy:
     mov r8, [rbx+T_DIMS]

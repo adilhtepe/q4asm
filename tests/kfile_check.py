@@ -8,7 +8,7 @@ kernels when it starts (src/zenv.s): it is run with the rows in the file's form
 (Q4ASM_MEM=file, placed as a model run places them, Q4ASM_TEST=localize: a stack stays
 in the mapped file, a K matrix is copied as it is, a Q8_0 matrix of whole blocks of 256
 is rewritten in the form its kernel reads) and the kernels
-of every level its processor has (Q4ASM_ISA = avx, avx2, vnni: src/kfile.inc), and
+of every level its processor has (Q4ASM_ISA = avx, avx2, vnni: src/kfile.inc; avx512: src/zk_zen4.s), and
 `q4asm env` must name the kernels of the level asked for. A binary without that choice
 (the AArch64 port) is run as it is. Every result is compared with a NumPy product of the
 weights as gguf-py dequantizes them and the activation quantized as act_q8k and act_q8

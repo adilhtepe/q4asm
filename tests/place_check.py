@@ -5,8 +5,8 @@ The kernels and the code around them were measured where they lay, so a change m
 move them (docs/agent-engineering.md, Code placement). The Makefile stops a build in which
 src/main.s changed its size; a file added before it in the link, or code added to another
 file, it does not see. tests/place.txt records, for the files of src/ that are not z*.s
-(linked last, they may grow; but the zk_*.s among them hold the kernels for AVX2 and
-AVX-VNNI and are recorded) and not src/main.s (whose own symbols may move inside its
+(linked last, they may grow; but the zk_*.s among them hold the kernels for AVX2,
+AVX-VNNI and AVX-512 and are recorded) and not src/main.s (whose own symbols may move inside its
 padding), and this check asks the program for the same:
 
 - the address of every code symbol (`nm` types t and T): exactly those symbols at exactly
@@ -69,7 +69,7 @@ import sys
 # The files with the kernels and the code that was measured around them. A change may
 # replace instructions there by others of the same length, and nothing else.
 HOT = ("blas.s", "qdot.s", "model.s", "thread.s", "gen.s", "math.s", "math2.s", "vec.s", "dequant.s",
-       "zk_avx.s", "zk_avx2.s", "zk_vnni.s")
+       "zk_avx.s", "zk_avx2.s", "zk_vnni.s", "zk_zen4.s")
 # The files that stand in each other's place in the two orders of the link: the C locale
 # has the first of a pair first, en_US.UTF-8 (the list) the second.
 PAIRS = (("math.s", "math2.s"), ("zk_avx.s", "zk_avx2.s"))

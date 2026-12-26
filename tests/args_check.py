@@ -194,25 +194,43 @@ if (got.returncode != 0 or got.stderr
     fail(["env"], got, "status 0 and the seven lines")
 
 # On an AMD processor with one memory node and two third-level caches (D92) the halves of the
-# threads take a cache each; with an uneven set of cpus the order stays as it was.
-caches = {}
-for path in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cache/index3/id"):
-    caches.setdefault(open(path).read(), set()).add(int(path.split("/")[5][3:]))
-if (b"nodes:     1\n" in got.stdout and b"not pinned" not in got.stdout and len(caches) == 2
-        and "AuthenticAMD" in open("/proc/cpuinfo").read()
-        and set().union(*caches.values()) == os.sched_getaffinity(0)
-        and len(set(map(len, caches.values()))) == 1):
-    everything = os.sched_getaffinity(0)
-    for some in (everything, everything - {max(everything)}):
+# threads take a cache each; where the caches have unlike numbers of cpus or of cores, the
+# order is one list, the second hardware threads last.  The shape is asked of the system.
+allowed, caches, first = os.sched_getaffinity(0), {}, set()
+for cpu in allowed:
+    base = f"/sys/devices/system/cpu/cpu{cpu}"
+    try:
+        caches.setdefault(int(open(base + "/cache/index3/id").read()), set()).add(cpu)
+        if int(re.match(r"\d+", open(base + "/topology/thread_siblings_list").read()).group()) == cpu:
+            first.add(cpu)
+    except OSError:
+        pass
+nodes = [n for n in glob.glob("/sys/devices/system/node/node[0-9]*") if open(n + "/cpulist").read().strip()]
+info = open("/proc/cpuinfo").read()
+halves = sorted(caches.values(), key=min)
+if (b"not pinned" not in got.stdout and len(nodes) == 1 and len(halves) == 2 and "AuthenticAMD" in info
+        and " topoext" in info and len(halves[0]) == len(halves[1])
+        and len(halves[0] & first) == len(halves[1] & first)):
+    shapes = [(allowed, halves), (allowed - {max(allowed)}, None)]
+    if len(first) < len(allowed) and len(halves[0] & first) >= 4:
+        cores = sorted(halves[1] & first)       # as many cpus of each cache, half the cores of one
+        less = set(cores[:len(cores) // 2])
+        less |= {c for c in halves[1] - first
+                 if int(re.match(r"\d+", open(f"/sys/devices/system/cpu/cpu{c}/topology/thread_siblings_list")
+                                 .read()).group()) in less}
+        shapes.append((set(sorted(halves[0] & first)[:len(less)]) | less, None))
+    for some, want in shapes:
         os.sched_setaffinity(0, some)
         got = run(["env"])
         total += 1
-        order = got.stdout.split(b"cpus:")[1].split(b"|")
-        halves = [set(map(int, half.split())) for half in order]
-        want = sorted(caches.values(), key=min) if some == everything else [some]
-        if halves != want:
-            fail(["env"], got, f"the cpus in the groups {want}")
-    os.sched_setaffinity(0, everything)
+        order = [list(map(int, part.split())) for part in got.stdout.split(b"cpus:")[1].split(b"|")]
+        if b"nodes:     1\n" not in got.stdout or (
+                [set(part) for part in order] != want if want
+                else len(order) != 1 or order[0] != sorted(some & first) + sorted(some - first)):
+            fail(["env"], got, f"one node and the cpus {want or 'in one list, cores first'}")
+    os.sched_setaffinity(0, allowed)
+else:
+    print("T-ARGS: threads on two third-level caches: not a machine that shows it, not tested")
 
 print(f"T-ARGS: {total - failures}/{total} command lines handled as expected")
 sys.exit(1 if failures else 0)

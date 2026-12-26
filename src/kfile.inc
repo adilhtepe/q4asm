@@ -1,6 +1,7 @@
 # Kernels for the weights in the layout of the model file, for the machines that
 # src/zenv.s gives them to.  Included by zk_vnni.s, zk_avx2.s and zk_avx.s, each of which
-# assembles it for one processor level and exports the table of its kernels:
+# assembles it for one processor level and exports the table of its kernels, and by
+# zk_zen4.s for its macros:
 #
 #   (no symbol)  AVX2 and AVX-VNNI: the Q8_0 rows through vpdpbusd, the K blocks 32 weights
 #                a step.  Measured on a Core Ultra 5 225H (docs/machines/laptop.md).

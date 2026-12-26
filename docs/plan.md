@@ -16,6 +16,11 @@ Owner of milestones and open items. Mathematics: [SPEC.md](../SPEC.md).
 
 Goal: [D7](decisions.md#d7).
 
+The Ryzen 9 7950X ([D91](decisions.md#d91), [D92](decisions.md#d92), 2026-12-26): a prompt 1.51 times
+as fast with the AVX-512 kernels, generation 19 to 21% faster with threads on both chiplets
+and drafts by that machine's costs; numbers and the checks that ran in
+[machines/ryzen7950x.md](machines/ryzen7950x.md).
+
 Other machines ([D87](decisions.md#d87), 2026-12-24): one branch and one build, which finds
 the machine when it starts. Verified on the laptop (Core Ultra 5 225H): T-ISA and the
 checks that need no llama.cpp tree, state in
@@ -856,8 +861,9 @@ Checks:
   ([`src/main.s`](../src/main.s), [`tests/chat_check.py`](../tests/chat_check.py)).
 - Of what `src/zenv.s` finds and chooses, the checks compare three lines of `q4asm env`:
   `processor`, `kernels` and `memory`. T-ARGS asks that the lines of weights, nodes,
-  threads and cpus are there and that the count of threads is one from 1 to 48, not that
-  they are right ([`tests/isa_check.py`](../tests/isa_check.py),
+  threads and cpus are there and that the count of threads is one from 1 to 48; whether
+  the cpus and the nodes are right it asks only on an AMD processor with two equal
+  third-level caches. Which costs `-s gain` counts with (`gn_tau` or `env_tau`) no check sees ([`tests/isa_check.py`](../tests/isa_check.py),
   [`tests/macenv_check.py`](../tests/macenv_check.py)).
 - The scripts `draft_ids.py`, `ids_text.py`, `replay.py` and `figures.py` of `tools/`
   have no checks ([agent-engineering.md](agent-engineering.md#code-map) says what each

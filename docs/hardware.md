@@ -255,16 +255,17 @@ message.
 | What it asks | How | What follows |
 |---|---|---|
 | The instructions | CPUID: AVX2, AVX-512 F, DQ, BW, VL and VNNI (leaf 7), AVX-VNNI (leaf 7, subleaf 1) | The kernels. AVX: those of `src/qdot.s`, written and placed for the server, on private forms of the weights. AVX2: kernels that multiply 32 bytes an instruction, on the weights in the order of the file (`src/kfile.inc`). AVX-VNNI: the same with `vpdpbusd` for the Q8_0 rows, one instruction for multiply and add, on values stored plus 128. AVX-512 with VNNI: 64 bytes an instruction, a K block unpacked into registers (`src/zk_zen4.s`) |
-| The cpus the process may use, and for each its core, its kind and its memory node | `sched_getaffinity`; then, on each cpu in turn, CPUID leaf 0xB (the core), leaf 0x1A (an efficiency core) and leaf 4 (a third-level cache: the low-power cores of a Core Ultra have none), and `getcpu` (the node) | The default of `-t`: one thread per core, low-power cores left out. The cpu of every thread: the first half of the threads on the first node, the second half on the others; within a node the performance cores first, then the efficiency cores, the second hardware threads last. On the server that is the order `pin_self` had fixed. On one node with exactly two third-level caches of as many cpus each (AMD, leaf 0x8000001D: a Ryzen of two chiplets) the halves go to the two caches instead ([D92](decisions.md#d92)) |
+| The cpus the process may use, and for each its core, its kind and its memory node | `sched_getaffinity`; then, on each cpu in turn, CPUID leaf 0xB (the core), leaf 0x1A (an efficiency core) and leaf 4 (a third-level cache: the low-power cores of a Core Ultra have none), and `getcpu` (the node) | The default of `-t`: one thread per core, low-power cores left out. The cpu of every thread: the first half of the threads on the first node, the second half on the others; within a node the performance cores first, then the efficiency cores, the second hardware threads last. On the server that is the order `pin_self` had fixed. On one node with exactly two third-level caches of as many cpus and cores each (AMD, leaf 0x8000001D: a Ryzen of two chiplets) the halves go to the two caches instead ([D92](decisions.md#d92)) |
 | The memory | `sysinfo`; in the macOS build the layer asks the system for `hw.memsize` (`os_sysinfo` in `src/macos.s`) | Whether the private copy holds every matrix (memory of 1.5 times the copy or more, and a use for it: the private K forms of the AVX kernels, or a second node), or the expert stacks stay in the mapped file (nine tenths of the bytes; an AVX machine then reads them with AVX kernels for the file's layout). Below the copy plus 4 GiB the experts of a pass are read ahead |
 
-The same three machines, as the rules above sort them:
+The machines, as the rules above sort them:
 
 | Machine | Kernels | Weights | Threads |
 |---|---|---|---|
 | The server (2 x Xeon E5-2697 v2, 128 GB, two nodes) | AVX, `qdot.s`: unchanged | every matrix copied and placed by node, 22.7 GiB: unchanged | 24, pinned as before |
 | A laptop (Core Ultra 5 225H, 32 GB) | AVX-VNNI | 2.3 GiB copied, the experts (20.4 GiB) in the page cache | 12 of 14 cores (the two low-power cores are left out) |
 | MacBook Pro 2019 (Core i5-8279U, 8 GB, macOS) | AVX2 | 2.3 GiB copied, the experts read ahead from the disk | 4, not pinned |
+| A shared server (Ryzen 9 7950X, 64 GB) | AVX-512 with VNNI | 2.3 GiB copied, the experts in the page cache | 16, half on each chiplet |
 
 What stays written for the server. The kernels of `qdot.s` and every constant of the
 table in [machines/dl360p.md](machines/dl360p.md#constants-chosen-on-this-machine) were

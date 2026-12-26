@@ -4,7 +4,7 @@
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 28,700 lines of GNU
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 29,400 lines of GNU
 assembler (the port to AArch64 begun under `a64/` is 6,800 more), links to nothing, and
 builds into a static binary of 300 KB. On that server it
 generated text 1.4 to 2 times as fast as llama.cpp with the same model file when the two
@@ -185,10 +185,10 @@ machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
 |---|---|
 | AVX | The kernels the engine was written with, on private forms of the weights (`src/qdot.s`); with too little memory for those, AVX kernels on the experts as the file holds them |
 | AVX2, or AVX2 with AVX-VNNI | Kernels of 256 bits on the weights in the order of the file (`src/kfile.inc`): Q8_0 rows through `vpdpbusd` where the processor has it |
-| AVX-512 with VNNI | Kernels of 512 bits on the same weights (`src/zk_zen4.s`, [D91](docs/decisions.md#d91)) |
+| AVX-512 with VNNI | Kernels of 512 bits on the same K blocks and on rearranged Q8_0 rows (`src/zk_zen4.s`, [D91](docs/decisions.md#d91)) |
 | Memory of 1.5 times the weights or more, and a use for it | A private copy of every matrix, each half on the memory node that reads it |
 | Less memory | The expert stacks, nine tenths of the bytes, stay in the mapped file; where the model does not fit into memory at all, the experts a pass has chosen are read ahead |
-| Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together (`-t` sets the number) |
+| Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together, half the threads on each chiplet of a Ryzen that has two (`-t` sets the number) |
 
 Every choice computes the same products, bit for bit: on files of small matrices with
 every choice of kernels and of the copy, and on this model with the kernels of every level
@@ -204,7 +204,7 @@ machines it has run on, each with its record:
 | MacBook Pro 13-inch 2019: Core i5-8279U (AVX2), 8 GB, macOS 10.14.6 | [docs/machines/mbp2019.md](docs/machines/mbp2019.md): a second build target, `make q4asm-macos` (made on Linux), the same engine as a static Mach-O program whose system calls go through `src/macos.s`. Not run on the MacBook yet |
 | A shared server: Ryzen 9 7950X (AVX-512 with VNNI), 64 GB | [docs/machines/ryzen7950x.md](docs/machines/ryzen7950x.md): the AVX-512 kernels, threads on both chiplets, drafts by this machine's costs, and what they gain |
 
-The speed of the engine was worked out on the server only; what was taken into account
+The speed of the engine was worked out on the server, and in part on the Ryzen; what was taken into account
 for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
 
 An AArch64 port is begun under `a64/`, for an ARM server (2026-12-24; on `main` since
@@ -220,7 +220,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 28 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
+| `src/` | The engine: 28 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI, the fourth, `zk_zen4.s`, has the kernels for AVX-512; `macos.s` is the system-call layer of the macOS build |
 | `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests; the benchmarks (`bench_requests.py`, `bench_long.py`, `bench_live.py`); `darwin_emu.s`, a stand-in for the macOS kernel |
 | `data/` | `draft-ids.txt`, the tokens the draft head covers first (`-F`), and the prompts it was made from |

@@ -3,7 +3,8 @@
 Where the time of a token goes, what made the engine faster, what did not, and where the
 limit is. This page tells the story; the measurements with their dates and conditions are
 recorded in [plan.md](plan.md) and in [decisions.md](decisions.md) (D12 to D84), and those
-files own the numbers.
+files own the numbers. All of it is about the first server; what was gained on a Ryzen 9
+7950X is in [machines/ryzen7950x.md](machines/ryzen7950x.md).
 
 ## Where it stands
 

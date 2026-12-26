@@ -3491,7 +3491,7 @@ limit. Two things were in the way of the memory's speed on the Ryzen 9 7950X.
 *The threads.* The processor is two chiplets, each with its own third-level cache and its own
 way to the memory. Eight threads took the first eight cores, all on one chiplet. Now
 `env_topo` asks for the cache of every cpu (leaf 0x8000001D), and on one memory node with
-exactly two such caches of as many cpus each it gives half the threads to each, as it does
+exactly two such caches of as many cpus and cores each it gives half the threads to each, as it does
 with two nodes. Weights and `nodes` stay as they were. Any other shape (one cache, more
 than two, an uneven set of allowed cpus, an Intel processor) keeps its order.
 
@@ -3503,12 +3503,22 @@ and 21 to 30, so the rule drafted too little. With AVX-512 and one memory node i
 (the last two in another round, where 100 gave 39.1). The code of `gen.s` has its length:
 two `lea` became loads of a pointer.
 
-Together, `-t 8 -s gain`, eight requests of 140 tokens: 32.7 to 33.1 tokens a second before,
-37.6 with the threads alone, 39.7 with both. Eight other requests, which chose nothing: 35.0
-before, 41.5 after (+19%). The answers are the same in every run. `tests/place.txt` did
-not change. More threads than eight do not make generation faster; a prompt gains up to 16.
+Together, `-t 8 -s gain`, nine requests of at most 140 tokens: 32.7 to 33.1 tokens a second before,
+37.6 with the threads alone, 39.7 with both (measured with 100, the table holds 105). Nine other requests, which chose nothing: 35.0
+before, 41.5 after (+19%). The answers are the same in every run. `tests/place.txt`
+needed no renewal. More threads than eight do not make generation faster; a prompt gains up to 16.
 
 Tried and not taken: the draft block of Unsloth's separate file (`-M`), within 2% of the
 block in the model; 2 MB pages, which leave the bandwidth where it is (69 to 71 GB/s).
 **Not done:** the condition is not measured on another processor with AVX-512, and one with
 more memory channels may want the first table.
+
+*Reviewed the same day* by agents that had not written it, each finding tried again by
+another. The kernels: 280,000 random cases against the AVX, AVX2 and VNNI kernels, rows
+beside unmapped pages, no difference (but for the exception [usage.md](usage.md#the-machine)
+names). Corrected: two caches with as many cpus but unlike numbers of cores put two threads
+on one core; two caches whose numbers do not follow each other were not split; where the
+system does not tell the cpus, the thresholds are the first ones again, as the nodes are
+not known there. T-ARGS asks the system and not the program for the shape of the machine,
+T-ISA asks that a level the processor lacks is refused, and T-PLACE follows `zk_zen4.s`
+(its lines are new in `tests/place.txt`; no other place changed).

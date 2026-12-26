@@ -32,15 +32,15 @@ the prompt is 512 random token ids, `-b 64 fwd`; three rounds, the middle one.
 The first form of the Q8_0 kernel, on rows in the order of the file, needed 8,673 for the
 rows and 20,135 for the prompt with 8 threads; storing eight blocks in turn gave the rest.
 
-Generation (D92), `-t 8 -s gain -F data/draft-ids.txt serve`, temperature 0, 140 tokens a
-request, the server's own figures in tokens a second; the answers are the same in all rows:
+Generation (D92), `-t 8 -s gain -F data/draft-ids.txt serve`, temperature 0, nine requests of
+at most 140 tokens, the server's own figures in tokens a second; the answers are the same in all rows:
 
 | | Turkish | code | English | JSON | all |
 |---|---|---|---|---|---|
 | Eight cores of one chiplet (before) | 28.4 | 38.2 | 34.1 | 44.2 | 32.7 |
 | Four of each | 32.6 | 43.6 | 39.0 | 51.5 | 37.6 |
 | and the thresholds of this machine | 33.8 | 48.3 | 42.2 | 53.9 | 39.7 |
-| Eight other requests, before | 34.1 | 38.9 | 28.7 | 37.7 | 35.0 |
+| Nine other requests, before | 34.1 | 38.9 | 28.7 | 37.7 | 35.0 |
 | the same, after | 39.1 | 48.1 | 34.1 | 46.8 | 41.5 |
 
 The memory gives 69 to 71 GB/s to 8, 12 or 16 threads (`tools/membw.c`), with and without
@@ -49,9 +49,9 @@ The memory gives 69 to 71 GB/s to 8, 12 or 16 threads (`tools/membw.c`), with an
 
 ## Checks
 
-On this machine, 2026-12-26, on the build of D92: T-PLACE (list as D91 left it), T-ARGS,
+On this machine, 2026-12-26, on the build of D92 after its review: T-PLACE, T-ARGS,
 T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-IO,
 T-ABS, T-MAKE, T-MACENV, T-ISA with the model (the logits of 48 tokens the same with avx,
 avx2 and avx512), T-CHAT, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN pass; with the macOS
-stand-in T-ARGS and T-KFILE. Not run: the checks against llama.cpp (T-TOK, T-FWD), which is
+stand-in T-ARGS and T-ISA on the written file. Not run: the checks against llama.cpp (T-TOK, T-FWD), which is
 not installed here, T-MACHO (`llvm-objdump` is missing), and T-MACEMU as a whole.

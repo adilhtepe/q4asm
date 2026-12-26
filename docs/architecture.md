@@ -87,7 +87,7 @@ the macOS build, `macos.s` are not in the picture; they have sections of their o
    the form nor the place of the experts), the expert stacks (20.4 GiB) stay in the
    mapped file as well and 2.3 GiB are copied. With AVX2 the weights keep the order of the file: Q8_0 rows become their
    scales and then their values, K blocks are not changed, and the kernels are those of
-   `kfile.inc`.
+   `kfile.inc`. With AVX-512 the values of every eight Q8_0 blocks are interleaved for `zk_zen4.s`.
 6. A pass of 16 tokens that leaves nothing behind runs once (`tab_local`): the state
    sets, workspaces and caches are first written by the threads that will use them, so
    their pages lie on the right socket before anything else takes its memory.

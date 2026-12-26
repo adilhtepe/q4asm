@@ -258,6 +258,10 @@ def main():
                                   env={**clean(), "Q4ASM_TEST": "localize"}).stdout
             if auto not in seen.values():           # what the machine chooses itself
                 raise SystemExit(f"T-ISA {label}: the machine's own choice differs")
+        for level in {"avx", "avx2", "vnni", "avx512"} - set(isa):  # what the processor lacks
+            bad = subprocess.run([binary, "env"], capture_output=True, env={**clean(), "Q4ASM_ISA": level})
+            if bad.returncode != 1 or b"does not have" not in bad.stderr:
+                raise SystemExit(f"T-ISA: Q4ASM_ISA={level} was accepted")
         # Wrong settings stop the program.
         for env in ({"Q4ASM_ISA": "sse"}, {"Q4ASM_MEM": "all"}):
             bad = subprocess.run([binary, "env"], capture_output=True, env={**clean(), **env})
