@@ -356,11 +356,6 @@ Engine code:
 
 Checks:
 
-- The builds of [D92](decisions.md#d92) and [D93](decisions.md#d93) have not loaded the
-  weights: T-ISA with the model, T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN. Beside
-  them: two long prompts with a common beginning at temperature 0, each against its answer
-  alone (a fault in the copy would give wrong text without an error); the time of the copy
-  and the memory it takes; the parallel copy of a checkpoint.
 - The first real `deploy/install apply` (T-INSTALL uses stand-ins for systemd). On the
   development server four drop-ins replace the unit's command line and must be moved away
   first, by a decision of the owner; then `apply`, `status`, `rollback --restart` and a
@@ -377,12 +372,11 @@ Checks:
 - T-SRV has no case for a stop after an idle write, when the file must keep its time
   ([D93](decisions.md#d93)).
 - `make check` on the server runs the `-M` cases of T-SPEC and T-AGAIN with the
-  downloaded draft block, the `MTP` of its `local.mk`. With the block the service serves
-  they have run twice on record: alone before it was installed on 2026-12-18 (100 lines,
-  [D85](decisions.md#d85)) and in the whole of `make check` with the build of
-  [D86](decisions.md#d86) (2026-12-20, 341 lines); not with the build of `main`
-  ([machines/dl360p.md](machines/dl360p.md#where-things-are), and its rules for the
-  run).
+  downloaded draft block, the `MTP` of its `local.mk`. With the block the service serves they
+  are run by naming it (`make check-spec check-again MTP=<file>`), last on 2026-12-26
+  ([D92](decisions.md#d92)).
+- `make check` has not run with the served model, a Mako file: its references are those of
+  the Heretic model ([machines/dl360p.md](machines/dl360p.md#the-served-model-since-2026-12-25)).
 - T-CTX is outside `make check` and has no run on record since
   [D82](decisions.md#d82), 2026-12-14 ([testing.md](testing.md#the-suite)).
 - T-PPL is run by hand: no make target, no threshold that passes or fails, and the token
@@ -409,11 +403,11 @@ Measurements:
 
 - What the empty chunks do to the requests that end without an answer
   ([D92](decisions.md#d92)): before, 210 of 2,426 in six days.
-- The build of `main` against the build the service runs (`5c0134e7`, [D91](decisions.md#d91)),
-  with its options, and against the build of `74a29ad`, in turn: what `d279755`, D87, D89
-  and D90 (which moved the constants and variables by a page) cost or gain together, and
-  whether the padding behind `src/main.s` is worth keeping ([D89](decisions.md#d89),
-  [D90](decisions.md#d90)).
+- The build of `main` against that of `74a29ad`: whether the padding behind `src/main.s` is
+  worth keeping ([D89](decisions.md#d89), [D90](decisions.md#d90)). Against the build the
+  service runs (`5c0134e7`) there is no difference ([D92](decisions.md#d92)).
+- The gain of [D93](decisions.md#d93) on the service, and the time of the parallel copy of a
+  checkpoint.
 - The measurement of [D86](decisions.md#d86) again, on a quiet machine: it was adopted
   on the best round of each prompt of a disturbed night.
 - D86, copies and requests asked again: with the old kernels the two-stage head was 2 to
@@ -608,8 +602,8 @@ Engine code:
 
 Checks:
 
-- The build of [D90](decisions.md#d90), and that of [D91](decisions.md#d91) which passed
-  with the model on the server, have not run with it on the laptop. The run that would
+- The build of [D90](decisions.md#d90), and those of [D91](decisions.md#d91) to
+  [D93](decisions.md#d93) which passed with the model on the server, have not run with it on the laptop. The run that would
   close this: the logits of 48 tokens and the state of `gen` against the
   build of `84d3c8f`, T-ISA, T-CHAT, T-BATCH, T-TWO, T-SPEC and T-SRV. It waits for the
   owner's word, since the laptop cannot be used beside it.

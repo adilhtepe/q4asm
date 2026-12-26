@@ -3540,8 +3540,9 @@ in two runs and not in one. The model was the Heretic file with the downloaded d
 Other programs were at work on the machine, so the 57 minutes the checks took (31 of them
 T-SPEC, 21 T-SRV) are not a measurement.
 
-**Not verified.** The speed against the installed build. The kernels for AVX2 and AVX-VNNI
-with the model since the merge, which this processor cannot run.
+**Not verified.** The kernels for AVX2 and AVX-VNNI with the model since the merge, which this
+processor cannot run. The speed against the installed build was measured with
+[D92](#d92): no difference.
 
 <a id="d92"></a>**D92 - Requests that wait: signs of life, no second reading, no lost counts (2026-12-26, on request: look for optimizations and build them in).**
 
@@ -3571,8 +3572,47 @@ Since [D93](#d93) a conversation that comes back while every place is taken take
 **Verified** with a stub in the place of the model (T-STUB): the answers byte for byte, with
 either request cut, with a short request during the wait and with every place taken. An
 independent review found no fault in the code, but faults put into it that the check did not
-see; it sees them now. **Not verified:** the copy of the real caches, its time, and what the chunks do to
-the clients' limits. None of it has run with the model.
+see; it sees them now.
+
+**With the model** (2026-12-26, on request, the service stopped for 72 minutes; the served
+model file and its options, each server by itself). Two pairs of prompts with a common
+beginning were sent at once at temperature 0, one waiting on the second fiber and one on the
+first. All six answers are, character by character, those of the installed build to the same
+prompts sent alone.
+
+| Request that waited | Tokens from the copy | First text, from its own sending | The same, alone on the installed build |
+|---|---|---|---|
+| 10,241 tokens | 9,984 | 114 s | 111 s |
+| 3,620 tokens | 3,584 | 34 s | 39 s |
+
+The other request of each pair had its first text after 114 and 47 s (116 and 41 s alone). So
+both of the long pair had begun to answer 117 s after the first was sent, where one alone takes
+111 to 116 s. The first chunk came after 10.3
+to 11.7 s and the next ones about every 11 s, where the installed build is silent until the
+end of the reading. The same binary (sha256 `dbb4a034...`) then passed the checks of `make
+check` that load the weights: T-FWD* (4), T-BATCH, T-TWO, T-ISA with the model, T-AGAIN (8)
+and T-SPEC (92), both with the draft block the service serves, and T-SRV (125), none failed.
+With T-TOK, T-CHAT and `make check-nomodel` of the same day that is every check, in several
+runs and not in one.
+
+**Speed** against the installed build (`5c0134e7...`), new, old, old, new, a fresh server
+each, tokens per second by the server's timers:
+
+| | installed | this build |
+|---|---|---|
+| Prompt of 9,301 tokens | 88.1, 92.2 | 91.6, 89.7 |
+| Two prompts of 2,271 and 2,340 tokens | 90.3 and 90.5, 94.5 and 94.7 | 93.8 and 94.4, 92.5 and 91.5 |
+| Generation after 9,301 tokens | 32.1, 32.5 | 32.4, 32.4 |
+| Generation, four short prompts, mean | 46.7, 46.6 | 47.0, 47.0 |
+
+No difference beyond what two runs of one build differ by; the answers and the accepted
+drafts are the same in all four. Other programs were at work on the machine.
+
+**Not verified:** what the chunks do to the clients' limits; that the conversation a copy
+puts aside comes back from the real caches. In the run a conversation of 278 tokens did not:
+its next turn read all 306 tokens again, 3.3 s, where the installed build found 278. The rule
+of [D93](#d93), by which short ones give way first, would do that; the log does not name the
+one that went. T-STUB has the case with a stand-in for the model.
 
 <a id="d93"></a>**D93 - Short conversations give way first, and `-c` says how many are kept (2026-12-26, with [D92](#d92)).**
 
@@ -3614,8 +3654,9 @@ has read less than 4,096 tokens, so it is the first to go when another conversat
 before its next turn; it is then read from the start again. The answers stay right, and what
 is lost is below 4,096 tokens a time.
 
-**Verified** without the model (T-KEEP; a file written by the build before is read). **Not
-verified:** anything with the weights; the gain on a server.
+**Verified** without the model (T-KEEP; a file written by the build before is read) and with
+it by the run of [D92](#d92). **Not verified:** the gain on a server; the time of the
+parallel copy of a checkpoint.
 
 **Found when D92 and D93 were merged.** D92 kept the current conversation with `park_save`,
 which looks through all 16 places, and those beyond `-c` have no memory any more. The two

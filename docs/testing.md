@@ -129,7 +129,8 @@ machine ([D84](decisions.md#d84), 2026-12-16), before T-AGAIN, T-LORA and the ch
 of 2026-12-24 and 2026-12-25 were part of the suite. On
 2026-12-26 the checks that load the model took 57 minutes there beside other work, 31 of
 them T-SPEC and 21 T-SRV ([D91](decisions.md#d91)); T-TOK, T-CHAT and `make check-nomodel`
-had run before and are not in that time.
+had run before and are not in that time. The same day, with less beside it, 45 minutes: T-SPEC
+26 and T-SRV 14 ([D92](decisions.md#d92)).
 
 Run by hand, not part of `make check`:
 
