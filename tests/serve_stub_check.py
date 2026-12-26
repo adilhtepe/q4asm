@@ -21,7 +21,7 @@ a settable delay per pass; it starts that program on free ports of 127.0.0.1 and
   gets the answer it gets alone; with the first cut, with the second cut, with a short
   request that comes while the second waits (on the first fiber, whose current sequence is
   another one, and with four kept sequences, all untouched by the wait), and when the first
-  gives way;
+  gives way; and no copy where a kept sequence has more;
 - a mix of 120 requests by four clients, some of which leave, and a stop during a wait.
 
 usage: serve_stub_check.py <directory of the objects> [fast]
@@ -138,6 +138,8 @@ def streamed(made, text, n_ids, cached, early=0):
 # ---- the program and its clients ----
 
 class Server:
+    started = []                                # their processes: none outlives this program
+
     def __init__(self, program, delay_ms, ka_ms=0, speed=1, save=None):
         self.text, self.err = [], []
         for _ in range(20):
@@ -146,6 +148,7 @@ class Server:
                 self.port = s.getsockname()[1]
             words = [program, self.port, int(delay_ms * 1000), ka_ms, speed] + ([save] if save else [])
             self.p = subprocess.Popen([str(w) for w in words], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            Server.started.append(self.p)
             first = self.p.stdout.readline()
             if b"listening" in first:
                 break
@@ -179,6 +182,10 @@ class Server:
             time.sleep(0.005)
         check(False, what, "did not come; stderr: " + "".join(self.err)[-400:])
         return False
+
+    def reads(self):
+        """How far the second fiber has read."""
+        return max((p[1] for p in self.passes() if p[0] == 1), default=0)
 
     def log(self, pattern):
         return re.findall(pattern, "".join(self.err))
@@ -349,13 +356,14 @@ def gives_way(program):
         check(done, "giving way: the short requests are answered before the long ones")
         a.right("giving way: the stream on the second fiber", lambda c: c < 60, lambda e: e >= 3)
         other.right("giving way: the stream that gave way", lambda c: c < 60, lambda e: e >= 3)
+        began = min(next((t for t, p in c.pieces if b'"role"' in p), 0) for c in (a, other))
         names = sorted(os.listdir(save))
         check(len(names) == 8, "giving way: every request saved once by -L", names)
         s.wait(lambda: len(s.log("q4asm: prompt ")) == 4, "giving way: a log line for each request", 3)
         for cached, shared, ms in s.log(r"prompt 90\d\d tokens \((\d+) cached of (\d+) shared\) in (\d+) ms"):
-            check(int(cached) < 60 and int(shared) < 60 and int(ms) > 1200,
+            check(int(cached) < 60 and int(shared) < 60 and int(ms) > began * 1000 - 300,
                   "giving way: the log line has the counts of the first start and the whole time",
-                  (cached, shared, ms))
+                  (cached, shared, ms, began))
         starts = [p for p in s.passes() if p[2] > 16 and p[1] > 0]
         check(any(x[0] != y[0] or x[1] > y[1] for x, y in zip(starts, starts[1:])), "giving way: it happened")
         for i in range(12):                          # every buffer is used again
@@ -404,6 +412,10 @@ def twice(program):
         a = Client(s, user(common + words(51, 300)), 6)
         s.wait(lambda: len(s.text) > 5, "twice: the first request runs")
         b = Client(s, user(common + words(52, 300)), 6, stream)
+        if stream:                               # (behind the copy it reads for a while, too)
+            s.wait(lambda: s.log("went on from"), "twice: the wait ends")
+            heard = b.got().count(b'"delta":{}')
+            check(heard >= 2, "twice: a stream gets its chunks while it waits", heard)
         a.right("twice: the first", 0)
         b.right("twice: the second", lambda c: c >= 5800, lambda e: e >= 2)
         check(total(s) < 6400 + 700, "twice: the common part is read once", total(s))
@@ -499,11 +511,15 @@ def short_while_waiting(program):
     s, reader, waiter, _ = waiting(program, words(70, 9000), "waiting")
     m = user(words(83, 600))                         # a prompt kept with its logits: no reading, so
     short = Client(s, m, 3)                          # its first pass has the settings the wait left
+    short.end()
+    at = s.reads()
     short.right("waiting: a short request", len(tokens(m)))
     check(reader.t.is_alive() and waiter.t.is_alive(), "waiting: the short request is answered meanwhile")
-    check(short.took < 1.5, "waiting: the short request does not wait for the reader", short.took)
+    check(at < 8000, "waiting: the short request does not wait for the reader", (at, short.took))
     reader.right("waiting: the reader", lambda c: c < 60)
     waiter.right("waiting: the one that waited", lambda c: c >= 8800)
+    s.wait(lambda: len(s.log("q4asm: prompt ")) >= 9, "waiting: the log lines", 3)
+    check(len(s.log("q4asm: prompt ")) == 9, "waiting: one log line a request, none for giving way", s.err)
     s.stop("waiting")
 
 
@@ -537,6 +553,39 @@ def reader_gives_way(program):
     b.right("taking over: the second", lambda c: c >= 256)
     check(total(s) < 9100 + 1200, "taking over: the common part is read once", total(s))
     s.stop("taking over")
+    # The first again, but its client leaves while it waits for the second: its log line has
+    # the counts of its first start.
+    s = Server(program, 20, 0, 20)
+    a = Client(s, user(common + "first"), 6, pad=PAD)
+    s.wait(lambda: len(s.text) > 5, "leaving late: the first reads")
+    b = Client(s, user(common + "second"), 6, pad=PAD)
+    time.sleep(0.2)
+    Client(s, user("quick"), 3).right("leaving late: the short request", lambda c: c < 60)
+    n = len(s.text)
+    s.wait(lambda: len(s.text) > n + 5, "leaving late: the second goes on")
+    check(all(p[0] == 1 for p in s.passes(n + 1)), "leaving late: the first waits", s.passes(n))
+    a.leave()
+    s.wait(lambda: s.log("generated 0 tokens"), "leaving late: its log line", 1)
+    check(s.log(r"prompt 90\d\d tokens \(0 cached of 0 shared\) in \d+ ms; generated 0"),
+          "leaving late: its counts", s.err)
+    b.right("leaving late: the second", lambda c: c >= 256)
+    s.stop("leaving late")
+
+
+def kept_has_more(program):
+    """A kept sequence has more of a prompt than the other fiber's: it comes back, and nothing
+    is copied from the other fiber first."""
+    common, own = words(120, 3000), words(121, 400)
+    s = Server(program, 10)
+    Client(s, user(common + own), 2).right("kept: the first", 0)
+    Client(s, user(common + words(122, 400)), 2).right("kept: another", lambda c: c >= 2800)
+    reader = Client(s, user(common + words(123, 6000)), 2)
+    n = len(s.text)
+    s.wait(lambda: len(s.text) > n + 3, "kept: the reader runs")
+    Client(s, user(common + own + "more"), 4).right("kept: the first goes on", lambda c: c >= 3300)
+    check(not s.log("went on from"), "kept: no copy for it", s.err)
+    reader.right("kept: the reader", lambda c: c >= 2800)
+    s.stop("kept")
 
 
 def mixed(program):
@@ -584,7 +633,7 @@ def main():
         sys.exit(__doc__)
     began = time.time()
     groups = [fast] if sys.argv[2:] == ["fast"] else [fast, alive, gives_way, dropped, twice, cut,
-                                                      short_while_waiting, copy_keeps_own, reader_gives_way, mixed]
+                                                      short_while_waiting, copy_keeps_own, reader_gives_way, kept_has_more, mixed]
     with tempfile.TemporaryDirectory() as tmp:
         program = build(Path(sys.argv[1]), Path(tmp))
 
@@ -593,11 +642,17 @@ def main():
                 group(program)
             except Exception as e:              # a thread: the check must not pass over it
                 check(False, f"{group.__name__} ended with {type(e).__name__}", e)
-        threads = [threading.Thread(target=run, args=(g,)) for g in groups]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        threads = [threading.Thread(target=run, args=(g,), daemon=True) for g in groups]
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit("T-STUB: told to stop"))
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            for p in Server.started:            # those of a group that did not come to its end
+                if p.poll() is None:
+                    p.kill()
     if faults:
         sys.exit(f"T-STUB: {len(faults)} faults")
     print(f"T-STUB: {', '.join(g.__name__ for g in groups)}: answers byte for byte as formed here, "

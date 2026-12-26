@@ -190,8 +190,9 @@ ka_head:
 # In handle (http.s), in the place of its call of chat_complete: rdi = the document.  A
 # request that comes out of the queue (h_mode 2) is not begun when its client has left or
 # the server is to end: rendering it, and going to the sequence it continues, would cost
-# time and could cost a kept conversation.  One line on stderr says so.  The caller frees
-# the buffer (rq_free).  Clobbers all caller-saved registers, as chat_complete.
+# time and could cost a kept conversation.  The same for one that gave way and whose client
+# left before its next turn: what it had read is among the kept sequences, and this line is
+# its only one on stderr.  The caller frees the buffer (rq_free).  Clobbers all caller-saved registers, as chat_complete.
 sv_chat:
     cmp qword ptr [rip+h_mode], 2
     jne chat_complete
@@ -463,7 +464,8 @@ sv_switch:
     jb 2b
     mov ecx, offset N_PARK          # the caches, by way of the place that holds the current
     lea rax, [rip+park_mem]         # sequence while the file of -k is written (keep_write
-    mov r12, [rax+rcx*8]            # fills it anew every time)
+    mov r12, [rax+rcx*8]            # fills it anew every time).  Without -k its memory is
+                                    # first used here: the caches of rbx positions, and kept
     add r12, [rip+pk_ctx]
     call model_swap
     mov rdi, r12
