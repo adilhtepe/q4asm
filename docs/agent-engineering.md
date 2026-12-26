@@ -180,8 +180,8 @@ forward pass is in [plan.md](plan.md).
   they lay, to the byte, last at `74a29ad` ([D86](decisions.md#d86)). The commit after it,
   `d279755`, moved them without a measurement on record ([D89](decisions.md#d89)); what is
   kept from there to D90 is the layout of `d279755`, and since D89 to whole pages behind
-  `src/main.s`. Since [D91](decisions.md#d91) it is the layout of the build the service runs
-  since 2026-12-21, whose kernels are others. A change for another machine goes into a `z*.s` file (linked
+  `src/main.s`. Since [D91](decisions.md#d91) it is the layout of the build the service ran
+  from 2026-12-21 to 2026-12-26, whose kernels are others. A change for another machine goes into a `z*.s` file (linked
   last) and reaches the other files through instructions that replace instructions of the
   same length; `nm` of the build before and after shows that no symbol of `.text` moved,
   and that data moved by whole pages only. Where a file itself has to grow (the test

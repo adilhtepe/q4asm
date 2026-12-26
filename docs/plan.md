@@ -405,9 +405,9 @@ Measurements:
   ([D92](decisions.md#d92)): before, 210 of 2,426 in six days.
 - The build of `main` against that of `74a29ad`: whether the padding behind `src/main.s` is
   worth keeping ([D89](decisions.md#d89), [D90](decisions.md#d90)). Against the build the
-  service runs (`5c0134e7`) there is no difference ([D92](decisions.md#d92)).
-- The gain of [D93](decisions.md#d93) on the service, and the time of the parallel copy of a
-  checkpoint.
+  service ran until 2026-12-26 (`5c0134e7`) there is no difference ([D92](decisions.md#d92)).
+- The gain of [D93](decisions.md#d93) on the service, which has it since 2026-12-26, and the
+  time of the parallel copy of a checkpoint.
 - The measurement of [D86](decisions.md#d86) again, on a quiet machine: it was adopted
   on the best round of each prompt of a disturbed night.
 - D86, copies and requests asked again: with the old kernels the two-stage head was 2 to

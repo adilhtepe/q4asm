@@ -3614,6 +3614,10 @@ its next turn read all 306 tokens again, 3.3 s, where the installed build found 
 of [D93](#d93), by which short ones give way first, would do that; the log does not name the
 one that went. T-STUB has the case with a stand-in for the model.
 
+**Installed** on the service on 2026-12-26, after this run
+([the machine's record](machines/dl360p.md#the-served-model-since-2026-12-25)); "the installed
+build" above is the one before it.
+
 <a id="d93"></a>**D93 - Short conversations give way first, and `-c` says how many are kept (2026-12-26, with [D92](#d92)).**
 
 **What was found.** Of the 5.2 million tokens that were read twice in those six days, 3.2
