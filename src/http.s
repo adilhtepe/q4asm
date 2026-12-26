@@ -47,6 +47,10 @@ yielded: .space 8                   # not 0: the request stopped to let another 
 .lcomm bf, (PQ_N+3)*8               # request buffers not in use
 .lcomm bf_n, 8
 .globl yielded, pq_n
+.globl req, h_mode, h_len, quit      # zserve.s
+.if PQ_N+3 - RQ_N
+.error "RQ_N of defs.inc must be the number of request buffers, PQ_N + 3"
+.endif
 .lcomm hbuf, 512
 
 .section .rodata
@@ -423,7 +427,8 @@ serve:
     syscall
     mov rax, [rip+bf_n]
     lea rcx, [rip+bf]
-    mov rdx, [rip+req]
+    call rq_free                    # mov rdx, [rip+req]; the request is forgotten (zserve.s)
+    .byte 0x66, 0x90
     mov [rcx+rax*8], rdx
     inc rax
     mov [rip+bf_n], rax
@@ -499,7 +504,8 @@ f1_main:
     syscall
     mov rax, [rip+bf_n]
     lea rcx, [rip+bf]
-    mov rdx, [rip+req]
+    call rq_free                    # mov rdx, [rip+req], as in serve
+    .byte 0x66, 0x90
     mov [rcx+rax*8], rdx
     inc rax
     mov [rip+bf_n], rax
@@ -554,7 +560,8 @@ handle:
     jz 9f
     xor eax, eax                    # read
     mov rdi, [rip+cfd]
-    mov rsi, [rip+req]
+    call rq_new                     # mov rsi, [rip+req]; nothing is known of the request (zserve.s)
+    .byte 0x66, 0x90
     add rsi, rbx
     syscall
     test rax, rax
@@ -675,7 +682,7 @@ handle:
     mov rsi, r12
     call js_ws
     mov rdi, rsi
-    call chat_complete
+    call sv_chat                    # chat_complete, unless the client left in the queue (zserve.s)
     jmp 9f
 7:  lea rsi, [rip+j_400]
     call rb_cstr
@@ -802,7 +809,7 @@ side_door:
 # queued request to the front. Keep the rest in order, with one free slot
 # for the paused request. No fiber switch between selection and reinsertion.
 feed_check:
-    call client_check
+    call ka_check                   # client_check, and a stream hears of the request (zserve.s)
     test rax, rax
     jnz 9f
     cmp qword ptr [rip+cur_y], 0

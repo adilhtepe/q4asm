@@ -80,4 +80,4 @@ die_flush:
 # make it so: the variables then end shortly before the end of a page (T-PLACE compares
 # where .data begins).
 .section zvars,"aw",@nobits
-.skip 3000
+.skip 3000 - 712                     # (less what zserve.s has there)
