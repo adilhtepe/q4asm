@@ -345,16 +345,10 @@ Engine code:
 
 Checks:
 
-- `make check` with the build of `main`. On the server the build of
-  [D91](decisions.md#d91) has passed what loads no weights: `make check-nomodel`, T-TOK and
-  T-CHAT. What loads them needs the service stopped and has not run with it: T-ISA with
-  the model, T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN.
 - The changes that came with [D91](decisions.md#d91) have no checks of their own in
   `make check`: a long prompt that gives way (`tests/latency_queue.py`) and the reuse of a
   system prompt (`tests/prefix_latency.py`) are run by hand, and nothing checks the n-gram
   tokens in the file of kept conversations.
-- T-SRV and T-AGAIN with that build, on any machine; T-AGAIN needs a file with a draft
-  block ([D89](decisions.md#d89)).
 - `make check` on the server runs the `-M` cases of T-SPEC and T-AGAIN with the
   downloaded draft block, the `MTP` of its `local.mk`. With the block the service serves
   they have run twice on record: alone before it was installed on 2026-12-18 (100 lines,
@@ -584,8 +578,9 @@ Engine code:
 
 Checks:
 
-- The build of [D90](decisions.md#d90) has not run with the model. The run that would
-  close this on the laptop: the logits of 48 tokens and the state of `gen` against the
+- The build of [D90](decisions.md#d90), and that of [D91](decisions.md#d91) which passed
+  with the model on the server, have not run with it on the laptop. The run that would
+  close this: the logits of 48 tokens and the state of `gen` against the
   build of `84d3c8f`, T-ISA, T-CHAT, T-BATCH, T-TWO, T-SPEC and T-SRV. It waits for the
   owner's word, since the laptop cannot be used beside it.
 - No check starts a server whose standard output is closed or full, nor one with `-L` and

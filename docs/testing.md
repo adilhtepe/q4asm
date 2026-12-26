@@ -98,7 +98,7 @@ the model. Then it runs the other rows and T-ISA as a whole. T-POOL is the one r
 | T-MACEMU, without the model | The macOS build's engine on Linux, with a stand-in for the macOS kernel, passes twelve checks of this table: T-ARGS, T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-ISA on the written file and T-IO (`make check-macemu`) | what those checks compare with |
 | T-MACENV | The Linux build finds the memory of the machine, and the macOS build asks its system for it: `q4asm env` of both (`make check-macenv`) | the C library's `sysconf`; for the macOS build the 8 GiB the stand-in answers |
 | T-MAKE | The check targets of the Makefile keep to their promises: every check is in `make check` but `check-ctx` and `check-a64`; those without the model are all in `check-nomodel` and, where they are given the program, in `check-macemu`; `make check` asks for the model, the dumps and the llama.cpp tree before a check loads the model; no check ignores a failure or runs nothing, and every script of a check is run by a target or named as left out; `check-fwd` stops when a reference dump is missing; the recorded checksums of T-EXP, T-MATH and T-LINEAR are what the engine writes (`make check-make`) | what `make -n` and `make -p` say of the Makefile |
-| T-TOK | The tokenizer on 34 texts: Turkish, code, white space, numbers, CJK, emoji, long pieces without a break, three of them beyond 65,536 bytes (`make check-tok`). Two of the three came on 2026-12-25 and have not been run | llama.cpp's tokenizer |
+| T-TOK | The tokenizer on 34 texts: Turkish, code, white space, numbers, CJK, emoji, long pieces without a break, three of them beyond 65,536 bytes (`make check-tok`). | llama.cpp's tokenizer |
 | T-CHAT | The prompt that 33 chat requests become, among them every way a request names a reasoning effort ([D83](decisions.md#d83)); which of 67 tool-call parameter values are sent as JSON (`make check-chat`) | the model file's own template rendered by jinja2; llama.cpp's parsing rule |
 | T-FWD1 | One token: the intermediate vectors of all 40 blocks and the logits (`make check-fwd`, as the three rows below) | llama.cpp node dumps |
 | T-FWD5 | Five tokens with state, the experts forced to llama.cpp's choice (`make check-fwd`) | llama.cpp node dumps |
@@ -121,7 +121,10 @@ T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-KFILE, T-TOKFILE and T-ISA; of these only 
 the model), and those added on 2026-12-25 (T-PLACE, T-ABS, T-IO, T-MACHO, T-MACEMU without
 the model, T-MACENV and T-MAKE; none runs the model). One later run has a time on record, 1 h 43 min while other work used the
 machine ([D84](decisions.md#d84), 2026-12-16), before T-AGAIN, T-LORA and the checks
-of 2026-12-24 and 2026-12-25 were part of the suite. No time is on record for the suite of today.
+of 2026-12-24 and 2026-12-25 were part of the suite. On
+2026-12-26 the checks that load the model took 57 minutes there beside other work, 31 of
+them T-SPEC and 21 T-SRV ([D91](decisions.md#d91)); T-TOK, T-CHAT and `make check-nomodel`
+had run before and are not in that time.
 
 Run by hand, not part of `make check`:
 

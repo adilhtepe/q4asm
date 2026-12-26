@@ -3531,6 +3531,14 @@ T-HC, after the two corrections above, and all three once more on 2026-12-26 wit
 that was merged into `main`, whose binary is the same as after the corrections (sha256
 `922e2432...`).
 
-**Not verified.** Nothing has loaded the weights with this build. The service holds 60 GB
-and leaves no room for a second engine, so T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV, T-AGAIN
-and the measurement against the installed build wait until it may be stopped.
+**With the weights** (2026-12-26, on request, the service stopped for 61 minutes). The same
+binary passed the checks of `make check` that load the model, against dumps that `make refs`
+wrote anew just before: T-FWD* (the four comparisons with llama.cpp), T-BATCH, T-TWO, T-ISA
+with the model, T-AGAIN (8 cases), T-SPEC (92) and T-SRV (125), none failed. With the run of
+the same day above, every check of `make check` has passed with this build on the server,
+in two runs and not in one. The model was the Heretic file with the downloaded draft block.
+Other programs were at work on the machine, so the 57 minutes the checks took (31 of them
+T-SPEC, 21 T-SRV) are not a measurement.
+
+**Not verified.** The speed against the installed build. The kernels for AVX2 and AVX-VNNI
+with the model since the merge, which this processor cannot run.

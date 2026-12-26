@@ -285,9 +285,9 @@ build of `main` since the merges of 2026-12-24 ([D87](docs/decisions.md#d87),
 [D89](docs/decisions.md#d89)) was checked on the laptop only, and what was added on
 2026-12-25 without the model: [D90](docs/decisions.md#d90), and the engine the service had
 run since 2026-12-21, which was in no branch until then ([D91](docs/decisions.md#d91)). On
-the server the checks that load no weights pass; the others and a measurement against the
-build the service runs are open, so that the server's speed is what it was is expected,
-not measured. By design it serves one model, two
+the server every check of `make check` has passed with that build (2026-12-26). A measurement
+against the build the service runs is open, so that the server's speed is what it was is
+expected, not measured. By design it serves one model, two
 requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 131,072 tokens. Details: [docs/usage.md](docs/usage.md#limits).
 
 ## How it was built
