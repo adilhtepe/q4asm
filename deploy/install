@@ -1,0 +1,1328 @@
+#!/usr/bin/env python3
+"""Installs q4asm as a systemd user service whose options fit the machine and the model.
+
+  deploy/install [plan] --model <file> [options]    show the machine, every choice with its
+                                                    reason, the unit and what would change;
+                                                    changes nothing (the default)
+  deploy/install apply --model <file> [options]     install what `plan` shows
+  deploy/install status                             the service as it is now
+  deploy/install rollback [--restart]               put the unit before the last change back
+
+It installs a finished binary (`make` builds it) and asks that binary what the machine has
+(`q4asm env`) and what the model holds (`q4asm list`).  Binary and draft list are copied to
+<install directory>/releases/<hash>/; the unit names that directory, so one rename of the
+unit file changes all of it.  Model, -M and adapter files stay where they are.  Every unit
+that is replaced is kept: the last one for `rollback`, and a copy of each under
+<install directory>/previous/<hash>.service.  No release and no file of conversations is
+ever deleted.
+
+A service that runs is stopped and started again only with --restart.  Without it `apply`
+checks everything, writes the release, leaves the unit alone and prints the command.
+After a start the installer waits for the server.  If the process ends or starts over, or
+is not the new one, the unit before comes back by itself; if the time runs out while the
+process lives, that is reported and nothing is undone.
+
+Exit status:
+  0  done; plan: `apply` would go on; status: the server answers
+  1  the new service failed and what was there before is back; status: no answer
+  2  the command line is wrong
+  3  refused, with the reasons; nothing was changed but for the installer's lock file
+     (plan: `apply` would refuse)
+  4  the engine does not take the chosen files, a file could not be written, or it was
+     interrupted; the service and its unit were not touched
+  5  the time ran out and the process is still at work; the new unit is in place
+  6  the new service failed, and what was there before could not be brought back; or a
+     change of the unit was cut off (`status` shows what is in place)
+"""
+import argparse
+import difflib
+import fcntl
+import hashlib
+import http.client
+import math
+import os
+import pwd
+import re
+import shlex
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+
+UNIT = "q4asm.service"
+OURS = b"# Written by deploy/install of q4asm"       # how the installer's own units begin
+PROC, SYS = "/proc", "/sys"
+HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+OK, FAILED, REFUSED, INVALID, WAITING, BROKEN = 0, 1, 3, 4, 5, 6
+GIB, GB = 1 << 30, 10 ** 9
+
+# ggml type -> elements and bytes of a block (blk_elems, blk_bytes of the engine)
+BLOCK = {0: (1, 4), 1: (1, 2), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210),
+         20: (32, 18), 30: (1, 2)}
+BF16 = 30
+# What tools/q8_convert.py leaves in BF16: the matrices that only choose cells or experts, and
+# the output layer.
+STAYS_BF16 = r"\.indexer\.|\.ffn_gate_inp\.|^output\.weight$"
+TABLES = ("token_embd.weight", "per_layer_token_embd.weight")
+HEAD_ROWS = 32768               # rows of the output layer the draft head has a copy of
+# What a conversation takes (src/model.s, src/gen.s): a state set, 17 of them and 16
+# checkpoints for each of two sequences, 128 workspaces; then bytes per token.
+STATE = 66_371_600
+WORK = 2 * (17 + 16) * STATE + 128 * 1_700_000
+CACHE = 11 * (2048 + 128)
+KEPT = 17 * STATE               # a kept conversation: its state, its checkpoints,
+KEPT_TOKEN = CACHE + 4          # and its caches and ids
+MAX_CONTEXT = 131072
+KEPT_DEFAULT = 4                # conversations kept by a build without -c, and by -c's default
+KEPT_CLEAR = 8                  # as many as the installer takes by itself
+# Guesses: the disk writes 75 MB/s when the service stops and reads 200 MB/s when it starts.
+WRITE_RATE, READ_RATE = 75_000_000, 200_000_000
+EXP_BYTES = 72004               # what `test-exp` prints
+SLOW = {"zfs": "large compressed records", "btrfs": "large, often compressed extents"}
+REMOTE = ("nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "glusterfs", "fuse.sshfs", "fuse.rclone",
+          "fuse.glusterfs", "afs")
+
+
+class Stop(Exception):
+    def __init__(self, status, *lines):
+        super().__init__(lines[0] if lines else "")
+        self.status, self.lines = status, lines
+
+
+def gib(n):
+    return f"{n / GIB:.1f} GiB"
+
+
+def gb(n):
+    return f"{n / GB:.1f} GB" if n >= GB / 10 else f"{n / 1e6:.1f} MB"
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def number(text, default=None):
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return default
+
+
+def free_bytes(path):
+    """Free space where path lies or will lie."""
+    while not os.path.isdir(path):
+        path = os.path.dirname(path)
+    s = os.statvfs(path)
+    return s.f_bavail * s.f_frsize
+
+
+# ---- what the numbers say: no file is read and nothing is started here ----
+
+def tensor_bytes(kind, dims):
+    elements, size = BLOCK[kind]
+    count = 1
+    for d in dims:
+        count *= d
+    return count // elements * size
+
+
+def parse_list(text):
+    """`q4asm list`: name, type, dimensions, offset -> [(name, type, dims)]."""
+    found = []
+    for line in text.split("\n")[:-1]:
+        m = re.fullmatch(r"(.*)\t(\d+)\t(\d+(?:,\d+){0,3})\t\d+", line, re.S)
+        if not m or int(m.group(2)) not in BLOCK:    # (a name is whatever the file says)
+            raise Stop(REFUSED, f"`q4asm list` has a line this program does not read: {line[:100]!r}")
+        found.append((m.group(1), int(m.group(2)), [int(d) for d in m.group(3).split(",")]))
+    return found
+
+
+def weigh(tensors, draft=()):
+    """Bytes of a model: everything but the two tables (all), of it the stacks of experts,
+    the tables, and the BF16 matrices that a conversion to Q8_0 would make faster.  Of two
+    tensors of one name (a file of converted matrices before the model) the engine uses the
+    first and copies both."""
+    names = {}
+    for name, kind, dims in tensors:
+        names.setdefault(name, (kind, dims))
+    missing = [t for t in TABLES + ("output.weight",) if t not in names]
+    if missing:
+        raise Stop(REFUSED, "not a model of this engine: it has no tensor " + ", ".join(missing))
+    block = {}
+    for name, kind, dims in draft:              # -M replaces the draft block, blk.40
+        if name.startswith("blk.40."):
+            block.setdefault(name, (kind, dims))
+    w = SimpleNamespace(all=0, experts=0, tables=0, adapters=0, bf16=0, bf16_bytes=0)
+    seen = set()
+    for name, kind, dims in tensors:
+        kind, dims = block.get(name, (kind, dims))
+        used = name not in seen
+        seen.add(name)
+        size = tensor_bytes(kind, dims)
+        dims = dims + [1] * (4 - len(dims))
+        if name in TABLES and used:
+            w.tables += size
+            continue
+        w.all += size
+        if dims[2] > 1:
+            w.experts += size
+        if (used and kind == BF16 and dims[1] > 1 and dims[2] == 1 and dims[0] % 256 == 0 and dims[0] <= 8192
+                and not re.search(STAYS_BF16, name)):
+            w.bf16 += 1
+            w.bf16_bytes += size
+    kind, dims = names["output.weight"]
+    w.all += tensor_bytes(kind, dims[:1]) * HEAD_ROWS
+    return w
+
+
+def work(tokens, kept, file=True):
+    """Memory beside the weights: two running conversations of so many tokens, the kept
+    ones, and with -k the copy of the current one made for the file."""
+    return WORK + 2 * CACHE * tokens + (kept + bool(file)) * (KEPT + KEPT_TOKEN * tokens)
+
+
+def kept_bytes(tokens, kept):
+    """The file of -k: the kept conversations and the current one, and the n-gram ids."""
+    return (kept + 1) * (KEPT + KEPT_TOKEN * tokens) + 4 * 1048576
+
+
+def identity(files, adapters=()):
+    """The engine's id of its files (gguf_load, lora_load): files = (size, mtime) in the
+    order of loading, adapters = (size, mtime, scale)."""
+    mask, h = (1 << 64) - 1, 0
+
+    def add(size, mtime):
+        return ((h * 1000003 + size) & mask) ^ (mtime & mask)
+    for size, mtime in files:
+        h = add(size, mtime)
+    for size, mtime, scale in adapters:
+        h = add(size, mtime)
+        h = (h * 1000003 & mask) ^ struct.unpack("<I", struct.pack("<f", scale))[0]
+    return h
+
+
+def kept_header(ident):
+    """Bytes 0 to 55 of a file of kept conversations this engine reads (keep_head)."""
+    old = 98304                 # the context limit when the format was made; it stays in the file
+    return b"q4kept01" + struct.pack("<6Q", 1, old, 16, STATE, 11 * (2 * old * 1024 + old // 4 * 512), ident)
+
+
+def choose_memory(ram, available, w, options, levels, has_c):
+    """Copy or file, -P and the number of kept conversations.  -> the choice, with its
+    reasons, warnings and the reason to refuse, if there is one."""
+    c = SimpleNamespace(warnings=[], refuse=None)
+    fits = ram * 2 >= w.all * 3                 # the engine's rule (env_policy, src/zenv.s)
+    c.copied = fits and (levels.kernels == "avx" or levels.nodes == 2) and not options.experts_in_file
+    private = w.all if c.copied else w.all - w.experts
+    n, file = options.context, not options.no_keep
+
+    def need(kept, tables, tokens=n):
+        # The experts count in either form: where they stay in the file, every pass reads
+        # them, and the page cache has to hold them.
+        return w.all + w.adapters + (w.tables if tables else 0) + work(tokens, kept, file) + options.reserve
+    kept = options.conversations or KEPT_DEFAULT
+    c.tables = options.tables == "copy" or options.tables == "auto" and need(kept, True) <= available
+    total = f"{gib(need(kept, True))} with them for {kept} kept conversations, {gib(available)} to be had"
+    if options.tables != "auto":
+        c.why_tables = "as asked: " + total
+    elif c.tables:
+        c.why_tables = (f"the two lookup tables ({gib(w.tables)}) fit into memory beside the rest: {total}. "
+                        "Prompts of new text about 3% faster (measured on one server, on ZFS)")
+    else:
+        c.why_tables = f"the two lookup tables ({gib(w.tables)}) stay in the file: {total}"
+    if options.conversations:
+        c.why_kept = "as asked"
+    elif not has_c:
+        c.why_kept = "this binary has no option -c: it keeps up to 4"
+    else:
+        while kept > 1 and need(kept, c.tables) > available:
+            kept -= 1
+        if kept < KEPT_DEFAULT:
+            c.why_kept = f"memory is short: {KEPT_DEFAULT} would need {gib(need(KEPT_DEFAULT, c.tables))}"
+        else:
+            # More than four only while an eighth of the memory stays free beyond the need,
+            # and while the disk holds their file twice.
+            while (kept < KEPT_CLEAR and need(kept + 1, c.tables) + ram // 8 <= available
+                   and (not file or 2 * kept_bytes(n, kept + 1) <= options.disk)):
+                kept += 1
+            c.why_kept = ("four fit; more are taken only while an eighth of the memory stays free beyond "
+                          "the need and the disk has room for their file twice")
+        c.why_kept += f": {gib(need(kept, c.tables))} for {kept} at {n:,} tokens each, {gib(available)} to be had"
+    c.kept, c.need = kept, need(kept, c.tables)
+    c.full = need(kept, c.tables, MAX_CONTEXT)
+    c.private = private + (w.tables if c.tables else 0)
+    if c.private + WORK > available:
+        c.refuse = (f"not enough memory: {gib(c.private)} of weights in private memory and {gib(WORK)} of work "
+                    f"memory, {gib(available)} to be had (--force-memory goes on all the same)")
+    elif c.need > available:
+        c.warnings.append(f"memory is short by {gib(c.need - available)} when {c.kept + 2} conversations have "
+                          f"grown to {n:,} tokens: the system then swaps, or reads weights from the file again")
+    elif c.full > available:
+        c.warnings.append(f"with every conversation at the limit of {MAX_CONTEXT:,} tokens memory would be short "
+                          f"by {gib(c.full - available)}")
+    if c.copied and c.need > available:
+        held = c.need - w.experts
+        c.warnings.append(f"--experts-in-file (Q4ASM_MEM=file) leaves the {gib(w.experts)} of experts to the page "
+                          f"cache, which gives way: {gib(held)} are then held at most. How much slower the kernels "
+                          "for it are on this machine is not measured")
+    return c
+
+
+def parse_env(text):
+    fields = dict(re.findall(r"^(\w+):\s*(.*?)\s*$", text, re.M))
+    ram = re.fullmatch(r"(\d+) MiB", fields.get("memory", ""))
+    cpus = fields.get("cpus", "")
+    if not {"processor", "kernels", "memory", "nodes", "threads", "cpus"} <= set(fields):
+        return None
+    return SimpleNamespace(processor=fields["processor"], kernels=fields["kernels"].split(" ")[0],
+                           ram=int(ram.group(1)) << 20 if ram else 0, nodes=int(fields["nodes"]),
+                           threads=int(fields["threads"]), pinned="not pinned" not in cpus,
+                           groups=[len(g.split()) for g in cpus.split("|")])
+
+
+def mount_of(path, mountinfo):
+    """-> (filesystem, major:minor) of the mount with the longest mount point above path."""
+    best = ("", "unknown", "")
+    for line in mountinfo.splitlines():
+        words = line.split(" ")
+        if "-" not in words[6:]:
+            continue
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), words[4])
+        if (path == point or path.startswith(point.rstrip("/") + "/")) and len(point) >= len(best[0]):
+            best = (point, words[words.index("-", 6) + 1], words[2])
+    return best[1], best[2]
+
+
+def quote(word):
+    """One word of an ExecStart line."""
+    if re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", word):
+        raise Stop(REFUSED, f"a path with a control character or outside UTF-8 cannot stand in a unit: {word!r}")
+    word = word.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{word}"' if not word or re.search(r"[\s\"'\\;]", word) else word
+
+
+def exec_words(unit):
+    """The words of the last ExecStart of a unit's text, or []."""
+    lines = re.findall(r"^\s*ExecStart\s*=(.*)$", re.sub(r"\\\n", " ", unit), re.M)
+    try:
+        words = shlex.split(lines[-1]) if lines else []
+    except ValueError:
+        return []
+    return [w.replace("%%", "%").replace("$$", "$") for w in words]
+
+
+def served(words):
+    """Port, model files and the values of -M and -k of a command line of `serve`."""
+    s = SimpleNamespace(port=None, files=[], kept=None)
+    if "serve" in words:
+        i = words.index("serve")
+        s.port, s.files = number(words[i + 1]) if len(words) > i + 1 else None, words[i + 2:]
+        for a, b in zip(words[:i], words[1:i]):
+            if a == "-M":
+                s.files.append(b)
+            if a == "-k":
+                s.kept = b
+    return s
+
+
+# ---- the machine ----
+
+def run(words, timeout=60, **kw):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("Q4ASM_")}
+    try:
+        return subprocess.run(words, capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout, **kw)
+    except OSError as e:
+        return subprocess.CompletedProcess(words, 127, b"", str(e).encode())
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(words, 124, b"", f"no end after {timeout:.0f} s".encode())
+
+
+def said(result):
+    return (result.stderr or result.stdout).decode(errors="replace").strip()[-600:]
+
+
+def systemctl(*words, timeout=60):
+    return run(["systemctl", "--user", *words], timeout)
+
+
+def unit_state(unit_path=None):
+    """What systemd says of the unit, or None without a user manager.  With the path of the
+    unit also the drop-in files beside it that systemd has not loaded yet: the installer's
+    own daemon-reload would bring them in."""
+    names = ("LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,Result,FragmentPath,"
+             "DropInPaths,ControlGroup")
+    got = systemctl("show", UNIT, "-p", names)
+    if got.returncode != 0:
+        return None
+    s = dict(line.split("=", 1) for line in got.stdout.decode(errors="replace").splitlines() if "=" in line)
+    u = SimpleNamespace(active=s.get("ActiveState", ""), sub=s.get("SubState", ""), pid=number(s.get("MainPID"), 0),
+                        restarts=number(s.get("NRestarts"), 0), result=s.get("Result", ""),
+                        path=s.get("FragmentPath", ""), masked=s.get("LoadState", "") == "masked",
+                        enabled=s.get("UnitFileState", "") == "enabled",
+                        group=s.get("ControlGroup", ""))
+    try:
+        dropins = shlex.split(s.get("DropInPaths", ""))
+    except ValueError:
+        dropins = s.get("DropInPaths", "").split()
+    folder = f"{unit_path}.d"
+    if unit_path and os.path.isdir(folder):
+        dropins += [p for p in (os.path.join(folder, n) for n in sorted(os.listdir(folder)))
+                    if p.endswith(".conf") and p not in dropins]
+    dropins = [p for p in dropins if os.path.exists(p)]     # (or moved away, and still loaded)
+    u.replacing = [p for p in dropins if re.search(r"^\s*ExecStart\s*=", read(p), re.M)]
+    u.dropins = [p for p in dropins if p not in u.replacing]
+    u.running = u.pid > 0
+    u.words = read(f"{PROC}/{u.pid}/cmdline").split("\0")[:-1] if u.running else []
+    return u
+
+
+def meminfo():
+    return {k: int(v) * 1024 for k, v in re.findall(r"^(\w+):\s+(\d+) kB", read(PROC + "/meminfo"), re.M)}
+
+
+def unit_memory(u):
+    """Private memory of the unit, which it gives back when it stops.  Not MemoryCurrent:
+    that counts page cache, which MemAvailable counts already."""
+    if not u or not u.running:
+        return 0
+    m = re.search(r"^anon (\d+)", read(f"{SYS}/fs/cgroup{u.group}/memory.stat"), re.M) if u.group else None
+    if m:
+        return int(m.group(1))
+    m = re.search(r"^RssAnon:\s+(\d+) kB", read(f"{PROC}/{u.pid}/status"), re.M)
+    return int(m.group(1)) * 1024 if m else 0
+
+
+def group_limit():
+    """The lowest memory limit of the control groups a user service lies in, or None."""
+    uid = os.getuid()
+    path, limits = f"{SYS}/fs/cgroup", []
+    for part in ("user.slice", f"user-{uid}.slice", f"user@{uid}.service", "app.slice"):
+        path += "/" + part
+        limits.append(number(read(path + "/memory.max")))
+    return min((n for n in limits if n is not None), default=None)
+
+
+def other_engines(own):
+    """Processes named q4asm that are not the main process of our unit."""
+    found = []
+    for pid in sorted(filter(str.isdigit, os.listdir(PROC)), key=int):
+        if int(pid) != own and read(f"{PROC}/{pid}/comm").strip() == "q4asm":
+            uid = re.search(r"^Uid:\s+(\d+)", read(f"{PROC}/{pid}/status"), re.M)
+            found.append(f"process {pid}" + (f" of user {uid.group(1)}" if uid else ""))
+    return found
+
+
+def port_free(port):
+    """Binds as the engine does, with SO_REUSEADDR: a port with connections in TIME_WAIT
+    is free.  -> None, or why not."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError as e:
+            return e.strerror
+    return None
+
+
+def slow_disk(path):
+    """Why a row read from the file at path is slow, or None; and the filesystem."""
+    kind, device = mount_of(os.path.realpath(path), read(PROC + "/self/mountinfo"))
+    if kind in SLOW:
+        return kind, SLOW[kind]
+    if kind in REMOTE:
+        return kind, "a filesystem over the network"
+    where = os.path.realpath(f"{SYS}/dev/block/{device}")
+    for d in (where, os.path.dirname(where)):
+        if read(d + "/queue/rotational").strip() == "1":
+            return kind, "a rotating disk"
+    return kind, None
+
+
+def split_files(paths):
+    """One file of a split model stands for all of them, unless others of it are named."""
+    found = []
+    for path in paths:
+        m = re.fullmatch(r"(.*-)(\d{5})-of-(\d{5})\.gguf", path, re.S)
+        parts = [f"{m.group(1)}{i:05d}-of-{m.group(3)}.gguf" for i in range(1, int(m.group(3)) + 1)] if m else []
+        found += parts if path in parts and not set(parts) & (set(paths) - {path}) else [path]
+    return found
+
+
+# ---- the plan ----
+
+def stat_of(path, what):
+    try:
+        s = os.stat(path)
+    except OSError as e:
+        raise Stop(REFUSED, f"{what}: {path}: {e.strerror}")
+    if not os.path.isfile(path) or not os.access(path, os.R_OK):
+        raise Stop(REFUSED, f"{what}: {path} is not a file that can be read")
+    return s
+
+
+def listed(binary, paths, what):
+    got = run([binary, "list", *paths], 300)
+    if got.returncode != 0:
+        raise Stop(REFUSED, f"{what}: `q4asm list` refuses it: {said(got)}")
+    return parse_list(got.stdout.decode(errors="replace"))
+
+
+def make_plan(o):
+    """Everything `plan` prints and `apply` does.  Starts `q4asm env`, `list`, `test-exp`
+    and the usage text, `systemctl show` and `loginctl show-user`; writes nothing."""
+    p = SimpleNamespace(choices=[], warnings=[], hints=[], refusals=[], facts=[])
+    fact = lambda name, text: p.facts.append((name, text))
+    choice = lambda name, value, why: p.choices.append((name, value, why))
+
+    # The engine: what it is, what it finds, what options it has.
+    stat_of(o.binary, "the binary")
+    got = run([o.binary, "env"])
+    env = parse_env(got.stdout.decode(errors="replace")) if got.returncode == 0 else None
+    if not env:
+        first = (said(got).splitlines() or ["no output"])[0]
+        raise Stop(REFUSED, f"{o.binary}: `q4asm env` does not tell the machine: {first}",
+                   "A build from before 2026-12-24 has no such command and cannot be installed with this program.")
+    usage = run([o.binary]).stderr.decode(errors="replace")
+    has_c = re.search(r"(?<![\w-])-c(?![\w-])", usage) is not None
+    p.binary = read_bytes(o.binary)
+    ids = read_bytes(o.draft_ids) if o.draft_ids else None
+    if o.draft_ids and ids is None:
+        raise Stop(REFUSED, f"the draft list: {o.draft_ids}: no such file")
+    p.ids = ids
+
+    # The model.
+    o.model = split_files([os.path.abspath(m) for m in o.model])
+    stats = [stat_of(m, "the model") for m in o.model]
+    tensors = listed(o.binary, o.model, "the model")
+    draft = []
+    if o.draft_block:
+        stats.append(stat_of(o.draft_block, "the draft block"))
+        draft = listed(o.binary, [o.draft_block], "the draft block")
+    w = weigh(tensors, draft)
+    adapters = [(stat_of(path, "the adapter"), path, scale) for path, scale in o.adapters]
+    ident = identity([(s.st_size, int(s.st_mtime_ns // 10 ** 9)) for s in stats],
+                     [(s.st_size, int(s.st_mtime_ns // 10 ** 9), scale) for s, _, scale in adapters])
+    model_bytes = sum(s.st_size for s in stats) + sum(s.st_size for s, _, _ in adapters)
+    w.adapters = sum(s.st_size for s, _, _ in adapters)
+
+    # The service as it is.
+    u = p.unit = unit_state(o.unit_path)
+    p.old = read_bytes(o.unit_path)
+    if not u:
+        p.refusals.append("no systemd user manager answers `systemctl --user show` (over ssh or su: a login of the "
+                          "account itself, with XDG_RUNTIME_DIR set)")
+        u = SimpleNamespace(running=False, pid=0, replacing=[], dropins=[], words=[], path="", active="", enabled=False,
+                            masked=False)
+        p.unit = u
+    old = served(u.words)
+    if u.replacing:
+        p.refusals.append("files beside the unit replace its command line, so a new unit would change nothing: "
+                          + ", ".join(u.replacing) + ". Move them away first; the installer does not touch them")
+    if u.dropins:
+        p.warnings.append("files beside the unit add to it and stay: " + ", ".join(u.dropins))
+    if u.masked:
+        p.refusals.append(f"the unit is masked: `systemctl --user unmask {UNIT}` first, if it is to run")
+    elif os.path.islink(o.unit_path):
+        p.warnings.append(f"{o.unit_path} is a link to {os.path.realpath(o.unit_path)}: a file takes its place, and "
+                          "`rollback` brings the text back, not the link")
+    if u.path and u.path != o.unit_path and not u.masked:
+        p.warnings.append(f"the unit in use is {u.path}; {o.unit_path} takes its place")
+    others = other_engines(u.pid)
+    if others:
+        p.refusals.append("another q4asm runs (" + ", ".join(others) + "): two at once do not fit, and the "
+                          "installer stops none that is not its own")
+    if not (u.running and old.port == o.port):
+        busy = port_free(o.port)
+        if busy:
+            p.refusals.append(f"port {o.port} of 127.0.0.1 cannot be taken: {busy}. The engine would find that out "
+                              "only after it has loaded the weights (--port names another)")
+
+    # Memory.
+    m = meminfo()
+    ram, own = m.get("MemTotal", 0), unit_memory(u)
+    available = m.get("MemAvailable", 0) + own
+    limit = group_limit()
+    capped = limit is not None and limit < available
+    if capped:
+        available = limit
+    fact("processor", f"{env.processor}; kernels {env.kernels}")
+    fact("cpus", f"{env.threads} threads, " + (f"{env.nodes} memory node" + "s" * (env.nodes > 1) if env.pinned
+                                               else "not pinned"))
+    text = f"{gib(ram)}, of which {gib(m.get('MemAvailable', 0))} are available now"
+    if own:
+        text += f", and {gib(own)} that the installed service holds and gives back"
+    if capped:
+        text += f"; the control group allows {gib(limit)}"
+    else:
+        text += f"; others use {gib(max(0, ram - available))}"
+    fact("memory", f"{text}. To be had: {gib(available)}")
+    arc = re.search(r"^size\s+\d+\s+(\d+)", read(PROC + "/spl/kstat/zfs/arcstats"), re.M)
+    if arc:
+        fact("ZFS cache", f"{gib(int(arc.group(1)))}, not counted as available though it gives way")
+    swap = m.get("SwapTotal", 0) - m.get("SwapFree", 0)
+    if swap > 0:
+        p.warnings.append(f"{gib(swap)} of swap are in use: memory was short before, or idle programs lie there")
+
+    # Where the state goes, then the choices that depend on memory and disk.
+    p.kept_path = None if o.no_keep else o.kept_file or os.path.join(o.state_dir, f"kept-{ident:016x}.bin")
+    if p.kept_path and len(os.fsencode(p.kept_path)) > 999:
+        p.refusals.append(f"the path of -k has more than 999 bytes, which the engine does not write to: {p.kept_path}")
+    p.requests = o.save_requests
+    if p.requests and len(os.fsencode(p.requests)) > 400:
+        p.refusals.append(f"the path of -L has more than 400 bytes: the engine would save nothing and not say so")
+    present = os.path.getsize(p.kept_path) if p.kept_path and os.path.isfile(p.kept_path) else 0
+    # The new file is written in full beside the old one, which is there already.
+    o.disk = free_bytes(os.path.dirname(p.kept_path)) + present if p.kept_path else 0
+    if o.conversations and not has_c and o.conversations != KEPT_DEFAULT:
+        p.refusals.append("--conversations: this binary has no option -c, it keeps up to 4")
+    c = p.memory = choose_memory(ram, available, w, o, env, has_c)
+    if c.refuse:
+        (p.warnings if o.force_memory else p.refusals).append(c.refuse)
+    p.warnings += c.warnings
+    if env.ram and abs(env.ram - ram) > ram // 50:
+        p.warnings.append(f"the engine finds {gib(env.ram)} of memory, /proc/meminfo {gib(ram)}")
+
+    size = sum(s.st_size for s in stats[:len(o.model)])
+    fact("model", f"{len(o.model)} file" + "s" * (len(o.model) > 1) + f", {gb(size)}: " + ", ".join(o.model))
+    fact("weights", f"{gib(w.all)} beside the tables, {gib(w.experts)} of them experts; lookup tables {gib(w.tables)}")
+    fact("copy", (f"every matrix, {gib(w.all)}, in private memory" if c.copied else
+                  f"{gib(w.all - w.experts)} in private memory, the experts stay in the mapped file") +
+         " (computed by the engine's rule: memory of 1.5 times the weights and a use for the copy)")
+    fact("memory need", f"{gib(c.need)}: weights {gib(w.all)}" + (f", tables {gib(w.tables)}" if c.tables else "") +
+         (f", adapters {gib(w.adapters)}" if adapters else "") +
+         f", conversations {gib(work(o.context, c.kept, not o.no_keep))} (two that run and {c.kept} kept, "
+         f"{o.context:,} tokens each), reserve {gib(o.reserve)}")
+
+    # The options, in one order.
+    release = "@RELEASE@"                       # its name is a hash over all of this
+    words = []
+    if o.threads:
+        words += ["-t", str(o.threads)]
+        choice("-t", o.threads, "as asked")
+    else:
+        choice("-t", "not set", f"the engine finds the cores: {env.threads} threads")
+    if not env.pinned or len(set(env.groups)) > 1:
+        what = ("threads are not pinned" if not env.pinned else
+                "the two groups of cpus differ in size (" + " and ".join(map(str, env.groups)) +
+                ") and each gets half of the threads")
+        p.warnings.append(what + ": give --threads if the number does not suit. `q4asm env` was read with the cpus "
+                          "this program may use; the service may have others")
+    spec, why = o.spec, "as asked"
+    if not spec:
+        if o.draft_block and ids is not None and env.kernels == "avx":
+            spec, why = "gain", "-M and -F are set and the kernels are avx: what it was measured with (D84)"
+        else:
+            why = "the engine's default; -s gain is taken only with -M and -F on the avx kernels, where it was measured"
+    if spec in ("code", "hermes"):
+        why += "; its table of confidence was fitted to one adapter"
+        if spec == "hermes":
+            why += ", and a chat request with reasoning_effort \"none\" and no temperature is answered greedily"
+        if not adapters:
+            why += "; without an adapter it drafts as -s gain does"
+    if spec:
+        words += ["-s", spec]
+    choice("-s", spec or "not set", why)
+    if has_c:
+        words += ["-c", str(c.kept)]
+        choice("-c", c.kept, c.why_kept)
+    else:
+        choice("kept", c.kept, c.why_kept)
+    if p.kept_path:
+        words += ["-k", p.kept_path, "-K", str(o.idle_seconds)]
+        choice("-k", p.kept_path, "as asked" if o.kept_file else "one file for each set of model, -M and adapter "
+               "files: the engine reads a file only with the files it was written with")
+        choice("-K", o.idle_seconds, "written after so many idle seconds too, for a server that is killed")
+    else:
+        choice("-k", "off", "as asked: a restart forgets the conversations")
+    if o.draft_block:
+        words += ["-M", o.draft_block]
+    choice("-M", o.draft_block or "not set", "as asked" if o.draft_block else "no --draft-block given: the model's own")
+    if ids is not None:
+        words += ["-F", release + "/draft-ids.txt"]
+    choice("-F", o.draft_ids or "off", "copied beside the binary" if ids is not None else "as asked")
+    if p.requests:
+        words += ["-L", p.requests]
+        try:
+            sizes = [e.stat().st_size for e in os.scandir(p.requests) if re.fullmatch(r"\d+\.(json|ids)", e.name)]
+        except OSError:
+            sizes = []
+        choice("-L", p.requests, f"as asked: every request is saved and nothing deletes them ({len(sizes):,} files, "
+               f"{gb(sum(sizes))} there now)")
+    else:
+        choice("-L", "off", "no request is saved (--save-requests turns it on)")
+    if c.tables:
+        words += ["-P"]
+    choice("-P", "yes" if c.tables else "no", c.why_tables)
+    if not c.tables:
+        for path in o.model:
+            kind, slow = slow_disk(path)
+            if slow:
+                p.warnings.append(f"{path} lies on {kind} ({slow}) and the tables stay in it: text not seen before "
+                                  "waits for the disk. More free memory, or a copy of the model on another disk, helps")
+                break
+    for _, path, scale in adapters:
+        words += ["--lora", path] if scale == 1.0 else ["--lora-scaled", path, repr(scale)]
+        choice("adapter", path, f"as asked, scale {scale:g}")
+    if len(adapters) > 8:
+        p.refusals.append("more than eight adapters")
+    if o.experts_in_file:
+        choice("Q4ASM_MEM", "file", "as asked: the experts stay in the mapped file")
+    if p.kept_path or p.requests:
+        choice("UMask", "0077", "these files hold the text of conversations")
+
+    # Times.
+    file_now, file_full = kept_bytes(o.context, c.kept), kept_bytes(MAX_CONTEXT, c.kept)
+    to_read = model_bytes + (file_full if p.kept_path else 0)
+    o.limit = o.start_timeout or max(300, math.ceil(120 + to_read / READ_RATE))
+    stop = max(300, math.ceil(file_full / WRITE_RATE / 60) * 60) if p.kept_path else 90
+    choice("TimeoutStopSec", stop, f"up to {gb(file_full)} of conversations are written at the end, at "
+           f"{WRITE_RATE // 10**6} MB/s (a guess), at least 300 s" if p.kept_path else "nothing is written at the end")
+    choice("TimeoutStartSec", o.limit, "as asked" if o.start_timeout else
+           f"120 s and what is read before the port opens at {READ_RATE // 10**6} MB/s (a guess), at least 300 s. "
+           "The installer waits so long; systemd counts a unit of this kind as started at once")
+
+    # The disk and the files of kept conversations.
+    if p.kept_path:
+        one, all_ = kept_bytes(o.context, 0), file_now
+        text = (f"{gb(o.disk)} free at {os.path.dirname(p.kept_path)}"
+                + (f" with the {gb(present)} of the file there" if present else "")
+                + f"; the file is written in full beside the old one: twice {gb(all_)} with {c.kept + 1} conversations "
+                f"of {o.context:,} tokens")
+        fact("disk", text)
+        if o.disk < 2 * one:
+            p.refusals.append(f"not enough disk space for -k: {text}, and not even one ({gb(one)} twice) fits "
+                              "(--state-dir, --no-keep)")
+        elif o.disk < 2 * all_:
+            p.warnings.append(f"disk space is short: {text}. When it runs out the file is not written")
+        head = kept_header(ident)
+
+        def fits(path):
+            try:
+                with open(path, "rb") as f:
+                    return f.read(56) == head
+            except OSError:
+                return False
+        if present:
+            p.hints.append(f"{p.kept_path} ({gb(present)}) " + (
+                "will be read at the next start: its header is of these files" if fits(p.kept_path) else
+                "will not be read: its header is of other files or another build. The next writing replaces it"))
+        elif old.kept and old.kept != p.kept_path and fits(old.kept):
+            p.hints.append(f"the running service keeps its conversations in {old.kept}, written with the same files: "
+                           "--kept-file with that path goes on with them")
+        folder = os.path.dirname(p.kept_path)
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            path = os.path.join(folder, name)
+            if re.fullmatch(r"kept.*\.bin(\.tmp)?", name) and path != p.kept_path and os.path.isfile(path):
+                s = os.stat(path)
+                days = max(0, time.time() - s.st_mtime) / 86400
+                p.warnings.append(f"{path} ({gb(s.st_size)}, {days:.0f} days old) is not used by this plan. "
+                                  "The installer never deletes such files")
+    if w.bf16:
+        p.hints.append(f"{w.bf16} BF16 matrices ({gb(w.bf16_bytes)}) have rows of a multiple of 256: converted to Q8_0 "
+                       "with tools/q8_convert.py they go through the integer kernel. Measured on one AVX server: "
+                       "prompts 18 to 20% faster, generation 12 to 22%. Nothing does that by itself"
+                       + ("" if os.path.exists(os.path.join(HERE, "tools", "q8_convert.py")) else
+                          " (this copy of the repository does not have the tool)"))
+    user = pwd.getpwuid(os.getuid()).pw_name
+    linger = run(["loginctl", "show-user", user, "-p", "Linger", "--value"])
+    if linger.stdout.strip() != b"yes":
+        p.warnings.append("linger is " + ("off" if linger.returncode == 0 else "not known") + ": without it the "
+                          f"service ends when {user} logs out and does not start with the machine. "
+                          f"`loginctl enable-linger {user}` turns it on")
+
+    # The line, tried on the engine itself with a command that needs no model.
+    got = run([o.binary, *words, "test-exp"])
+    if got.returncode != 0 or len(got.stdout) != EXP_BYTES:
+        p.refusals.append("the engine does not take the options " + " ".join(words) + ": " +
+                          (said(got).splitlines() or ["no message"])[0])
+
+    # The unit and its release, named by a hash of the binary, the list and the unit.
+    if "$" in o.install_dir:
+        raise Stop(REFUSED, "systemd takes no $ in the path of a program: --install-dir")
+    text = unit_text(o, stop, [release + "/q4asm", *words, "serve", str(o.port), *o.model])
+    h = hashlib.sha256()
+    for part in (p.binary, ids if ids is not None else b"-", text.encode()):
+        h.update(hashlib.sha256(part).digest())
+    p.name = h.hexdigest()[:16]
+    p.release = os.path.join(o.install_dir, "releases", p.name)
+    p.text = unit_text(o, stop, [p.release + "/q4asm", *(w.replace(release, p.release) if w.startswith(release) else w
+                                                        for w in words), "serve", str(o.port), *o.model])
+    p.options = words
+    return p
+
+
+def unit_text(o, stop, words):
+    env = "Environment=Q4ASM_MEM=file\n" if o.experts_in_file else ""
+    return f"""{OURS.decode()}, which shows with `plan` why each option is there.
+# Change it by running the installer again; `deploy/install rollback` goes back.
+[Unit]
+Description=q4asm: Qwen4-35B-A3B inference server in assembly (127.0.0.1:{o.port}, OpenAI chat API)
+# A server that ends four times in ten minutes stays down (`systemctl --user reset-failed q4asm`).
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+{env}ExecStart={" ".join(map(quote, words))}
+UMask=0077
+TimeoutStartSec={o.limit}
+TimeoutStopSec={stop}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def difference(old, new, path):
+    old = (old or b"").decode(errors="replace").splitlines()
+    new = new.decode(errors="replace").splitlines()
+    return list(difflib.unified_diff(old, new, path + " (now)", path + " (new)", "", "", 1, ""))
+
+
+def show_plan(o, p):
+    def rows(title, items):
+        print(title)
+        for item in items:
+            print("  " + item)
+        print()
+    rows("Found", [f"{k:12} {v}" for k, v in p.facts])
+    rows("Chosen", [f"{k:16} {v}\n{'':19}{why}" for k, v, why in p.choices])
+    if p.hints:
+        rows("To know", p.hints)
+    if p.warnings:
+        rows("Warnings", p.warnings)
+    rows(f"Unit {o.unit_path}", p.text.splitlines())
+    changes = []
+    if not os.path.isdir(p.release):
+        changes.append(f"new: {p.release}/ (q4asm, {'draft-ids.txt, ' if p.ids is not None else ''}{UNIT})")
+    for d in filter(None, (p.kept_path and os.path.dirname(p.kept_path), p.requests)):
+        if not os.path.isdir(d):
+            changes.append(f"new: {d}/ (mode 0700)")
+    if p.old == p.text.encode():
+        changes.append("the unit stays as it is")
+    elif p.old is None:
+        changes.append(f"new: {o.unit_path}")
+    else:
+        changes.append(f"the unit is replaced; the one of now goes to {previous(o)}, for `rollback`, and a copy that "
+                       f"stays to {copy_of(o, p.old)}")
+        changes += difference(p.old, p.text.encode(), UNIT)
+    if not p.unit.running:
+        changes.append("the service is not running: it is enabled and started")
+    else:
+        changes.append("the service runs: it is stopped and started again only with --restart, which ends its requests")
+    rows("What would change", changes)
+    if p.refusals:
+        rows("`apply` would refuse", p.refusals)
+    print(f"Release {p.name}. `apply` with the same options does this; --expect {p.name} makes it stop if the plan "
+          "has changed since.")
+
+
+# ---- changes ----
+
+def say(text):
+    """Prints while the unit is being changed: a reader that has gone (`| head`, a terminal
+    that was closed) must not look like a service that failed."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        no_output()
+
+
+def no_output():
+    """What is still to be printed goes nowhere, also what Python writes when it ends."""
+    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def put(path, data, mode=0o644):
+    """Writes a file whole: beside its place, then one rename."""
+    tmp = f"{path}.new-{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    sync_dir(os.path.dirname(path))
+
+
+def previous(o):
+    return os.path.join(o.install_dir, "previous", UNIT)
+
+
+def copy_of(o, data):
+    return os.path.join(o.install_dir, "previous", hashlib.sha256(data).hexdigest()[:16] + ".service")
+
+
+def keep(o, *units):
+    """A copy of each unit that is about to be replaced or moved, under a name of its own:
+    `previous` holds one unit only, and one written by hand is nowhere else."""
+    os.makedirs(os.path.dirname(previous(o)), exist_ok=True)
+    for data in units:
+        if data is not None and read_bytes(copy_of(o, data)) != data:
+            put(copy_of(o, data), data, 0o600)
+
+
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o644
+
+
+def lock(o):
+    os.makedirs(o.install_dir, exist_ok=True)
+    f = open(os.path.join(o.install_dir, ".lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise Stop(REFUSED, "another run of the installer is at work")
+    return f
+
+
+def validate(o, p):
+    """The engine loads the files without the weights and renders a request: that checks
+    the metadata, the shapes, the block of -M, the adapters and the ids of -F."""
+    words = ["-t", "1"] + (["-M", o.draft_block] if o.draft_block else [])
+    if p.ids is not None:
+        words += ["-F", o.draft_ids]
+    for path, scale in o.adapters:
+        words += ["--lora-scaled", path, repr(scale)]
+    with tempfile.TemporaryDirectory() as tmp:
+        request = os.path.join(tmp, "request.json")
+        with open(request, "w") as f:
+            f.write('{"messages":[{"role":"user","content":"installcheck"}]}')
+        got = run([o.binary, *words, "render", request, *o.model], o.limit)
+    if got.returncode != 0 or b"installcheck" not in got.stdout:
+        raise Stop(INVALID, f"the engine does not take these files (status {got.returncode}): {said(got)}",
+                   "Nothing was changed.")
+
+
+def write_release(p):
+    """releases/<hash>/, written under another name and renamed when it is whole."""
+    files = {"q4asm": (p.binary, 0o755), UNIT: (p.text.encode(), 0o644)}
+    if p.ids is not None:
+        files["draft-ids.txt"] = (p.ids, 0o644)
+    if os.path.isdir(p.release):
+        for name, (data, _) in files.items():
+            if read_bytes(os.path.join(p.release, name)) != data:
+                raise Stop(REFUSED, f"{p.release}/{name} is not what was installed there: move the directory away")
+        return
+    parent = os.path.dirname(p.release)
+    os.makedirs(parent, exist_ok=True)
+    for name in os.listdir(parent):             # what an interrupted run left (we hold the lock)
+        if name.startswith(".new-"):
+            shutil.rmtree(os.path.join(parent, name))
+    tmp = os.path.join(parent, ".new-" + p.name)
+    os.mkdir(tmp, 0o755)
+    try:
+        for name, (data, mode) in files.items():
+            put(os.path.join(tmp, name), data, mode)
+        os.rename(tmp, p.release)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    sync_dir(parent)
+
+
+def ask(port, route):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        c.request("GET", route)
+        r = c.getresponse()
+        return r.read(65536).decode(errors="replace") if r.status == 200 else ""
+    except (OSError, http.client.HTTPException):
+        return ""
+    finally:
+        c.close()
+
+
+def wait_ready(program, port, limit, before):
+    """Follows a start.  -> ("ok" | "failed" | "waiting", text).  The engine opens its port
+    after the weights, the tables, a first pass and the kept conversations: an answer
+    shows that all of it is done.  program: what the process must be, or None."""
+    start, first, told = time.monotonic(), 0, 0.0
+    while True:
+        u, passed = unit_state(), time.monotonic() - start
+        if u:
+            if (u.restarts > before or u.active in ("failed", "inactive") or u.sub.startswith("auto-restart")
+                    or first and u.pid != first):
+                return "failed", (f"the process ended within {passed:.0f} s of its start ({u.restarts} restarts, "
+                                  f"state {u.active}/{u.sub}, result {u.result})")
+            if u.pid and not first:
+                first = u.pid
+                say(f"  process {first} started; it loads the weights (up to {limit} s)")
+            if first and '"ok"' in ask(port, "/health"):
+                if "qwen4-35b-a3b" not in ask(port, "/v1/models"):
+                    return "failed", f"port {port} answers and is not a q4asm server: /v1/models names another model"
+                try:
+                    exe = os.readlink(f"{PROC}/{first}/exe")
+                except OSError as e:
+                    exe = e.strerror
+                if program and exe != os.path.realpath(program):
+                    return "failed", f"process {first} is {exe}, not {program}"
+                return "ok", f"the server answers on port {port} after {passed:.0f} s"
+        if passed > limit:
+            return "waiting", (f"no answer on port {port} after {passed:.0f} s, and "
+                               + (f"process {first} still runs" if first else "systemd names no process"))
+        if passed - told >= 30:
+            told = passed
+            say(f"  {passed:.0f} s: still loading, {gib(unit_memory(u))} of private memory")
+        time.sleep(0.5)
+
+
+def journal(since):
+    got = run(["journalctl", "--user", "-u", UNIT, "--since", f"@{int(since)}", "-n", "20", "--no-pager", "-o", "cat"])
+    return ["  | " + line for line in got.stdout.decode(errors="replace").splitlines()]
+
+
+def stop_seconds(*units):
+    """The longest time the units allow a stop, 300 s at least and an hour at most."""
+    longest = 300
+    for unit in units:
+        for value in re.findall(r"^\s*Timeout(?:Stop)?Sec\s*=(.*)$", (unit or b"").decode(errors="replace"), re.M):
+            spans = re.findall(r"(\d+)(?!\d)\s*(h|min|m(?!s)|s|(?![a-z]))", value)
+            longest = max(longest, 3600 if "infinity" in value else
+                          sum(int(n) * {"h": 3600, "min": 60, "m": 60}.get(span, 1) for n, span in spans))
+    return min(longest, 3600)
+
+
+def start_unit(data, limit, stop_limit):
+    """Loads the unit that lies in place, starts it anew and follows it."""
+    for words in (("daemon-reload",), ("enable", UNIT)):
+        got = systemctl(*words)
+        if got.returncode != 0:
+            return "failed", f"systemctl --user {' '.join(words)}: {said(got)}"
+    # The starts of a service that failed count against its limit, whoever makes them.
+    systemctl("reset-failed", UNIT)
+    before = getattr(unit_state(), "restarts", 0)
+    got = systemctl("restart", UNIT, timeout=stop_limit + 60)
+    if got.returncode != 0:
+        return "failed", f"systemctl --user restart {UNIT}: {said(got)}"
+    words = exec_words(data.decode(errors="replace"))
+    port = served(words).port
+    if not port:
+        return "waiting", "the unit has no `serve <port>`: started, not checked"
+    # A unit written by hand may start the engine through another program, or name it with
+    # one of systemd's %: only for the installer's own the program is known.
+    return wait_ready(words[0] if data.startswith(OURS) else None, port, limit, before)
+
+
+def switch(o, new, limit, stop_limit, new_mode=0o644):
+    """Puts the unit `new` in place and starts it; on failure what was there comes back."""
+    old, was = read_bytes(o.unit_path), unit_state()
+    os.makedirs(os.path.dirname(o.unit_path), exist_ok=True)
+    earlier, mode = read_bytes(previous(o)), mode_of(o.unit_path)
+    earlier_mode = mode_of(previous(o))
+    keep(o, old, earlier)
+    if old is not None and old != new:
+        put(previous(o), old, mode)
+    since = time.time()
+    try:
+        o.touched = True
+        put(o.unit_path, new, new_mode)
+        state, text = start_unit(new, limit, stop_limit)
+    except KeyboardInterrupt:
+        raise Stop(WAITING, "interrupted; the new unit is in place. `deploy/install status` shows the service, "
+                            "`deploy/install rollback --restart` goes back")
+    except OSError as e:
+        state, text = "failed", str(e)
+    if state != "failed":
+        say("\n".join([text] + journal(since)))
+        u = unit_state()
+        if u:
+            say(f"memory: {gib(unit_memory(u))} private now")
+        if state == "waiting":
+            raise Stop(WAITING, "The new unit stays: the process may still be loading. `deploy/install status` asks "
+                                "again, `deploy/install rollback --restart` goes back")
+        return
+    say("\n".join(["The new service failed: " + text] + journal(since)))
+
+    # Back.
+    try:
+        if old is None:
+            systemctl("disable", UNIT)
+            systemctl("stop", UNIT, timeout=stop_limit + 60)
+            if os.path.exists(o.unit_path):
+                os.remove(o.unit_path)
+            systemctl("daemon-reload")
+            systemctl("reset-failed", UNIT)
+            raise Stop(FAILED, "There was no unit before: the new one is removed, its release stays for a look")
+        put(o.unit_path, old, mode)
+        if earlier is not None:
+            put(previous(o), earlier, earlier_mode)
+        elif old != new:
+            os.remove(previous(o))
+        if was and was.running:
+            say("Back to the unit before")
+            state, text = start_unit(old, limit, stop_limit)
+            if not was.enabled:
+                systemctl("disable", UNIT)
+            say("  " + text)
+            if state == "failed":
+                raise Stop(BROKEN, "the unit before is in place again and did not start either: "
+                                   f"`journalctl --user -u {UNIT}`")
+        else:
+            systemctl("stop", UNIT, timeout=stop_limit + 60)
+            reload = systemctl("daemon-reload")
+            systemctl("reset-failed", UNIT)
+            if was and not was.enabled:
+                systemctl("disable", UNIT)
+            if reload.returncode != 0:
+                raise Stop(BROKEN, f"the unit before is in place again; systemctl --user daemon-reload: {said(reload)}")
+    except OSError as e:
+        raise Stop(BROKEN, f"the way back failed: {e}. The unit before is in {previous(o)}")
+    raise Stop(FAILED, "The unit before is back, byte for byte"
+               + (", and its service was started again" if was and was.running else "; the service did not run before"))
+
+
+def apply(o):
+    p = make_plan(o)
+    show_plan(o, p)
+    print()
+    if o.expect and o.expect != p.name:
+        raise Stop(REFUSED, f"the plan is {p.name} now, not {o.expect}: look at it again. Nothing was changed")
+    if p.refusals:
+        raise Stop(REFUSED, "refused, nothing was changed:", *p.refusals)
+    if p.old == p.text.encode() and p.unit.words[:1] == [p.release + "/q4asm"]:
+        print("This is installed and runs: nothing to do")
+        return
+    print("Asking the engine to read the files", flush=True)
+    validate(o, p)
+    need = len(p.binary) + len(p.ids or b"") + (1 << 20)
+    if free_bytes(p.release) < need:
+        raise Stop(REFUSED, f"no room for the release at {o.install_dir}")
+    held = lock(o)
+    # The machine may have changed while the engine read.
+    again = make_plan(o)
+    if again.refusals or again.name != p.name or again.old != p.old:
+        raise Stop(REFUSED, "the machine or a file has changed since the plan was made; run it again. The service and its "
+                            "unit were not touched",
+                   *again.refusals)
+    write_release(p)
+    print(f"Release {p.release} is written and checked")
+    if again.unit.running and not o.restart:
+        print("The service runs, so its unit is left alone. To stop it, start the new one and wait for it:\n  "
+              + shlex.join([os.path.abspath(sys.argv[0]), *o.argv, "--expect", p.name, "--restart"]))
+        return
+    for d in filter(None, (p.kept_path and os.path.dirname(p.kept_path), p.requests)):
+        if not os.path.isdir(d):
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            os.mkdir(d, 0o700)
+    switch(o, p.text.encode(), o.limit, stop_seconds(p.text.encode(), p.old))
+    held.close()
+    say("Installed. `deploy/install status` shows it, `deploy/install rollback --restart` goes back")
+
+
+def rollback(o):
+    if not os.path.exists(previous(o)):
+        raise Stop(REFUSED, f"there is no unit to go back to ({previous(o)})")
+    held = lock(o)
+    new, old = read_bytes(previous(o)), read_bytes(o.unit_path)
+    if new == old:
+        raise Stop(REFUSED, "the unit in place is the one before already")
+    u = unit_state(o.unit_path)
+    if not u:
+        raise Stop(REFUSED, "no systemd user manager answers")
+    if u.masked:
+        raise Stop(REFUSED, "the unit is masked")
+    if u.replacing:
+        raise Stop(REFUSED, "files beside the unit replace its command line: " + ", ".join(u.replacing))
+    others = other_engines(u.pid)
+    if others:
+        raise Stop(REFUSED, "another q4asm runs: " + ", ".join(others))
+    words = exec_words(new.decode(errors="replace"))
+    if not words or words[0].startswith("/") and "%" not in words[0] and not os.access(words[0], os.X_OK):
+        raise Stop(REFUSED, f"the unit before starts a program that is not there: {' '.join(words[:1])}")
+    s = served(words)
+    if s.port and not (u.running and served(u.words).port == s.port) and port_free(s.port):
+        raise Stop(REFUSED, f"port {s.port} is taken")
+    print("\n".join(difference(old, new, UNIT)))
+    new_mode = mode_of(previous(o))
+    if u.running and not o.restart:
+        mode = mode_of(o.unit_path)
+        keep(o, old, new)
+        o.touched = True
+        put(o.unit_path, new, new_mode)
+        if old is not None:
+            put(previous(o), old, mode)
+        got = systemctl("daemon-reload")
+        if got.returncode != 0:
+            raise Stop(BROKEN, f"the unit before is in place; systemctl --user daemon-reload: {said(got)}")
+        print("The unit before is in place. The service still runs as it was started; this ends that:\n"
+              f"  systemctl --user reset-failed {UNIT}; systemctl --user restart {UNIT}")
+        return
+    sizes = [os.path.getsize(f) for f in s.files + [s.kept] if f and os.path.isfile(f)]
+    limit = o.start_timeout or max(300, math.ceil(120 + sum(sizes) / READ_RATE))
+    switch(o, new, limit, stop_seconds(new, old), new_mode)
+    held.close()
+    say("The unit before is back. `rollback` once more returns to the other")
+
+
+def status(o):
+    u = unit_state(o.unit_path)
+    if not u:
+        raise Stop(FAILED, "no systemd user manager answers")
+    unit = read(o.unit_path)
+    words = u.words or exec_words(unit)
+    s = served(words)
+    print(f"unit      {o.unit_path if unit else 'not installed'}" + (", enabled" if u.enabled else ""))
+    for path in u.replacing:
+        print(f"          its command line is replaced by {path}")
+    more = f", process {u.pid}, {u.restarts} restarts by itself" if u.running else ""
+    print(f"state     {u.active}/{u.sub}{more}")
+    if words:
+        print("command   " + shlex.join(words))
+    if u.running:
+        text = f"memory    {gib(unit_memory(u))} private"
+        for name, word in (("memory.current", "with page cache now"), ("memory.peak", "at its peak")):
+            n = number(read(f"{SYS}/fs/cgroup{u.group}/{name}"))
+            text += f", {gib(n)} {word}" if n else ""
+        print(text)
+    if s.kept and os.path.isfile(s.kept):
+        k = os.stat(s.kept)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(k.st_mtime))
+        print(f"kept      {s.kept}, {gb(k.st_size)}, written {when}")
+    folder = os.path.join(o.install_dir, "releases")
+    names = sorted(n for n in os.listdir(folder) if not n.startswith(".")) if os.path.isdir(folder) else []
+    print("releases  " + (", ".join(names) or "none") + (f" in {folder}" if names else ""))
+    back = read_bytes(previous(o)) not in (None, read_bytes(o.unit_path))
+    print("rollback  " + ("possible" if back else "nothing to go back to"))
+    if not (u.running and s.port and '"ok"' in ask(s.port, "/health")):
+        raise Stop(FAILED, "health    no answer" + (f" on port {s.port}" if s.port else ""))
+    print(f"health    answers on port {s.port}")
+
+
+# ---- the command line ----
+
+def within(low, high):
+    def number_of(text):
+        if not re.fullmatch(r"\d{1,9}", text) or not low <= int(text) <= high:
+            raise argparse.ArgumentTypeError(f"a number from {low} to {high}")
+        return int(text)
+    return number_of
+
+
+class Adapter(argparse.Action):
+    def __call__(self, parser, space, values, option=None):
+        path, scale = (values, "1") if isinstance(values, str) else values
+        try:
+            number = struct.unpack("<f", struct.pack("<f", float(scale)))[0]
+        except (ValueError, OverflowError):
+            number = math.nan
+        if not math.isfinite(number):
+            parser.error(f"{option}: the scale must be a finite number")
+        space.adapters = space.adapters + [(os.path.abspath(path), float(scale))]
+
+
+def arguments(argv):
+    home = os.path.expanduser("~")
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state")
+    commands = ("plan", "apply", "status", "rollback")
+    a = argparse.ArgumentParser(prog="deploy/install", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    a.add_argument("command", nargs="?", choices=commands, default="plan")
+    a.add_argument("--model", nargs="+", metavar="FILE", help="the model; the first file of a split one is enough")
+    a.add_argument("--binary", default=os.path.join(HERE, "q4asm"),
+                   help="the program to install (q4asm of this tree)")
+    a.add_argument("--port", type=within(1, 65535), default=8189)
+    g = a.add_argument_group("choices the installer makes unless they are given")
+    g.add_argument("--tables", choices=("auto", "copy", "file"), default="auto", help="-P: the lookup tables in memory")
+    g.add_argument("--conversations", type=within(1, 16), metavar="N",
+                   help="-c: conversations kept beside those that run")
+    g.add_argument("--context", type=within(1024, MAX_CONTEXT), default=110000, metavar="N",
+                   help="tokens of a conversation the memory is reckoned with (110000)")
+    g.add_argument("--reserve", type=float, default=4, metavar="GIB", help="memory left to other programs (4)")
+    g.add_argument("--experts-in-file", action="store_true", help="Q4ASM_MEM=file: the experts stay in the mapped file")
+    g.add_argument("--threads", type=within(1, 48), metavar="N", help="-t")
+    g.add_argument("--spec", choices=("0", "1", "2", "3", "4", "auto", "gain", "code", "hermes"), help="-s")
+    g.add_argument("--start-timeout", type=within(1, 86400), metavar="S", help="how long to wait for the server")
+    g = a.add_argument_group("files")
+    g.add_argument("--draft-block", metavar="FILE", help="-M: a GGUF file with another draft block")
+    g.add_argument("--draft-ids", metavar="FILE", default=os.path.join(HERE, "data", "draft-ids.txt"),
+                   help="-F: the list of the draft head (data/draft-ids.txt)")
+    g.add_argument("--no-draft-ids", dest="draft_ids", action="store_const", const=None)
+    g.add_argument("--lora", action=Adapter, dest="adapters", metavar="FILE", default=[])
+    g.add_argument("--lora-scaled", action=Adapter, dest="adapters", nargs=2, metavar=("FILE", "SCALE"))
+    g.add_argument("--state-dir", default=os.path.join(state, "q4asm"), help="where the file of -k lies")
+    g.add_argument("--kept-file", metavar="FILE", help="-k: this file instead of one named after the model files")
+    g.add_argument("--no-keep", action="store_true", help="no -k: a restart forgets the conversations")
+    g.add_argument("--idle-seconds", type=within(0, 2147483), default=600, metavar="S", help="-K (600)")
+    g.add_argument("--save-requests", nargs="?", const="", metavar="DIR",
+                   help="-L: save every request (<state>/requests)")
+    g.add_argument("--install-dir", default=os.path.join(home, ".local", "lib", "q4asm"))
+    g = a.add_argument_group("apply and rollback")
+    g.add_argument("--restart", action="store_true", help="stop the service that runs and start the new one")
+    g.add_argument("--force-memory", action="store_true", help="install although memory does not suffice")
+    g.add_argument("--expect", metavar="RELEASE", help="stop unless the plan is still this one")
+    o = a.parse_args(argv)
+    if o.command in ("plan", "apply") and not o.model:
+        a.error("--model is needed")
+    if o.no_keep and o.kept_file:
+        a.error("--no-keep and --kept-file exclude each other")
+    if not 0 <= o.reserve < 1e6:
+        a.error("--reserve: a number of GiB")
+    o.argv, o.reserve = argv, int(o.reserve * GIB)
+    for name in ("binary", "draft_block", "draft_ids", "state_dir", "kept_file", "install_dir"):
+        if getattr(o, name):
+            setattr(o, name, os.path.abspath(getattr(o, name)))
+    if o.save_requests is not None:
+        o.save_requests = os.path.abspath(o.save_requests or os.path.join(o.state_dir, "requests"))
+    o.unit_path = os.path.join(config, "systemd", "user", UNIT)
+    return o
+
+
+def main(argv=None):
+    o = arguments(sys.argv[1:] if argv is None else argv)
+    o.touched = False                           # the unit's file has been, or is being, replaced
+    try:
+        if o.command == "plan":
+            p = make_plan(o)
+            show_plan(o, p)
+            return REFUSED if p.refusals else OK
+        {"apply": apply, "status": status, "rollback": rollback}[o.command](o)
+    except Stop as e:
+        sys.stdout.flush()
+        print("\n  ".join(("" if o.command == "status" else "deploy/install: ") + line if i == 0 else line
+                          for i, line in enumerate(e.lines)), file=sys.stderr)
+        return e.status
+    except (OSError, KeyboardInterrupt) as e:
+        if isinstance(e, BrokenPipeError):
+            no_output()
+        print(f"deploy/install: {str(e) or 'interrupted'}. " + (
+            "The unit was being changed: `deploy/install status` shows what is in place" if o.touched else
+            "The unit was not touched"), file=sys.stderr)
+        return BROKEN if o.touched else INVALID
+    return OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
