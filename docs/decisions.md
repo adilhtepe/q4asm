@@ -3565,6 +3565,8 @@ same length, and none of it moved, T-PLACE).
 
 **Cost.** The copy passes through the spare place of the kept conversations. Without `-k` that
 memory was never used before; now a copy takes it, about 22 KB a token, and it stays in use.
+Since [D93](#d93) a conversation that comes back while every place is taken takes it too, so
+`deploy/install` counts one conversation more than `-c` says, with `-k` or without.
 
 **Verified** with a stub in the place of the model (T-STUB): the answers byte for byte, with
 either request cut, with a short request during the wait and with every place taken. An
@@ -3603,8 +3605,14 @@ Tokens read, in millions:
 
 15% less with four places, by a model that leaves out the answers, restarts and requests at
 the same time; it compares rules and does not foretell a server. The last row is not built:
-it gains nothing with four places. More places gain less than the rule does, and the
-development server has no memory for them beside its model.
+it gains nothing with four places. With the rule in place, eight places instead of four gain
+less than the rule itself did, and the development server has no memory for them beside its
+model.
+
+**Cost.** A long prompt that gives way to a short request ([D91](#d91)) after its first 10 s
+has read less than 4,096 tokens, so it is the first to go when another conversation is kept
+before its next turn; it is then read from the start again. The answers stay right, and what
+is lost is below 4,096 tokens a time.
 
 **Verified** without the model (T-KEEP; a file written by the build before is read). **Not
 verified:** anything with the weights; the gain on a server.
@@ -3628,8 +3636,8 @@ nowhere else. It refuses while a drop-in file replaces the command line, because
 would then change nothing.
 
 Left out: uninstalling, and removing old files. `TimeoutStopSec` of the two units in the
-repository went from 120 to 300 s: five conversations of 111,000 tokens are 21 GB, for which
-120 s were computed to be just enough.
+repository went from 120 to 300 s: five conversations of 111,000 tokens are 19 GB, for which
+120 s were computed to be just enough, and five at the limit of 131,072 are 21 GB.
 
 **Verified** with stand-ins for systemd (T-INSTALL), and `plan` on the development server with
 its real model and service. **Not verified:** `apply` and `rollback` against a real systemd.

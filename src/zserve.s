@@ -464,7 +464,8 @@ sv_switch:
     mov ecx, offset N_PARK          # the caches, by way of the place that holds the current
     lea rax, [rip+park_mem]         # sequence while the file of -k is written (keep_write
     mov r12, [rax+rcx*8]            # fills it anew every time).  Without -k its memory is
-                                    # first used here: the caches of rbx positions, and kept
+                                    # used only here and by park_leave (zpark.s): the caches
+                                    # of rbx positions, and kept
     add r12, [rip+pk_ctx]
     call model_swap
     mov rdi, r12

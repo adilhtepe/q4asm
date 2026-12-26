@@ -158,7 +158,8 @@ make
 `plan` asks the binary what the machine has (`q4asm env`) and what the model holds
 (`q4asm list`) and prints every choice with its reason: whether the lookup tables fit into
 memory (`-P`), how many conversations are kept (`-c`), the file of `-k`, the two timeouts,
-the unit's text and what would change. Each choice has a flag (`deploy/install --help`). Of
+the unit's text and what would change. Most choices have a flag
+(`deploy/install --help`); the time for a stop follows from the size of the file of `-k`. Of
 a split model one file is enough, also behind a file of converted matrices. `-s gain` is
 chosen only with `--draft-block` and a draft list on the `avx` kernels, where it was
 measured; `-s code` and `-s hermes` only when they are named. Requests are not saved unless
@@ -166,8 +167,9 @@ measured; `-s code` and `-s hermes` only when they are named. Requests are not s
 
 `apply` does what `plan` shows. It refuses when another q4asm runs, when the port is taken,
 when a drop-in file replaces the unit's command line (also one that systemd has not loaded
-yet), when the unit is masked, and when memory (`--force-memory` overrides this) or disk
-space does not suffice. It has the engine read the files (`render`) before it touches the
+yet), when the unit is masked, when the weights and the work memory do not fit into memory
+(`--force-memory` overrides this), and when the disk cannot hold the file of even one
+conversation twice. When only the planned conversations do not fit it warns and goes on. It has the engine read the files (`render`) before it touches the
 unit, writes binary and draft list to `~/.local/lib/q4asm/releases/<hash>/`, keeps the unit
 before, and waits for the server. A server that ends, or is not the new one, is taken back
 by itself. One that is still loading when the time runs out is reported and left alone. A
@@ -413,9 +415,10 @@ disk or a journal that restarts does not end it.
   been idle that long after a request ([D30](decisions.md#d30)); then a server that was
   killed or crashed starts with the conversations of that moment. Without `-K` it
   starts with those of its last orderly end, without `-k` empty.
-  A copy from a request that is being read ([D92](decisions.md#d92)) goes through the memory
-  that `-k` uses to write the current conversation. Without `-k` that memory is first used
-  by such a copy, about 22 KB per copied token, and stays in use.
+  Beside the places of `-c` there is a spare one. `-k` writes the current conversation from
+  it, a copy from a request that is being read ([D92](decisions.md#d92)) goes through it,
+  and it takes a kept conversation that comes back while every place is taken. So without
+  `-k` too one conversation more than `-c` says can hold memory.
   The snapshot also stores up to 1,048,576 generated token IDs across requests
   for n-gram proposals. These IDs can reveal response content. Restrict access
   to the file and use separate servers for different trust domains. On startup

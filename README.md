@@ -4,9 +4,9 @@
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 29,900 lines of GNU
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 30,700 lines of GNU
 assembler (the port to AArch64 begun under `a64/` is 6,800 more), links to nothing, and
-builds into a static binary of 330 KB. On that server it
+builds into a static binary of 340 KB. On that server it
 generated text 1.4 to 2 times as fast as llama.cpp with the same model file when the two
 were measured back to back (2026-12-07), it has become faster since ([Results](#results)),
 and it produces text of the same quality.
@@ -220,7 +220,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 27 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
+| `src/` | The engine: 30 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
 | `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests; the benchmarks (`bench_requests.py`, `bench_long.py`, `bench_live.py`); `darwin_emu.s`, a stand-in for the macOS kernel |
 | `data/` | `draft-ids.txt`, the tokens the draft head covers first (`-F`), and the prompts it was made from |

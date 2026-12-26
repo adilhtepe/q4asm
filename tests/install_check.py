@@ -492,6 +492,7 @@ def choices(m):
         ("and less than that", 33, 30, Avx, O, True, (False, False, 1, False)),
         ("-P and the number as asked", 128, 64, Avx, options(tables="copy", conversations=2), True, (True, True, 2, False)),
         ("no -P as asked", 128, 120, Avx, options(tables="file", conversations=16), True, (True, False, 16, False)),
+        ("the spare place counts without -k too", 128, 64, Avx, options(no_keep=True), True, (True, False, 4, False)),
         ("shorter conversations", 64, 51, Vnni, options(context=30000), True, (False, False, 5, False)),
     ]
     for what, ram, available, machine, o, has_c, wanted in table:

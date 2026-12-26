@@ -192,10 +192,12 @@ def weigh(tensors, draft=()):
     return w
 
 
-def work(tokens, kept, file=True):
+def work(tokens, kept):
     """Memory beside the weights: two running conversations of so many tokens, the kept
-    ones, and with -k the copy of the current one made for the file."""
-    return WORK + 2 * CACHE * tokens + (kept + bool(file)) * (KEPT + KEPT_TOKEN * tokens)
+    ones, and the engine's spare place, which holds the copy made for the file of -k and is
+    used without -k too: when a kept conversation comes back while every place is taken
+    (park_leave), and for a copy between two requests (sv_switch)."""
+    return WORK + 2 * CACHE * tokens + (kept + 1) * (KEPT + KEPT_TOKEN * tokens)
 
 
 def kept_bytes(tokens, kept):
@@ -236,7 +238,7 @@ def choose_memory(ram, available, w, options, levels, has_c):
     def need(kept, tables, tokens=n):
         # The experts count in either form: where they stay in the file, every pass reads
         # them, and the page cache has to hold them.
-        return w.all + w.adapters + (w.tables if tables else 0) + work(tokens, kept, file) + options.reserve
+        return w.all + w.adapters + (w.tables if tables else 0) + work(tokens, kept) + options.reserve
     kept = options.conversations or KEPT_DEFAULT
     c.tables = options.tables == "copy" or options.tables == "auto" and need(kept, True) <= available
     total = f"{gib(need(kept, True))} with them for {kept} kept conversations, {gib(available)} to be had"
@@ -607,7 +609,7 @@ def make_plan(o):
          " (computed by the engine's rule: memory of 1.5 times the weights and a use for the copy)")
     fact("memory need", f"{gib(c.need)}: weights {gib(w.all)}" + (f", tables {gib(w.tables)}" if c.tables else "") +
          (f", adapters {gib(w.adapters)}" if adapters else "") +
-         f", conversations {gib(work(o.context, c.kept, not o.no_keep))} (two that run and {c.kept} kept, "
+         f", conversations {gib(work(o.context, c.kept))} (two that run and {c.kept} kept, "
          f"{o.context:,} tokens each), reserve {gib(o.reserve)}")
 
     # The options, in one order.

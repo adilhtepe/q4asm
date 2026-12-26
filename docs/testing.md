@@ -1,6 +1,6 @@
 # Testing
 
-How it is known that 29,900 lines of assembly compute the same model as llama.cpp. This
+How it is known that 30,700 lines of assembly compute the same model as llama.cpp. This
 page explains the approach. The table of test identities with their state is in
 [agent-engineering.md](agent-engineering.md#verification), the acceptance criteria of the
 forward pass and their measured results are in [plan.md](plan.md), and those files own
@@ -158,7 +158,8 @@ Run by hand, not part of `make check`:
 - `llvm-objdump` (LLVM) for T-MACHO, and so for `make check` and `make check-nomodel`.
   `LLVM_OBJDUMP` names it where it has another name.
 - Python 3 with NumPy (T-FWD*, T-LORA, T-ISA, T-HC, T-KEEP, T-Q8CONVERT, T-EXP, T-MATH, T-LINEAR, T-KFILE, T-DEQUANT) and gguf-py
-  (T-LIST, T-DEQUANT, T-LINEAR, T-KFILE): that of the llama.cpp tree (`GGUF_PY`, by default
+  (T-LIST, T-DEQUANT, T-LINEAR, T-KFILE, and T-Q8CONVERT, which leaves its comparisons with
+  it out where it is missing): that of the llama.cpp tree (`GGUF_PY`, by default
   `$(W)/gguf-py`) or an installed `gguf` package. T-CHAT installs jinja2 into a private
   environment under `build/`.
 - T-SRV starts a server of its own on port 8197 (`PORT=` changes it). Only one q4asm

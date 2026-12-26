@@ -339,6 +339,9 @@ Engine code:
 - The copy for a request that waited ([D92](decisions.md#d92)) moves the caches twice, through
   the spare place. A direct copy between the caches of the two fibers would need neither the
   second pass nor that memory; the stub model of T-STUB cannot check it.
+- What a long prompt had read when it gave way is dropped when another conversation is kept
+  before its next turn, since it is short ([D93](decisions.md#d93)): below 4,096 tokens are
+  read again. A mark that ranks it by its age would keep it.
 - A request in the queue gets no sign of life, nor does a stream while it has given way. A
   request that waits on the second fiber does not give way to short ones
   ([D92](decisions.md#d92)).
@@ -727,8 +730,9 @@ Engine code:
   [`src/http.s`](../src/http.s)).
 - The sampler takes at most 256 candidates: `top_k` of 0, which switches the limit off
   in llama.cpp, means 256 (`smp_top_k` in [`src/gen.s`](../src/gen.s)).
-- The file of kept conversations is written whole every time, 2 to 4 GB
-  ([D30](decisions.md#d30)).
+- The file of kept conversations is written whole whenever a chat request ran since the last
+  writing: about 24 KB a token and up to 1.1 GB for each conversation, 21 GB for five at the
+  limit ([D30](decisions.md#d30), [D93](decisions.md#d93)).
 - More than two memory nodes: the nodes after the first share the second half of the
   threads and of every matrix ([hardware.md](hardware.md#running-it-on-another-machine)).
 - 512-bit kernels for AVX-512 with VNNI: none are written
