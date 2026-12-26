@@ -273,6 +273,12 @@ check-kfile: $(Q)
 .PHONY: check-tokfile
 check-tokfile: $(Q)
 	python3 tests/tokfile_check.py --bits $(A64_TOKFILE_BITS) $(Q)
+# T-Q8CONVERT: tools/q8_convert.py on files the test writes: the rule against exact
+# fractions, the overlay and the whole file against each other in the engine, damaged
+# files.  No model needed.
+.PHONY: check-q8convert
+check-q8convert: $(Q)
+	python3 tests/q8convert_check.py $(Q)
 # T-CTX: a conversation beyond 98,304 tokens, the limit before D82.  About 25 minutes, so
 # not part of `make check`.  Starts its own server.
 check-ctx: $(Q) need-model
@@ -312,7 +318,7 @@ check-macho: q4asm-macos
 # q4asm-macos, T-MACENV starts both builds itself, and T-MAKE is about this file.
 # With the model, by hand: `make check-batch check-two Q=./q4asm-macemu` (T-SRV does not
 # pass through it as it is written: docs/machines/mbp2019.md).
-MACEMU_CHECKS := check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-io
+MACEMU_CHECKS := check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-q8convert check-isa-file check-io
 .PHONY: check-macemu
 check-macemu: q4asm-macemu
 	$(MAKE) $(MACEMU_CHECKS) Q=./q4asm-macemu
@@ -332,7 +338,7 @@ check-make: $(Q)
 # The checks that need no model, no llama.cpp tree and no server.  They need Python with
 # NumPy and gguf-py (GGUF_PY or an installed gguf package) and, for T-MACHO, llvm-objdump.
 .PHONY: check-nomodel
-check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-isa-file check-hc check-io check-abs check-macho check-macemu check-macenv check-make
+check-nomodel: check-place check-live check-args check-gguf check-list check-dequant check-exp check-math check-linear check-lora check-kfile check-tokfile check-q8convert check-isa-file check-hc check-io check-abs check-macho check-macemu check-macenv check-make
 # All checks but T-CTX above and check-a64: those without the model first, then
 # need-model, need-refs and build/ref (which asks for W), so that a tree without the
 # model, the dumps of `make refs` or the llama.cpp tree is told so before the first check
