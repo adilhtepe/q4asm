@@ -50,6 +50,7 @@ LEFT_OUT = {
     "check-a64": "needs the cross tools and an emulator on an x86-64 machine",
 }
 NOT_MACEMU = {
+    "check-hc": "links the objects of the Linux build with a driver of its own",
     "check-make": "about the Makefile, not the engine",
     "check-macenv": "starts q4asm-macemu itself, beside the Linux build",
 }

@@ -4,7 +4,8 @@
     python3 tools/elf2macho.py build/mac/q4asm.elf q4asm-macos
 
 The ELF file is linked for fixed addresses and needs no dynamic linker, so nothing in it
-is relocated: every loadable segment keeps its address and its place in the file, and the
+is relocated: every loadable segment keeps its address and is written to whole pages of its
+own, one behind the other (ld lets two of them share a page of the ELF file), and the
 ELF header at the start of the file (which the program never reads) gives way to the
 Mach-O header and its load commands.
 
@@ -70,11 +71,9 @@ def convert(elf):
         if vaddr % PAGE != offset % PAGE:
             fail("a segment is not congruent to its place in the file")
         lead = vaddr % PAGE
-        vm0, off0 = vaddr - lead, offset - lead
+        vm0, off0 = vaddr - lead, len(out)   # (two ELF segments may share a page of the file; here none do)
         if vm0 < end:
             fail("two segments share a page")
-        if off0 != len(out):
-            fail("the segments do not follow one another in the file")
         fsize = -(-(lead + filesz) // PAGE) * PAGE
         vsize = -(-(lead + memsz) // PAGE) * PAGE
         end = vm0 + vsize

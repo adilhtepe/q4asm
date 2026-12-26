@@ -222,6 +222,8 @@ act_q8r:
     call act_q8
     pop rcx
     pop rdi
+.globl transpose_q8r
+transpose_q8r:
     shr rcx, 7
 1:  vmovdqu xmm0, [rdi]             # the first halves of the four blocks, transposed
     vmovdqu xmm1, [rdi+32]
@@ -600,3 +602,5 @@ mv_run:
     add [rbx], rax
     pop rbx
     ret
+
+.globl slot_x

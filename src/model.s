@@ -398,7 +398,7 @@ WSF logits, VOCAB_MAX*4
 .globl dump_logits_only
 .lcomm dump_logits_only, 8
 .globl head_last
-.lcomm head_last, 8                 # not 0: fwd_batch computes logits only for the last token
+.lcomm head_last, 8                 # 0: all logits, 1: last only, 2: no logits (intermediate prefill)
 .lcomm bt_save, 8
 .lcomm ws_shift, 8
 .lcomm gam_p, 8
@@ -1821,6 +1821,57 @@ hc_mix:
     call tensor_ptr
     mov [rip+gam_p], rax
     mov [rip+tp_b], r13
+    cmp dword ptr [r13+T_TYPE],GT_Q8R
+    jne .Lhc_plain
+    cmp qword ptr [r13+T_DIMS],HCD
+    jne .Lhc_plain
+    PROF_ON P_MATVEC
+    mov rdi,r13
+    call mv_begin
+    TPAR_BEGIN
+    lea rsi,[rbp+O_R]
+    lea rdx,[rbp+O_xn]
+    lea rax,[rip+slot_x]
+    mov [rax+r12*8],rdx
+    mov r8,[rip+gam_p]
+    mov ecx,D
+    vmovss xmm0,[rip+f_eps]
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax,r12
+    shl rax,10
+    lea r13,[rip+act_d]
+    add r13,rax
+    lea r14,[rip+act_bs]
+    add r14,rax
+    lea r12,[rip+act_q]
+    lea r12,[r12+rax*8]
+    push r12
+    call rms_q8_4
+    pop rdi
+    mov ecx,HCD
+    call hc_order                   # transpose_q8r, where the kernel reads them so (zzhook.s)
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    DUMPW d_hc_norm, xn, HCD
+    TPAR_END
+    mov rdi,r13
+    xor esi,esi
+    mov rdx,[rdi+T_DIMS+8]
+    call mv_seg
+    TLOOP
+    mov rdi,r12
+    lea rsi,[rbp+O_li]
+    call mv_pair
+    TNEXT
+    call mv_run
+    PROF_OFF P_MATVEC
+    jmp .Lhc_ready
+.Lhc_plain:
     TPAR_BEGIN
     lea rsi, [rbp+O_R]              # the four streams, each with its own norm
     lea rdx, [rbp+O_xn]
@@ -1835,6 +1886,7 @@ hc_mix:
     mov edx, O_li
     xor ecx, ecx
     call prod_dense
+.Lhc_ready:
     TPAR_BEGIN
     mov rbx, [rip+tp_b]             # the down tensor
     lea rsi, [rbp+O_li]
@@ -4748,7 +4800,7 @@ mtp_draft_end:
 1:  ret
 
 # Run a batch of tokens at positions n_past .. n_past + count - 1 through the trunk.
-# Leaves the logits of every token (with head_last set: of the last token only) in its
+# Leaves logits (head_last 0: all, 1: last, 2: none) in the token's
 # workspace (ws_base + t * WS_SIZE + O_logits) and
 # the state after token t in state set t + 1; nothing is committed (see fwd_commit).
 # rdi = token ids (u32), rsi = count (1 .. TMAX).  Clobbers all caller-saved registers.
@@ -4835,6 +4887,8 @@ fwd_batch:
     mov qword ptr [rip+cur_sub], 0
     cmp qword ptr [rip+head_last], 0
     je 5f
+    cmp qword ptr [rip+head_last], 2
+    je 6f                           # MTP consumes hidden states, not the main logits
     mov rax, [rip+bt]               # logits only for the last token: a batch of one
     mov [rip+bt_save], rax
     dec rax
@@ -5130,20 +5184,20 @@ ctx_load:
     pop r8
     ret
 
-# rcx bytes from rsi to rdi (not overlapping), on all threads in pieces of 1 MB when
-# there are 4 MB or more: the caches and checkpoints of a conversation that is left or
+# rcx bytes from rsi to rdi (not overlapping), on all threads in pieces of 128 KiB when
+# there are 1 MiB or more: the caches and checkpoints of a conversation that is left or
 # comes back are 2 to 5 GB, a second and a half for one thread (D58).
 # Clobbers all caller-saved registers.
 par_copy:
-    cmp rcx, 4 << 20
+    cmp rcx, 1 << 20
     jae 1f
     rep movsb
     ret
 1:  mov [rip+pc_dst], rdi
     mov [rip+pc_src], rsi
     mov [rip+pc_len], rcx
-    lea rax, [rcx+(1 << 20)-1]
-    shr rax, 20                     # pieces
+    lea rax, [rcx+(1 << 17)-1]
+    shr rax, 17                     # pieces
     mov rsi, rax
     shr rsi, 1
     mov [rip+pc_half], rsi
@@ -5160,10 +5214,10 @@ pc_job:
     mov r8, rsi
     mov r9, rdx
 1:  mov rax, r8
-    shl rax, 20
+    shl rax, 17
     mov rcx, [rip+pc_len]
     sub rcx, rax
-    mov r10d, 1 << 20
+    mov r10d, 1 << 17
     cmp rcx, r10
     cmova rcx, r10
     mov rsi, [rip+pc_src]
