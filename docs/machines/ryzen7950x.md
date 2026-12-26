@@ -43,15 +43,18 @@ at most 140 tokens, the server's own figures in tokens a second; the answers are
 | Nine other requests, before | 34.1 | 38.9 | 28.7 | 37.7 | 35.0 |
 | the same, after | 39.1 | 48.1 | 34.1 | 46.8 | 41.5 |
 
+With the engine of the development server merged in ([D94](../decisions.md#d94)), the two sets again,
+four cores of each chiplet: 38.6 before and 40.1 after, 42.1 before and 42.7 after.
+
 The memory gives 69 to 71 GB/s to 8, 12 or 16 threads (`tools/membw.c`), with and without
 2 MB pages. A prompt of 512 tokens with `-b 128`: 16,296 with 8 threads, 11,691 with 12,
 9,577 with 16.
 
 ## Checks
 
-On this machine, 2026-12-26, on the build of D93 after its review: T-PLACE, T-ARGS,
+On this machine, 2026-12-26, on the build of D94: T-PLACE, T-ARGS,
 T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-IO,
-T-ABS, T-MAKE, T-MACENV, T-ISA with the model (the logits of 48 tokens the same with avx,
+T-ABS, T-MAKE, T-MACENV, T-HC, T-ISA with the model (the logits of 48 tokens the same with avx,
 avx2 and avx512), T-CHAT, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN pass; with the macOS
-stand-in T-ARGS and T-ISA on the written file. Not run: the checks against llama.cpp (T-TOK, T-FWD), which is
+stand-in T-ARGS and T-KFILE. Not run: the checks against llama.cpp (T-TOK, T-FWD), which is
 not installed here, T-MACHO (`llvm-objdump` is missing), and T-MACEMU as a whole.

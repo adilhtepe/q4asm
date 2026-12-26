@@ -28,9 +28,17 @@ be the first word. On a laptop with a Core Ultra 5
     threads:   12
     cpus:      0 1 2 3 4 5 6 7 8 9 10 11 12 13
 
-The development server has AVX, two nodes and 128 GB: by the rules below its lines are
-`avx`, 2 nodes, 24 threads, and the cpus `0 .. 11 24 .. 35 | 12 .. 23 36 .. 47`, the
-order that was fixed in the source before (not printed there yet).
+The development server has AVX, two nodes and 128 GB. There it prints:
+
+    processor: AVX
+    kernels:   avx (qdot.s; kfile.inc for the K blocks if the experts stay in the file)
+    memory:    128855 MiB
+    weights:   decided when a model is loaded, by its size
+    nodes:     2
+    threads:   24
+    cpus:      0 1 2 3 4 5 6 7 8 9 10 11 24 25 26 27 28 29 30 31 32 33 34 35 | 12 13 14 15 16 17 18 19 20 21 22 23 36 37 38 39 40 41 42 43 44 45 46 47
+
+which is the order that was fixed in the source before.
 
 | Line | What it is, and what follows |
 |---|---|
@@ -140,6 +148,8 @@ command and every option of this page.
 | `-t <n>` | threads, 1 to 48; 0 or a count from 49 to 4,294,967,295 ends with `q4asm: thread count must be 1 to 48`, a larger number with the usage text | one per core that is not a low-power core: 24 on the development server ([The machine](#the-machine)) |
 | `-b <n>` | tokens per batch for `fwd` and `bench-mv`, 1 to 128; activations of `test-linear` and `test-linear-at` (several: the product with all of them, then one product for each) | 1 |
 | `-s <n>` | most MTP drafts per round (up to 3; the third only while first drafts are mostly right, [D42](decisions.md#d42)); 0 turns speculative decoding off. `-s 4`: up to four, with thresholds of their own, and a new copy of two drafts. `-s auto`: the thresholds and the depth (up to 8) follow the share of rounds whose first draft was right, and the draft head follows the answer's tokens too ([D81](decisions.md#d81)). `-s gain`: on top of that, a draft joins a round while the share of such drafts that are right, read from a table by depth and probability, is worth what its position adds to the pass (up to 8 a round, 15 while the text follows an earlier place), and a copy is checked by the draft head until it has held for 16 tokens ([D84](decisions.md#d84)). The values of both were measured with `-M` and `-F` on the server the engine was written for; with AVX-512 and one memory node, `-s gain` counts with the costs of a Ryzen 9 7950X ([D93](decisions.md#d93)). The text is the same with every value | 3 |
+| `-s code` | LoRA coding variant of `-s gain`. With an active adapter and temperature 0, multiply the draft admission cost threshold by 1.15 and the next-step threshold by 0.78. This profile uses a built-in confidence table fitted to the rejection-ep1 adapter. For chat, a Rust, Go/Golang or JavaScript hint in the latest user message primes the existing dynamic draft rows when available. The verifier still uses the complete vocabulary. Other temperatures and runs without an adapter use the original gain thresholds. | off |
+| `-s hermes` | Same drafting policy as `-s code`. For a chat request with explicit top-level `reasoning_effort` set to `"none"` and thinking disabled, an omitted numeric temperature defaults to 0. Explicit numeric temperatures and requests with other efforts retain normal sampling. | off |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
 | `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
@@ -296,6 +306,15 @@ disk or a journal that restarts does not end it.
   been idle that long after a request ([D30](decisions.md#d30)); then a server that was
   killed or crashed starts with the conversations of that moment. Without `-K` it
   starts with those of its last orderly end, without `-k` empty.
+  The snapshot also stores up to 1,048,576 generated token IDs across requests
+  for n-gram proposals. These IDs can reveal response content. Restrict access
+  to the file and use separate servers for different trust domains. On startup
+  the server rebuilds the index after validating the optional trailer. Legacy
+  snapshots start with an empty index.
+- With `-s hermes`, LoRA and greedy decoding, the MTP continuation threshold
+  blends the existing confidence threshold with measured marginal cost. Each
+  request tracks draft and verification times by chain length using TSC ticks.
+  The initial cost estimates were measured on a 2.7 GHz TSC host.
 - When the client closes the connection, the request stops (llama.cpp does the same).
 - Two requests are computed at a time, their tokens in one pass when both generate
   ([D35](decisions.md#d35)); each gets the text it gets alone, at about 60% of the speed
@@ -311,9 +330,10 @@ disk or a journal that restarts does not end it.
 - The model reasons before it answers when the request asks for it
   ([D83](decisions.md#d83)): `reasoning_effort` with `xhigh`, `high`, `low` or `off`, the
   names of the model's template (`medium` counts as `high`, `minimal` as `low`, `none`
-  as `off`), or `enable_thinking` (`false` is off, `true` is `high` unless an effort
-  other than `off` is named). Both may also stand in `chat_template_kwargs`, which is
-  read last and so has the last word. The
+  as `off`, `max` and `ultra` as `xhigh`), or `enable_thinking` (`false` is off, `true` is `high` unless an effort
+  other than `off` is named). Hermes Agent may also send a `reasoning` object with
+  `effort` and `enabled`. This is read first, top-level settings next, and
+  `chat_template_kwargs` last. The
   reasoning comes back as `reasoning_content` of the message, in a stream as deltas of
   that name before the content, without the `<think>` tags and without white space at
   its ends; `max_tokens` and the usage count its tokens. A request that forces a tool

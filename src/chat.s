@@ -71,7 +71,7 @@ n_new: .space 8
 n_cached: .space 8
 n_shared: .space 8                  # tokens the prompt has in common with the sequence it continues
 .equ PIN_MIN, 1024                  # shortest shared beginning that gets a pinned checkpoint
-.equ PIN_BACK, 128                  # the pin lies this far before the parting point
+.equ PIN_BACK, 0                    # reuse the exact common prefix of stable agent prompts
 .equ STOP_N, 4                      # stop strings of a request that are used
 .equ STOP_L, 256                    # bytes of each
 .balign 8
@@ -91,6 +91,7 @@ ex_key: .space 256                  # and "<parameter=NAME>" of the parameter lo
 .balign 8
 n_resumed: .space 8                 # length of the kept sequence this request went back to, or 0
 .balign 8
+.globl pe_logits, pe_pos
 pe_logits: .space 8                # logits after the prompt of the last request
 .balign 8
 pe_pos: .space 8                   # length of that prompt; 0 = none
@@ -465,6 +466,7 @@ render_prompt:
     push r13
     push r14
     mov r15, [rip+pbuf]
+    mov qword ptr [rip+lang_start], 0
     mov qword ptr [rip+pb_over], 0
     mov qword ptr [rip+last_calls], 0
     mov qword ptr [rip+call_n], -1
@@ -567,6 +569,7 @@ render_prompt:
     jmp 6f
 5:  lea rsi, [rip+lit9]
     call pb_cstr
+    mov [rip+lang_start], r15
 6:  mov rsi, r13
     call pb_content
     jmp 18f
@@ -2482,6 +2485,26 @@ chat_complete:
 7:  call req_stop
     call req_tool_choice
     call req_think                  # req_format, then the reasoning effort (D83)
+    # Only explicit top-level effort none selects the Hermes fast default.
+    # Missing effort and explicit temperatures keep standard API behaviour.
+    cmp dword ptr [rip+gn_code], 2
+    jne .Lchat_temp_ready
+    cmp dword ptr [rip+th_eff], 0
+    jne .Lchat_temp_ready
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_effort]
+    call js_get
+    test rax, rax
+    jz .Lchat_temp_ready
+    mov rsi, rax
+    lea rdi, [rip+v_none]
+    call js_is_str
+    jne .Lchat_temp_ready
+    lea rdi, [rip+k_temperature]
+    call req_num
+    jnc .Lchat_temp_ready
+    mov dword ptr [rip+smp_temp], 0
+.Lchat_temp_ready:
     call tg_build
     mov qword ptr [rip+f_stream], 0
     mov rsi, [rip+body]
@@ -2515,6 +2538,7 @@ chat_complete:
     call render_prompt
     cmp qword ptr [rip+pb_over], 0
     jne .Ltoolong
+    call lang_prime
     call prompt_tokens
     call force_tool
     mov qword ptr [rip+keep_dirty], 1   # the sequences change: see -K
@@ -2544,7 +2568,7 @@ chat_complete:
     jz 11f
     mov rax, [rip+park_resumed]
     mov [rip+n_resumed], rax
-    mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence that was left
+    # park_load restored any available prompt-end logits.
     jmp 100b
 11: mov [rip+n_shared], rbx
     call req_save
@@ -2554,9 +2578,9 @@ chat_complete:
     xor r12d, r12d                  # a prompt that parts from the sequence inside it, after
     cmp rbx, [rip+seq_n]            # PIN_MIN tokens and before its own end: a new
     jae 110f                        # conversation that shares the beginning of an earlier
-    cmp rbx, [rip+n_ids]            # one; a checkpoint PIN_BACK tokens before the parting
-    jae 110f                        # point is pinned, as the next new conversation may part
-    cmp rbx, PIN_MIN                # a little earlier (a date or an id where they differ)
+    cmp rbx, [rip+n_ids]            # one. Save the exact common prefix for later turns.
+    jae 110f
+    cmp rbx, PIN_MIN
     jb 110f
     lea r12, [rbx-PIN_BACK]
 110:cmp rbx, [rip+seq_n]           # the cache must be a prefix of the prompt ...
@@ -2583,7 +2607,29 @@ chat_complete:
 13: mov [rip+n_cached], rbx
     mov qword ptr [rip+pe_pos], 0   # the kept logits belong to the sequence as it was
     test r12, r12
-    jz 131f
+    jnz .Lpin_found
+    # The template emits tools before the system message. Find the first
+    # substantial boundary beyond the restored prefix, even on a partial hit.
+    mov rcx, [rip+n_ids]
+    cmp rcx, 256
+    jbe 131f
+    mov rsi, [rip+ids]
+    mov eax, [rip+id_im_start]
+    mov r12d, 256
+.Lpin_scan:
+    cmp [rsi+r12*4], eax
+    je .Lpin_boundary
+    inc r12
+    cmp r12, rcx
+    jb .Lpin_scan
+    jmp 131f
+.Lpin_boundary:
+    cmp r12, rbx
+    jbe 131f
+    sub rcx, r12
+    cmp rcx, 10                     # skip the final generation marker
+    jb 131f
+.Lpin_found:
     cmp rbx, r12                    # the cache went back to a point after it: that
     ja 133f                         # checkpoint is pinned instead
     mov rsi, [rip+ids]              # the prompt up to that point, a checkpoint there, pinned
@@ -2740,8 +2786,8 @@ chat_complete:
     call http_reply
     jmp .Ldone
 .Lgone:
-    cmp qword ptr [rip+yielded], 0  # never taken: yielded is always 0 since D35 (the
-    jne 1f                          # quantum, see cur_y in http.s); it stays so that nothing moves
+    cmp qword ptr [rip+yielded], 0  # it gave way (feed_check in http.s) and runs again: no
+    jne 1f                          # log line yet
     call now_ms
     mov [rip+t_prompt], rax
 .Ldone:
@@ -3164,7 +3210,22 @@ req_think:
     call req_format
     push rbx
     push r12
+    push r13
+    push r14
     mov ebx, -1                     # no effort named yet
+    mov rsi, [rip+body]
+    lea rdi, [rip+k_reasoning]
+    call js_get
+    test rax, rax
+    jz 10f
+    cmp byte ptr [rax], '{'
+    jne 10f
+    mov r12, rax
+    lea r13, [rip+k_nested_effort]
+    lea r14, [rip+k_nested_enabled]
+    call 5f
+10: lea r13, [rip+k_effort]
+    lea r14, [rip+k_enable]
     mov r12, [rip+body]
     call 5f
     mov rsi, [rip+body]
@@ -3195,11 +3256,13 @@ req_think:
     mov [rip+fl_lit], rax
     mov rax, [rip+content]
     mov [rip+ct_split], rax
+    pop r14
+    pop r13
     pop r12
     pop rbx
     ret
 5:  mov rsi, r12                    # the two settings of the object at r12 into ebx
-    lea rdi, [rip+k_effort]
+    mov rdi, r13
     call js_get
     test rax, rax
     jz 6f
@@ -3218,7 +3281,7 @@ req_think:
     jmp 51b
 53: mov ebx, edx
 6:  mov rsi, r12
-    lea rdi, [rip+k_enable]
+    mov rdi, r14
     call js_get
     test rax, rax
     jz 9f
@@ -3429,11 +3492,17 @@ th_high:  .asciz "high"
 th_low:   .asciz "low"
 th_key:   .asciz "\"reasoning_content\":\""
 th_json:  .asciz ",\"reasoning_content\":\""
+k_nested_effort: .asciz "effort"
+k_nested_enabled: .asciz "enabled"
 k_effort: .asciz "reasoning_effort"
 k_enable: .asciz "enable_thinking"
 k_ctk:    .asciz "chat_template_kwargs"
 th_tab:   .byte 3                   # effort, name; 0xff ends the table
           .asciz "xhigh"
+          .byte 3
+          .asciz "max"
+          .byte 3
+          .asciz "ultra"
           .byte 2
           .asciz "high"
           .byte 2
@@ -3448,3 +3517,96 @@ th_tab:   .byte 3                   # effort, name; 0xff ends the table
           .asciz "none"
           .byte 0xff
 .skip 110, 0xcc                     # keeps the code of the files after this one at a multiple of 128 bytes from where it was measured (D49)
+
+# Prime the existing rolling draft rows from the newest user message.
+# No tokenizer changes. The target model still verifies every draft.
+.pushsection fbss,"aw",@nobits
+.balign 8
+lang_start: .zero 8
+.popsection
+.pushsection .rodata
+.balign 4
+rust_ids:
+    .long 12633,3297,8979,11612,17747,91550,29152,15313,22513,61574,77874,55223,22306,53061,7547,60516,8991,6674,11648,34426,38147,20750,8338,63908,16687,1190,34880,94718,73977,86133,17290,88367,25152,5561,59665,8286,30292,2614,16177,11272,16686,77064,41020,10768,27995,8003,19087,63979,53437,85904,17533,11175,8114,19373,68725,73950,2138,15000,7689,36079,26429,11762,3549,11174,11806,1555,35590,36839,7449,11093,4993,7501,50132,24173,31529
+.equ rust_n, (.-rust_ids)/4
+.balign 4
+go_ids:
+    .long 22021,17464,5323,2561,25192,9339,23690,7267,9051,3120,34025,53109,12072,5481,53635,81528,39157,50889,17560,11837,12901,1370,29679,26968,35669,84267,58385,45851,36037,29992,44023,30053,47567,5606,4306,49780,69283,28613,9729,6771,14830,11895,77711,7501,27930,8846,35286,49558,2124,30103,24863,2639,48598,62644,27354,20345,25290,8994,30436,65411,25583,17420,13428,63979,3186,51275,60003,2078,17961,12624,13784,36839,1681,9381,7407,8573
+.equ go_n, (.-go_ids)/4
+.balign 4
+js_ids:
+    .long 75336,15501,76867,67959,8563,6830,7200,20396,29641,23977,23657,16815,7888,6947,34569,33464,7945,42731,87809,48308,23540,17560,17334,73595,23342,26299,48356,55441,51465,33586,19859,26642,3831,5772,8025,46703,61161,34500,7250,2907,18006,7519,2213,7276,2898,7449,11093,45427,25434,55659,14069,31306,13105,76008,7187,7393,6897,9327,13031,24173,14108,55992,4169,11979,16615,2138
+.equ js_n, (.-js_ids)/4
+.popsection
+
+.text
+lang_prime:
+    cmp dword ptr [rip+gn_code],0
+    je .Llang_ret
+    cmp qword ptr [rip+lora_count],0
+    je .Llang_ret
+    cmp dword ptr [rip+smp_temp],0
+    jne .Llang_ret
+    mov rsi,[rip+lang_start]
+    test rsi,rsi
+    jz .Llang_ret
+.Llang_scan:
+    lea rax,[rsi+4]
+    cmp rax,r15
+    ja .Llang_ret
+    cmp byte ptr [rsi],255
+    je .Llang_ret
+    cmp byte ptr [rsi-1],32
+    ja .Llang_next
+    mov eax,[rsi]
+    or eax,0x20202020
+    cmp eax,0x74737572
+    je .Lrust
+    cmp eax,0x6176616a
+    je .Ljavascript
+    cmp eax,0x616c6f67
+    je .Lgolang
+    cmp ax,0x6f67
+    jne .Llang_next
+    cmp byte ptr [rsi],'G'
+    jne .Llang_next
+    cmp byte ptr [rsi+2],32
+    jne .Llang_next
+    cmp byte ptr [rsi-1],32
+    jbe .Lgo
+.Llang_next:
+    inc rsi
+    jmp .Llang_scan
+.Ljavascript:
+    lea rax,[rsi+10]
+    cmp rax,r15
+    ja .Llang_next
+    mov eax,[rsi+4]
+    or eax,0x20202020
+    cmp eax,0x69726373
+    jne .Llang_next
+    mov ax,[rsi+8]
+    or ax,0x2020
+    cmp ax,0x7470
+    jne .Llang_next
+    lea rdi,[rip+js_ids]
+    mov esi,js_n
+    jmp mtp_follow
+.Lgolang:
+    lea rax,[rsi+6]
+    cmp rax,r15
+    ja .Llang_next
+    mov ax,[rsi+4]
+    or ax,0x2020
+    cmp ax,0x676e
+    jne .Llang_next
+.Lgo:
+    lea rdi,[rip+go_ids]
+    mov esi,go_n
+    jmp mtp_follow
+.Lrust:
+    lea rdi,[rip+rust_ids]
+    mov esi,rust_n
+    jmp mtp_follow
+.Llang_ret:
+    ret

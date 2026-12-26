@@ -192,8 +192,8 @@ mv_rows:
     jb 3f
     cmp qword ptr [rip+mv_type], GT_Q8R
     jne 60f
-    cmp r11, Q8M_G                  # Q8R: only the first Q8M_G activations; more do not
-    jbe 61f                         # hide behind the wait for memory, and get a pass each
+    cmp r11, Q8M_G                  # Q8R: only the first Q8M_G activations; more are
+    jbe 61f                         # scheduled in further shared passes
     mov r11d, Q8M_G
     jmp 61f
 60: cmp r11, 32                     # its frame holds 32 accumulators: more in groups of 32
@@ -1353,49 +1353,41 @@ act_q8k:
 # Unpack the 12 packed bytes at [r14+4] into xmm1 = 8 scales, xmm2 = 8 mins (int16), and
 # apply the min term of the block: xmm0 -= dmin * dx * sum(min_j * bsum_j).
 # Leaves xmm4 = d * dx broadcast.  Clobbers rax, rdx, rsi, rdi, r11, xmm3, xmm5.
+
+.pushsection .rodata
+.balign 16
+k_mask63: .fill 16,1,63
+k_mask48: .fill 16,1,48
+.popsection
+# a,b store the first four scales and minima plus bits 4..5 of the
+# second four. c stores both sets of low nibbles in the same bytes.
+.macro K45_SCALE
+    vmovq xmm1,[r14+4]
+    vmovd xmm2,[r14+12]
+    vpsrlw xmm3,xmm2,4
+    vpunpckldq xmm2,xmm2,xmm3
+    vpand xmm2,xmm2,xmm15
+    vpsrlw xmm3,xmm1,2
+    vpand xmm3,xmm3,[rip+k_mask48]
+    vpor xmm2,xmm2,xmm3
+    vpand xmm1,xmm1,[rip+k_mask63]
+    vpunpckldq xmm1,xmm1,xmm2
+    vpxor xmm3,xmm3,xmm3
+    vpunpckhbw xmm2,xmm1,xmm3
+    vpunpcklbw xmm1,xmm1,xmm3
+.endm
 .macro K45_HEAD
-    mov eax, [r14+4]
-    mov edx, [r14+8]
-    mov esi, [r14+12]
-    mov edi, esi
-    shr edi, 4
-    and edi, 0x0f0f0f0f
-    mov r11d, edx
-    shr r11d, 6
-    and r11d, 0x03030303
-    shl r11d, 4
-    or edi, r11d                    # mins 4..7
-    mov r11d, edx
-    and r11d, 0x3f3f3f3f            # mins 0..3
-    and esi, 0x0f0f0f0f
-    mov edx, eax
-    shr edx, 6
-    and edx, 0x03030303
-    shl edx, 4
-    or esi, edx                     # scales 4..7
-    and eax, 0x3f3f3f3f             # scales 0..3
-    shl rsi, 32
-    or rax, rsi
-    vmovq xmm1, rax
-    vpmovzxbw xmm1, xmm1
-    shl rdi, 32
-    or r11, rdi
-    vmovq xmm2, r11
-    vpmovzxbw xmm2, xmm2
+    K45_SCALE
     vpmaddwd xmm3, xmm2, [r10]      # activation sums per 32 (act_q8kp)
     vcvtdq2ps xmm3, xmm3
-    movzx eax, word ptr [r14+2]
-    vmovd xmm5, eax
-    vcvtph2ps xmm5, xmm5
-    vmulss xmm5, xmm5, [r9]
-    vshufps xmm5, xmm5, xmm5, 0
-    vmulps xmm3, xmm3, xmm5
-    vsubps xmm0, xmm0, xmm3
-    movzx eax, word ptr [r14]
-    vmovd xmm4, eax
-    vcvtph2ps xmm4, xmm4
-    vmulss xmm4, xmm4, [r9]
-    vshufps xmm4, xmm4, xmm4, 0
+    vmovd xmm4,[r14]
+    vcvtph2ps xmm4,xmm4
+    vbroadcastss xmm5,dword ptr [r9]
+    vmulps xmm4,xmm4,xmm5
+    vshufps xmm5,xmm4,xmm4,0x55
+    vshufps xmm4,xmm4,xmm4,0
+    vmulps xmm3,xmm3,xmm5
+    vsubps xmm0,xmm0,xmm3
 .endm
 
 # Q4_K weights (144 bytes per 256: d, dmin, 12 scale bytes, 128 nibble bytes).
@@ -1723,34 +1715,7 @@ kern_q6k:
 # The 12 packed bytes at [r14+4] -> xmm1 = 8 scales, xmm2 = 8 mins (words), as K45_HEAD.
 # Clobbers rax, rdx, rsi, rdi, r11.
 .macro K45_UNPACK
-    mov eax, [r14+4]
-    mov edx, [r14+8]
-    mov esi, [r14+12]
-    mov edi, esi
-    shr edi, 4
-    and edi, 0x0f0f0f0f
-    mov r11d, edx
-    shr r11d, 6
-    and r11d, 0x03030303
-    shl r11d, 4
-    or edi, r11d
-    mov r11d, edx
-    and r11d, 0x3f3f3f3f
-    and esi, 0x0f0f0f0f
-    mov edx, eax
-    shr edx, 6
-    and edx, 0x03030303
-    shl edx, 4
-    or esi, edx
-    and eax, 0x3f3f3f3f
-    shl rsi, 32
-    or rax, rsi
-    vmovq xmm1, rax
-    vpmovzxbw xmm1, xmm1
-    shl rdi, 32
-    or r11, rdi
-    vmovq xmm2, r11
-    vpmovzxbw xmm2, xmm2
+    K45_SCALE
 .endm
 
 # Head of a Q4_K / Q5_K block for all its activations: scales widened, mins, d, dmin.
@@ -1761,16 +1726,12 @@ kern_q6k:
     vpshufb xmm3, xmm1, [rip+k_bw2+16*\j]
     vmovdqu [rsp+KM_SCL+16*\j], xmm3
     .endr
-    movzx eax, word ptr [r14]
-    vmovd xmm4, eax
-    vcvtph2ps xmm4, xmm4
-    vshufps xmm4, xmm4, xmm4, 0
-    vmovups [rsp+KM_D4], xmm4
-    movzx eax, word ptr [r14+2]
-    vmovd xmm5, eax
-    vcvtph2ps xmm5, xmm5
-    vshufps xmm5, xmm5, xmm5, 0
-    vmovups [rsp+KM_D4+16], xmm5
+    vmovd xmm4,[r14]
+    vcvtph2ps xmm4,xmm4
+    vshufps xmm5,xmm4,xmm4,0x55
+    vshufps xmm4,xmm4,xmm4,0
+    vmovups [rsp+KM_D4],xmm4
+    vmovups [rsp+KM_D4+16],xmm5
 .endm
 
 # The activations of a segment against the unpacked Q4_K / Q5_K block, in the order of the
@@ -1916,6 +1877,12 @@ kern_q6k:
 .endm
 
 kern_q4k_m:
+    cmp r11,2
+    je .Lpair4
+    cmp r11,3
+    je .Lshare4_3
+    cmp r11,4
+    je .Lshare4_4
     KM_ENTER
 1:  KM_ROW_BEGIN
 2:  prefetcht0 [r14+PF_K]
@@ -1949,6 +1916,12 @@ kern_q4k_m:
 .skip 294, 0xcc
 
 kern_q5k_m:
+    cmp r11,2
+    je .Lpair5
+    cmp r11,3
+    je .Lshare5_3
+    cmp r11,4
+    je .Lshare5_4
     KM_ENTER
 1:  KM_ROW_BEGIN
 2:  prefetcht0 [r14+PF_K]
@@ -2188,9 +2161,9 @@ kern_q6k_m:
 # The sums and their order are those of kern_q8r: the same results bit for bit.  Before
 # the first step of a row the float part adds 0 * 0.  mv_rows comes to .Lq8c_pick for the
 # passes of a Q8R segment after the first: with Q8C_MAX bytes of rows or fewer in the call
-# they go four activations at a time through kern_q8r_c4 (.Lq8c_four), two or three that
-# are left two at a time through kern_q8r_c2 (.Lq8c_two), and one that is left over takes
-# this kernel.
+# they go four activations at a time through kern_q8r_c4 (.Lq8c_four), three via kern_q8r_w,
+# two via kern_q8r_c2 and one via this kernel. Larger segments re-enter the
+# multi-activation dispatch so that each pass streams weights for up to four tokens.
 .macro Q8C_BLK j, x
     vmovdqu xmm1, [r8+32*\j]
     vpsignb xmm1, xmm1, [r11+32*\j]
@@ -2558,9 +2531,11 @@ act_q8kp:
     vmulps ymm12, ymm12, ymm14
     vaddps ymm1, ymm1, ymm12
 .endm
-    .skip 28, 0xcc                  # (the test of .Lq8c_four stood here: what follows stays in place)
+    .skip 16, 0xcc
 .Lq8c_two:                          # from .Lq8c_four: the activations it left, fewer than four
-3:  cmp qword ptr [rsp+64], 2
+3:  cmp qword ptr [rsp+64], 3
+    je .Lmv_again                  # single three-token pass instead of 2 + 1
+    cmp qword ptr [rsp+64], 2
     jb .Lq8c_one                    # (one is left: there is at least one)
     lea rbp, [rsp+80]
     mov r12, [rsp+48]
@@ -2842,7 +2817,7 @@ kern_q8r_c2:
 .equ Q8M_FRAME, 184
 .macro Q8W_ACT q, off, g, first     # an activation (its values at q) against 16 weights with their
     vmovdqu xmm3, [\q+\off]         # absolute values in xmm2; g = its sums of four blocks
-    vpsignb xmm3, xmm3, [r11+\off]
+    vpsignb xmm3, xmm3, xmm4
     vpmaddubsw xmm3, xmm2, xmm3
     .if \first
     vpmaddwd \g, xmm3, xmm7
@@ -2852,7 +2827,8 @@ kern_q8r_c2:
     .endif
 .endm
 .macro Q8W_HALF off, first, np, g0, g1, g2, g3   # the values of the activations at r8, rsi, rdx,
-    vpabsb xmm2, [r11+\off]                      # rcx + 8 * rdi
+    vmovdqu xmm4, [r11+\off]       # share signed weights across activations
+    vpabsb xmm2, xmm4                      # rcx + 8 * rdi
     Q8W_ACT r8+rdi*8, \off, \g0, \first
     Q8W_ACT rsi+rdi*8, \off, \g1, \first
     .if \np > 2
@@ -2992,7 +2968,8 @@ kern_q8r_w:
 .equ Q8C4_RSP, 184
 .equ Q8C4_FRAME, 192
 .macro Q8C4_HALF off, first, g0, g1, g2, g3
-    vpabsb xmm2, [r11+\off]
+    vmovdqu xmm4, [r11+\off]       # share signed weights across activations
+    vpabsb xmm2, xmm4
     Q8W_ACT r8+rdi*8, \off, \g0, \first
     Q8W_ACT rsi+rdi*8, \off, \g1, \first
     Q8W_ACT rdx+rdi*8, \off, \g2, \first
@@ -3011,7 +2988,7 @@ kern_q8r_w:
     sub rax, [rsp+48]
     imul rax, [rip+mv_rb]
     cmp rax, Q8C_MAX
-    ja .Lmv_3
+    ja .Lmv_again                    # reuse W kernel on large tails, up to four at once
 3:  cmp qword ptr [rsp+64], 4
     jb .Lq8c_two                    # (fewer are left: there is at least one)
     lea rbp, [rsp+80]
@@ -3121,7 +3098,7 @@ kern_q8r_c4:
 .text
 # Main Q6KP head. Unpack the high bits directly into bits 4..5.
 # Keep four independent integer sums per weight block. The final
-# one to three activations use the existing pair and scalar tails.
+# three activations use the shared three-way tail, then pair or scalar for smaller counts.
 # Each activation retains the original lane and block reduction order.
 .globl kern_head_quad
 .macro HP_PIECE lsrc, lsh, hsrc, hsh, xoff
@@ -3221,6 +3198,16 @@ kern_head_quad:
     HP_PIECE xmm9, 4, xmm4, 6, 128*\h+112
     .endr
     KM_PAIRS_BEGIN
+    # Specialize the common verification widths without splitting at four.
+    cmp rcx,5
+    jb .Lhp_small
+    je .Lhp5
+    cmp rcx,7
+    jb .Lhp6
+    je .Lhp7
+    cmp rcx,8
+    je .Lhp8
+.Lhp_small:
     cmp rcx, 4
     jb 8f
     vmovdqu xmm12, [rsp+KM_V1]
@@ -3248,21 +3235,52 @@ kern_head_quad:
     jz 6f
     cmp rcx, 4
     jae 7b
-8:
-    vpxor xmm4, xmm4, xmm4          # no step before the first
-    vpxor xmm5, xmm5, xmm5
-    vxorps xmm12, xmm12, xmm12
-    vxorps xmm13, xmm13, xmm13
-    cmp rcx, 2
-    jb 5f
-3:  KM6_PAIR2
-    sub rcx, 2
-    cmp rcx, 2
-    jae 3b
-5:  KM6_TAIL2                       # of the last step
-    test rcx, rcx
-    jz 6f
-    KM6_LAST
+8:  cmp rcx, 3                      # reuse each unpacked row for a three-token tail
+    jne .Lhp_pair
+    vmovdqu xmm12, [rsp+KM_V1]
+    vmovdqu xmm13, [rsp+KM_V2]
+    HP_INIT xmm4, 0, rsi
+    HP_INIT xmm5, 32, r11
+    HP_INIT xmm6, 64, rdi
+    .irp j, 0,1,2,3,4,5,6,7
+    vmovdqu xmm0, [rsp+KM_TMP+32*\j]
+    vmovdqu xmm1, [rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2, [rsp+KM_SCL+16*\j]
+    HP_STEP xmm4, rsi, \j
+    HP_STEP xmm5, r11, \j
+    HP_STEP xmm6, rdi, \j
+    .endr
+    HP_END xmm4, 0
+    HP_END xmm5, 16
+    HP_END xmm6, 32
+    jmp 6f
+.Lhp_pair:
+    # Specialize one- and two-token tails after complete groups of four.
+    vmovdqu xmm12,[rsp+KM_V1]
+    vmovdqu xmm13,[rsp+KM_V2]
+    HP_INIT xmm4,0,rsi
+    cmp rcx,2
+    jb .Lhp_one
+    HP_INIT xmm5,32,r11
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    HP_STEP xmm5,r11,\j
+    .endr
+    HP_END xmm4,0
+    HP_END xmm5,16
+    jmp 6f
+.Lhp_one:
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    .endr
+    HP_END xmm4,0
+.Lhp_finish:
 6:
     add r14, 210
     inc rbx
@@ -3273,3 +3291,498 @@ kern_head_quad:
     jb 1b
     add rsp, KM_FRAME
     ret
+
+.text
+.balign 32
+
+# Pair of activations of one expert. Each unpacked group goes straight
+# to both dot products without the KM_TMP store and reload.
+.macro PAIR_PART bits, w, hi, k, offset, part
+    .if \bits == 5
+    vmovdqa xmm3,[rip+k_bit+32*\k+16*(\part/2)]
+    vpand xmm2,\hi,xmm3
+    vpcmpeqb xmm2,xmm2,xmm3
+    vpand xmm2,xmm2,[rip+k_10]
+    vpor \w,\w,xmm2
+    .endif
+    .if \part == 0
+    vpmaddubsw xmm4,\w,[rsi+\offset]
+    vpmaddubsw xmm5,\w,[r11+\offset]
+    .else
+    vpmaddubsw xmm2,\w,[rsi+\offset]
+    vpmaddubsw xmm3,\w,[r11+\offset]
+    vpaddw xmm4,xmm4,xmm2
+    vpaddw xmm5,xmm5,xmm3
+    .endif
+.endm
+.irp bits,4,5
+.balign 32
+.Lpair\bits:
+    KM_ENTER
+1:  KM_ROW_BEGIN
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    KM45_HEAD
+    KM_PAIRS_BEGIN
+    mov rsi,[r9+8]
+    add rsi,r8
+    mov r11,[r9+40]
+    add r11,r8
+
+    .if \bits == 5
+    vmovdqu xmm13,[r14+16]
+    vmovdqu xmm14,[r14+32]
+    .endif
+    .irp k,0,1,2,3
+    vmovdqu xmm8,[r14+16+32*(\bits-4)+32*\k]
+    vmovdqu xmm9,[r14+32+32*(\bits-4)+32*\k]
+    vpand xmm10,xmm8,xmm15
+    vpand xmm11,xmm9,xmm15
+    vpsrlw xmm8,xmm8,4
+    vpand xmm8,xmm8,xmm15
+    vpsrlw xmm9,xmm9,4
+    vpand xmm9,xmm9,xmm15
+    PAIR_PART \bits,xmm10,xmm13,\k,64*\k,0
+    PAIR_PART \bits,xmm11,xmm14,\k,64*\k+16,1
+    PAIR_PART \bits,xmm8,xmm13,\k,64*\k+32,2
+    PAIR_PART \bits,xmm9,xmm14,\k,64*\k+48,3
+    .if \k
+    vpmaddwd xmm4,xmm4,[rsp+KM_SCL+16*\k]
+    vpmaddwd xmm5,xmm5,[rsp+KM_SCL+16*\k]
+    vpaddd xmm6,xmm6,xmm4
+    vpaddd xmm7,xmm7,xmm5
+    .else
+    vpmaddwd xmm6,xmm4,[rsp+KM_SCL]
+    vpmaddwd xmm7,xmm5,[rsp+KM_SCL]
+    .endif
+    .endr
+    mov rdx,[r9+24]
+    add rdx,r10
+    mov rax,[r9+16]
+    KM45_MIN xmm0, xmm12, r15
+    mov rdx,[r9+56]
+    add rdx,r10
+    mov rax,[r9+48]
+    KM45_MIN xmm1, xmm13, r15+16
+    vcvtdq2ps xmm6,xmm6
+    vcvtdq2ps xmm7,xmm7
+    vmulps xmm6,xmm6,xmm12
+    vmulps xmm7,xmm7,xmm13
+    vaddps xmm0,xmm0,xmm6
+    vaddps xmm1,xmm1,xmm7
+    vmovups [r15],xmm0
+    vmovups [r15+16],xmm1
+    add r14,144+32*(\bits-4)
+    inc rbx
+    cmp rbx,[rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12,r13
+    jb 1b
+    add rsp,KM_FRAME
+    ret
+.endr
+
+# Share unpacked values across three or four expert products. Use one unpack and
+# one scale load for each 64-element group across all participating tokens.
+.macro SHARE_DOT a, ptr, w, off, part
+    .if \part == 0
+    vpmaddubsw \a, \w, [\ptr+\off]
+    .else
+    vpmaddubsw xmm2, \w, [\ptr+\off]
+    vpaddw \a, \a, xmm2
+    .endif
+.endm
+.macro SHARE_PART bits, n, w, hi, k, off, part
+    .if \bits == 5
+    vmovdqa xmm3,[rip+k_bit+32*\k+16*(\part/2)]
+    vpand xmm2,\hi,xmm3
+    vpcmpeqb xmm2,xmm2,xmm3
+    vpand xmm2,xmm2,[rip+k_10]
+    vpor \w,\w,xmm2
+    .endif
+    SHARE_DOT xmm4,rsi,\w,\off,\part
+    SHARE_DOT xmm5,r11,\w,\off,\part
+    SHARE_DOT xmm6,rdi,\w,\off,\part
+    .if \n == 4
+    SHARE_DOT xmm7,rcx,\w,\off,\part
+    .endif
+.endm
+.macro SHARE_SUM acc, temp, k
+    vpmaddwd \temp,\temp,xmm3
+    .if \k
+    vpaddd \acc,\acc,\temp
+    .else
+    vmovdqa \acc,\temp
+    .endif
+.endm
+.macro SHARE_END acc, i
+    mov rdx,[r9+24+32*\i]
+    add rdx,r10
+    mov rax,[r9+16+32*\i]
+    KM45_MIN xmm4,xmm5,r15+16*\i
+    vcvtdq2ps \acc,\acc
+    vmulps \acc,\acc,xmm5
+    vaddps xmm4,xmm4,\acc
+    vmovups [r15+16*\i],xmm4
+.endm
+.irp bits,4,5
+.irp n,3,4
+.balign 32
+.Lshare\bits\()_\n:
+    KM_ENTER
+1:  KM_ROW_BEGIN
+2:  prefetcht0 [r14+PF_K]
+    prefetcht0 [r14+PF_K+64]
+    prefetcht0 [r14+PF_K+128]
+    KM45_HEAD
+    KM_PAIRS_BEGIN
+    mov rsi,[r9+8]
+    add rsi,r8
+    mov r11,[r9+40]
+    add r11,r8
+    mov rdi,[r9+72]
+    add rdi,r8
+    .if \n == 4
+    mov rcx,[r9+104]
+    add rcx,r8
+    .endif
+    .if \bits == 5
+    vmovdqu xmm13,[r14+16]
+    vmovdqu xmm14,[r14+32]
+    .endif
+    .irp k,0,1,2,3
+    vmovdqu xmm8,[r14+16+32*(\bits-4)+32*\k]
+    vmovdqu xmm9,[r14+32+32*(\bits-4)+32*\k]
+    vpand xmm10,xmm8,xmm15
+    vpand xmm11,xmm9,xmm15
+    vpsrlw xmm8,xmm8,4
+    vpand xmm8,xmm8,xmm15
+    vpsrlw xmm9,xmm9,4
+    vpand xmm9,xmm9,xmm15
+    SHARE_PART \bits,\n,xmm10,xmm13,\k,64*\k,0
+    SHARE_PART \bits,\n,xmm11,xmm14,\k,64*\k+16,1
+    SHARE_PART \bits,\n,xmm8,xmm13,\k,64*\k+32,2
+    SHARE_PART \bits,\n,xmm9,xmm14,\k,64*\k+48,3
+    vmovdqu xmm3,[rsp+KM_SCL+16*\k]
+    SHARE_SUM xmm0,xmm4,\k
+    SHARE_SUM xmm1,xmm5,\k
+    SHARE_SUM xmm12,xmm6,\k
+    .if \n == 4
+    .if \k
+    vmovdqu xmm11,[rsp+KM_TMP]
+    .endif
+    SHARE_SUM xmm11,xmm7,\k
+    vmovdqu [rsp+KM_TMP],xmm11
+    .endif
+    .endr
+    SHARE_END xmm0,0
+    SHARE_END xmm1,1
+    SHARE_END xmm12,2
+    .if \n == 4
+    SHARE_END xmm11,3
+    .endif
+    add r14,144+32*(\bits-4)
+    inc rbx
+    cmp rbx,[rsp+KM_NBLK]
+    jb 2b
+    KM_ROW_END
+    cmp r12,r13
+    jb 1b
+    add rsp,KM_FRAME
+    ret
+.endr
+.endr
+
+.section .rodata
+.balign 4
+fq_one: .float 1.0
+.text
+.globl rms_q8_4
+# rms_norm4 whose scaling loop also quantizes: rdi, rdx(out) as rms_norm4; rsi = x, rcx = n (multiple of 32),
+# r8 = g, xmm0 = eps; r12 = int8 out, r13 = scales, r14 = block sums (four vectors one after the other).
+rms_q8_4:
+    vmovaps xmm7, xmm0
+    lea r9, [rsi+rcx*4]
+    lea r10, [r9+rcx*4]
+    lea r11, [r10+rcx*4]
+    vxorpd ymm8, ymm8, ymm8
+    vxorpd ymm9, ymm9, ymm9
+    vxorpd ymm10, ymm10, ymm10
+    vxorpd ymm11, ymm11, ymm11
+    vxorpd ymm12, ymm12, ymm12
+    vxorpd ymm13, ymm13, ymm13
+    vxorpd ymm14, ymm14, ymm14
+    vxorpd ymm15, ymm15, ymm15
+    xor eax, eax
+1:  vcvtps2pd ymm0, xmmword ptr [rsi+rax*4]
+    vcvtps2pd ymm1, xmmword ptr [rsi+rax*4+16]
+    vcvtps2pd ymm2, xmmword ptr [r9+rax*4]
+    vcvtps2pd ymm3, xmmword ptr [r9+rax*4+16]
+    vmulpd ymm0, ymm0, ymm0
+    vmulpd ymm1, ymm1, ymm1
+    vmulpd ymm2, ymm2, ymm2
+    vmulpd ymm3, ymm3, ymm3
+    vaddpd ymm8, ymm8, ymm0
+    vaddpd ymm9, ymm9, ymm1
+    vaddpd ymm10, ymm10, ymm2
+    vaddpd ymm11, ymm11, ymm3
+    vcvtps2pd ymm0, xmmword ptr [r10+rax*4]
+    vcvtps2pd ymm1, xmmword ptr [r10+rax*4+16]
+    vcvtps2pd ymm2, xmmword ptr [r11+rax*4]
+    vcvtps2pd ymm3, xmmword ptr [r11+rax*4+16]
+    vmulpd ymm0, ymm0, ymm0
+    vmulpd ymm1, ymm1, ymm1
+    vmulpd ymm2, ymm2, ymm2
+    vmulpd ymm3, ymm3, ymm3
+    vaddpd ymm12, ymm12, ymm0
+    vaddpd ymm13, ymm13, ymm1
+    vaddpd ymm14, ymm14, ymm2
+    vaddpd ymm15, ymm15, ymm3
+    add rax, 8
+    cmp rax, rcx
+    jb 1b
+    vmovapd ymm1, ymm8
+    vmovapd ymm2, ymm9
+    call 5f
+    vmovapd ymm1, ymm10
+    vmovapd ymm2, ymm11
+    call 5f
+    vmovapd ymm1, ymm12
+    vmovapd ymm2, ymm13
+    call 5f
+    vmovapd ymm1, ymm14
+    vmovapd ymm2, ymm15
+    call 5f
+    vzeroupper
+    ret
+5:  vaddpd ymm1, ymm1, ymm2
+    vextractf128 xmm2, ymm1, 1
+    vaddpd xmm1, xmm1, xmm2
+    vhaddpd xmm1, xmm1, xmm1
+    vcvtsi2sd xmm2, xmm2, rcx
+    vdivsd xmm1, xmm1, xmm2
+    vcvtsd2ss xmm1, xmm1, xmm1
+    vaddss xmm1, xmm1, xmm7
+    vsqrtss xmm1, xmm1, xmm1
+    vmovss xmm0, [rip+fq_one]
+    vdivss xmm0, xmm0, xmm1
+    vshufps xmm1, xmm0, xmm0, 0
+    vinsertf128 ymm8, ymm1, xmm1, 1
+    mov rax, rcx
+    shr rax, 5
+    mov rdi, rax
+6:  vmulps ymm0, ymm8, [rsi]
+    vmulps ymm1, ymm8, [rsi+32]
+    vmulps ymm2, ymm8, [rsi+64]
+    vmulps ymm3, ymm8, [rsi+96]
+    vmulps ymm0, ymm0, [r8]
+    vmulps ymm1, ymm1, [r8+32]
+    vmulps ymm2, ymm2, [r8+64]
+    vmulps ymm3, ymm3, [r8+96]
+    vmovups [rdx], ymm0
+    vmovups [rdx+32], ymm1
+    vmovups [rdx+64], ymm2
+    vmovups [rdx+96], ymm3
+    vandps ymm4, ymm0, [rip+q_abs]
+    vandps ymm5, ymm1, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vandps ymm5, ymm2, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vandps ymm5, ymm3, [rip+q_abs]
+    vmaxps ymm4, ymm4, ymm5
+    vextractf128 xmm5, ymm4, 1
+    vmaxps xmm4, xmm4, xmm5
+    vmovhlps xmm5, xmm5, xmm4
+    vmaxps xmm4, xmm4, xmm5
+    vshufps xmm5, xmm4, xmm4, 1
+    vmaxss xmm4, xmm4, xmm5         # max |x|
+    vdivss xmm5, xmm4, [rip+q_127]
+    vmovss [r13], xmm5              # d
+    vxorps xmm6, xmm6, xmm6
+    vucomiss xmm4, xmm6
+    je 92f
+    vmovss xmm6, [rip+q_127]
+    vdivss xmm6, xmm6, xmm4
+92: vshufps xmm6, xmm6, xmm6, 0
+    vinsertf128 ymm6, ymm6, xmm6, 1
+    vmulps ymm0, ymm0, ymm6
+    vmulps ymm1, ymm1, ymm6
+    vmulps ymm2, ymm2, ymm6
+    vmulps ymm3, ymm3, ymm6
+    vcvtps2dq ymm0, ymm0
+    vcvtps2dq ymm1, ymm1
+    vcvtps2dq ymm2, ymm2
+    vcvtps2dq ymm3, ymm3
+    vextractf128 xmm4, ymm0, 1
+    vpackssdw xmm0, xmm0, xmm4
+    vextractf128 xmm4, ymm1, 1
+    vpackssdw xmm1, xmm1, xmm4
+    vpacksswb xmm0, xmm0, xmm1
+    vmovdqu [r12], xmm0
+    vextractf128 xmm4, ymm2, 1
+    vpackssdw xmm2, xmm2, xmm4
+    vextractf128 xmm4, ymm3, 1
+    vpackssdw xmm3, xmm3, xmm4
+    vpacksswb xmm2, xmm2, xmm3
+    vmovdqu [r12+16], xmm2
+    vpxor xmm0, xmm0, [rip+k_80]    # sum of the 32 signed bytes through psadbw
+    vpxor xmm2, xmm2, [rip+k_80]
+    vpxor xmm1, xmm1, xmm1
+    vpsadbw xmm0, xmm0, xmm1
+    vpsadbw xmm2, xmm2, xmm1
+    vpaddw xmm0, xmm0, xmm2
+    vpshufd xmm1, xmm0, 0x4e
+    vpaddw xmm0, xmm0, xmm1
+    vpsubw xmm0, xmm0, [rip+k_bias]
+    vpsubw xmm0, xmm0, [rip+k_bias]
+    vpextrw [r14], xmm0, 0
+    add rsi, 128
+    add rdx, 128
+    add r8, 128
+    add r12, 32
+    add r13, 4
+    add r14, 2
+    dec rdi
+    jnz 6b
+    ret
+
+
+.text
+.balign 32
+.Lhp5:
+    vmovdqu xmm12,[rsp+KM_V1]
+    vmovdqu xmm13,[rsp+KM_V2]
+    HP_INIT xmm4,0,rsi
+    HP_INIT xmm5,32,r11
+    HP_INIT xmm6,64,rdi
+    HP_INIT xmm7,96,rax
+    HP_INIT xmm3,128,rcx
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    HP_STEP xmm5,r11,\j
+    HP_STEP xmm6,rdi,\j
+    HP_STEP xmm7,rax,\j
+    HP_STEP xmm3,rcx,\j
+    .endr
+    HP_END xmm4,0
+    HP_END xmm5,16
+    HP_END xmm6,32
+    HP_END xmm7,48
+    HP_END xmm3,64
+    jmp .Lhp_finish
+
+.text
+.balign 32
+.Lhp6:
+    mov [rsp+KM_D4+32],rbp
+    vmovdqu xmm12,[rsp+KM_V1]
+    vmovdqu xmm13,[rsp+KM_V2]
+    HP_INIT xmm4,0,rsi
+    HP_INIT xmm5,32,r11
+    HP_INIT xmm6,64,rdi
+    HP_INIT xmm7,96,rax
+    HP_INIT xmm3,128,rcx
+    HP_INIT xmm10,160,rbp
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    HP_STEP xmm5,r11,\j
+    HP_STEP xmm6,rdi,\j
+    HP_STEP xmm7,rax,\j
+    HP_STEP xmm3,rcx,\j
+    HP_STEP xmm10,rbp,\j
+    .endr
+    HP_END xmm4,0
+    HP_END xmm5,16
+    HP_END xmm6,32
+    HP_END xmm7,48
+    HP_END xmm3,64
+    HP_END xmm10,80
+    mov rbp,[rsp+KM_D4+32]
+    jmp .Lhp_finish
+
+.text
+.balign 32
+.Lhp7:
+    mov [rsp+KM_D4+32],rbp
+    mov [rsp+KM_D4+40],r12
+    vmovdqu xmm12,[rsp+KM_V1]
+    vmovdqu xmm13,[rsp+KM_V2]
+    HP_INIT xmm4,0,rsi
+    HP_INIT xmm5,32,r11
+    HP_INIT xmm6,64,rdi
+    HP_INIT xmm7,96,rax
+    HP_INIT xmm3,128,rcx
+    HP_INIT xmm10,160,rbp
+    HP_INIT xmm11,192,r12
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    HP_STEP xmm5,r11,\j
+    HP_STEP xmm6,rdi,\j
+    HP_STEP xmm7,rax,\j
+    HP_STEP xmm3,rcx,\j
+    HP_STEP xmm10,rbp,\j
+    HP_STEP xmm11,r12,\j
+    .endr
+    HP_END xmm4,0
+    HP_END xmm5,16
+    HP_END xmm6,32
+    HP_END xmm7,48
+    HP_END xmm3,64
+    HP_END xmm10,80
+    HP_END xmm11,96
+    mov rbp,[rsp+KM_D4+32]
+    mov r12,[rsp+KM_D4+40]
+    jmp .Lhp_finish
+
+.text
+.balign 32
+.Lhp8:
+    mov [rsp+KM_D4+32],rbp
+    mov [rsp+KM_D4+40],r12
+    mov [rsp+KM_D4+48],r13
+    vmovdqu xmm12,[rsp+KM_V1]
+    vmovdqu xmm13,[rsp+KM_V2]
+    HP_INIT xmm4,0,rsi
+    HP_INIT xmm5,32,r11
+    HP_INIT xmm6,64,rdi
+    HP_INIT xmm7,96,rax
+    HP_INIT xmm3,128,rcx
+    HP_INIT xmm10,160,rbp
+    HP_INIT xmm11,192,r12
+    HP_INIT xmm12,224,r13
+    .irp j,0,1,2,3,4,5,6,7
+    vmovdqu xmm0,[rsp+KM_TMP+32*\j]
+    vmovdqu xmm1,[rsp+KM_TMP+32*\j+16]
+    vmovdqu xmm2,[rsp+KM_SCL+16*\j]
+    HP_STEP xmm4,rsi,\j
+    HP_STEP xmm5,r11,\j
+    HP_STEP xmm6,rdi,\j
+    HP_STEP xmm7,rax,\j
+    HP_STEP xmm3,rcx,\j
+    HP_STEP xmm10,rbp,\j
+    HP_STEP xmm11,r12,\j
+    HP_STEP xmm12,r13,\j
+    .endr
+    HP_END xmm4,0
+    HP_END xmm5,16
+    HP_END xmm6,32
+    HP_END xmm7,48
+    HP_END xmm3,64
+    HP_END xmm10,80
+    HP_END xmm11,96
+    HP_END xmm12,112
+    mov rbp,[rsp+KM_D4+32]
+    mov r12,[rsp+KM_D4+40]
+    mov r13,[rsp+KM_D4+48]
+    jmp .Lhp_finish

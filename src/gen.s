@@ -189,7 +189,13 @@ pending_pair: .space 4
 .globl keep_write, keep_read, gen_init2, gen_park
 
 # Allocate the checkpoint memory.  Call once, after model_init.
+# In-memory prompt logits per parking slot, never serialized.
+.lcomm parked_pos, N_PARK*8
+.lcomm parked_logits, 8
 gen_init:
+    imul rdi, [rip+n_vocab], N_PARK*4
+    call alloc
+    mov [rip+parked_logits], rax
     mov rdi, [rip+state_size]
     imul rdi, rdi, N_CK
     call alloc
@@ -239,6 +245,7 @@ gen_park:
 
 # Forget the sequence and its checkpoints.  Clobbers rax, rcx, rdi.
 gen_reset:
+    mov qword ptr [rip+pe_pos], 0
     call model_reset
     mov qword ptr [rip+ng_done], 0
     mov qword ptr [rip+seq_n], 0
@@ -503,6 +510,29 @@ park_switch:
     jmp 2b
 21: cmp r11, r13
     jbe 3f
+    # Full continuation can use committed state. For a short shared prefix
+    # require a reachable checkpoint before copying a parked conversation.
+    cmp r11, 1024
+    jae .Lpark_usable
+    lea rax, [rip+park_n]
+    cmp r11, [rax+r8*8]
+    je .Lpark_usable
+    lea rax, [rip+parked_pos]
+    cmp r11, [rax+r8*8]
+    je .Lpark_usable
+    xor ecx, ecx
+.Lpark_ck:
+    mov rax, [r9+PK_CKPOS+rcx*8]
+    cmp rax, rdx
+    jae .Lpark_next
+    cmp rax, r11
+    jbe .Lpark_usable
+.Lpark_next:
+    inc ecx
+    cmp ecx, N_CK
+    jb .Lpark_ck
+    jmp 3f
+.Lpark_usable:
     mov r13, r11
     mov rbx, r8
 3:  inc r8
@@ -556,6 +586,20 @@ park_save:
     jb 1b
 4:
 .Lpark_fill:
+    cmp rbx, N_PARK                 # extra slot only used for disk snapshots
+    jae .Lskip_pe_save
+    mov rax, [rip+pe_pos]
+    lea rcx, [rip+parked_pos]
+    mov [rcx+rbx*8], rax
+    test rax, rax
+    jz .Lskip_pe_save
+    mov rcx, [rip+n_vocab]
+    mov rsi, [rip+pe_logits]
+    imul rdi, rbx, 4
+    imul rdi, rcx
+    add rdi, [rip+parked_logits]
+    rep movsd
+.Lskip_pe_save:
     lea rax, [rip+park_mem]
     mov r13, [rax+rbx*8]
     lea rsi, [rip+seq]
@@ -661,6 +705,18 @@ park_load:
     mov [rip+seq_n], r12
     mov [rip+n_past], r12
     mov [rip+park_resumed], r12
+    lea rcx, [rip+parked_pos]
+    mov rax, [rcx+rbx*8]
+    mov [rip+pe_pos], rax
+    test rax, rax
+    jz .Lskip_pe_load
+    mov rcx, [rip+n_vocab]
+    mov rdi, [rip+pe_logits]
+    imul rsi, rbx, 4
+    imul rsi, rcx
+    add rsi, [rip+parked_logits]
+    rep movsd
+.Lskip_pe_load:
     mov qword ptr [rip+cur_logits], 0
     mov qword ptr [rip+ng_done], 0  # see ng_sync
     lea rax, [rip+park_n]
@@ -887,7 +943,10 @@ keep_write:
     jnz 7f
     dec qword ptr [rsp]
     jmp 41b
-6:  mov eax, 3                      # close, then the file takes its name
+6:  call ng_save
+    test rax,rax
+    jnz 7f
+    mov eax, 3                      # close, then the file takes its name
     mov rdi, [rip+keep_fd]
     syscall
     mov eax, 82                     # rename
@@ -896,6 +955,8 @@ keep_write:
     syscall
     test rax, rax
     js 8f
+    lea rsi,[rip+ng_saved]
+    call ng_print
     mov qword ptr [rip+keep_ok], 1
     lea rsi, [rip+keep_m1]
     call out_cstr
@@ -1015,7 +1076,8 @@ keep_read:
     mov [rdx+r14*8], rax
     inc rbx
     jmp 2b
-5:  cmp r15, N_PARK
+5:  call ng_read
+    cmp r15, N_PARK
     jbe 52f
     mov r15d, N_PARK
 52: lea rsi, [rip+keep_m3]
@@ -1087,7 +1149,12 @@ gen_feed:
     rep movsd
     pop rdi
     mov rsi, rbx
-    mov qword ptr [rip+head_last], 1
+    mov eax, 1                      # final chunk needs its last logit vector
+    cmp r13, rbx
+    je .Lfeed_head
+    inc eax                         # intermediate chunk only commits hidden state and KV
+.Lfeed_head:
+    mov [rip+head_last], rax
     call fwd_run
     mov qword ptr [rip+head_last], 0
     call mtp_fill
@@ -1101,10 +1168,14 @@ gen_feed:
     cmp r13, rbx                    # only while more of the prompt follows
     je 3f
     call ck_take
-3:  lea rax, [rbx-1]
+3:  xor eax, eax                    # no stale logits on a disconnect between chunks
+    cmp r13, rbx
+    jne .Lfeed_store
+    lea rax, [rbx-1]
     imul rax, [rip+ws_size]
     add rax, [rip+ws_base]
     add rax, [rip+o_logits]
+.Lfeed_store:
     mov [rip+cur_logits], rax
     lea r12, [r12+rbx*4]
     sub r13, rbx
@@ -1308,7 +1379,35 @@ cp_fill:
 # Start of a generation: nothing sampled ahead.  With -s auto the running acceptance
 # starts again, so that a request does not inherit the profile of the one before; with
 # -s gain no copy is counted on from the request before (the doubt gn_d stays).
+# Opt-in only. Other sampling modes keep the original gain thresholds.
+.pushsection .bss
+.globl gn_code
+.balign 4
+gn_code: .zero 4
+.popsection
+.pushsection fbss,"aw",@nobits
+.balign 4
+code_active: .zero 4
+.popsection
+.pushsection .rodata
+.balign 4
+code_accept: .float 1.15
+code_continue: .float 0.78
+.popsection
 gen_begin:
+    lea rsi,[rip+ct_prior]
+    lea rdi,[rip+ct_verify]
+    mov ecx,11
+    rep movsd
+    mov dword ptr [rip+code_active], 0
+    cmp dword ptr [rip+gn_code], 0
+    je .Lprofile_ready
+    cmp qword ptr [rip+lora_count], 0
+    je .Lprofile_ready
+    cmp dword ptr [rip+smp_temp], 0
+    jne .Lprofile_ready
+    mov dword ptr [rip+code_active], 1
+.Lprofile_ready:
     cmp dword ptr [rip+sp_mode], 0
     je 1f
     mov dword ptr [rip+sp_ema], 0x3f4ccccd  # 0.8
@@ -1403,6 +1502,8 @@ gen_next:
     ja 3f
     cmp qword ptr [rip+spec_on], 0
     je 3f
+    mov qword ptr [rip+ct_count], 0
+    mov qword ptr [rip+ct_draft], 0
     mov qword ptr [rip+cp_round], 0
     mov qword ptr [rip+ext_round], 0
     call ng_sync
@@ -1471,7 +1572,17 @@ gen_next:
     mov qword ptr [rip+feed_hook], 0
     mov rsi, rsp
     mov edx, 1
+    call ct_now
+    mov [rip+ct_start], rax
     call gen_feed
+    push rax
+    call ct_now
+    sub rax, [rip+ct_start]
+    mov [rip+ct_time], rax
+    mov qword ptr [rip+ct_n], 0
+    mov qword ptr [rip+ct_k], 0
+    call ct_record
+    pop rax
     mov rcx, [rsp+8]
     mov [rip+feed_hook], rcx
     add rsp, 16
@@ -1523,7 +1634,15 @@ gen_next:
     mov [rip+sp_rng], rax           # target will use at their positions: close
 .Lgn_step:                          # (gn_hook: a further draft step, edi = the draft before it)
 5:  mov rsi, r12                    # distributions then give the same token
+    call ct_now
+    mov [rip+ct_start], rax
     call mtp_draft
+    push rax
+    call ct_now
+    sub rax, [rip+ct_start]
+    add [rip+ct_draft], rax
+    inc qword ptr [rip+ct_count]
+    pop rax
     vmovss [rip+sp_p], xmm0
     vxorps xmm1, xmm1, xmm1
     vucomiss xmm1, [rip+smp_temp]
@@ -1601,7 +1720,9 @@ gen_next:
 .Lgn_pass:                          # (gn_hook: the pass with the drafts so far)
 6:  mov rdi, r12
     call mtp_draft_end
-60: mov rdi, rbp
+60: call ct_now
+    mov [rip+ct_start], rax
+    mov rdi, rbp
     lea rsi, [r12+1]
     call fwd_run
     call mtp_fill
@@ -1630,7 +1751,13 @@ gen_next:
     jmp 7b
 71: mov [rip+pend_x], rax           # sampled already: the token of the next round
     mov qword ptr [rip+cur_logits], 0
-8:  cmp qword ptr [rip+ext_round], 0
+8:  call ct_now
+    sub rax, [rip+ct_start]
+    mov [rip+ct_time], rax
+    mov [rip+ct_n], r12
+    mov [rip+ct_k], r13
+    call ct_record
+    cmp qword ptr [rip+ext_round], 0
     jne 82f
     call gn_cpr                     # cmp qword ptr [rip+cp_round], 0; and for -s gain
     .byte 0x0f, 0x1f, 0x00
@@ -3039,6 +3166,10 @@ gn_hook:
 4:  imul edx, edx, 13
     add edx, ecx
     mov rcx, [rip+gn_calp]
+    cmp dword ptr [rip+code_active], 0
+    je .Lprior_cal
+    lea rcx, [rip+code_cal]
+.Lprior_cal:
     vmovss xmm1, [rcx+rdx*4]        # the share of such drafts that are right
     cmp dword ptr [rip+gn_cp], GN_MAGIC
     jne 45f
@@ -3057,7 +3188,12 @@ gn_hook:
     jz 5f
     vmulss xmm1, xmm1, [rip+gn_q]   # and of the chain up to it
 5:  mov rcx, [rip+gn_taup]
-    vucomiss xmm1, [rcx+r12*4]
+    vmovss xmm2, [rcx+r12*4]
+    cmp dword ptr [rip+code_active], 0
+    je .Laccept_test
+    vmulss xmm2, xmm2, [rip+code_accept]
+.Laccept_test:
+    vucomiss xmm1, xmm2
     jae 6f
     test r12, r12                   # not worth its position
     jz .Lgn_plain
@@ -3073,7 +3209,24 @@ gn_hook:
     cmp r12, 8                      # (to 15 drafts, as a copy has; by itself a chain has 8)
     jae .Lgn_pass
     mov rcx, [rip+gn_sigp]
-    vucomiss xmm1, [rcx+r12*4-4]
+    vmovss xmm2, [rcx+r12*4-4]
+    cmp dword ptr [rip+code_active], 0
+    je .Lcontinue_test
+    vmulss xmm2, xmm2, [rip+code_continue]
+    cmp dword ptr [rip+gn_code],2
+    jne .Lcontinue_test
+    lea rcx,[rip+ct_verify]
+    vmovss xmm3,[rcx+r12*4+4]
+    vsubss xmm3,xmm3,[rcx+r12*4]
+    vaddss xmm3,xmm3,[rip+ct_step]
+    vdivss xmm3,xmm3,[rip+ct_unit]
+    vmaxss xmm3,xmm3,[rip+ct_lo]
+    vminss xmm3,xmm3,[rip+ct_hi]
+    vsubss xmm3,xmm3,xmm2
+    vmulss xmm3,xmm3,[rip+ct_blend]
+    vaddss xmm2,xmm2,xmm3
+.Lcontinue_test:
+    vucomiss xmm1, xmm2
     jb .Lgn_pass
 7:  mov edi, eax
     jmp .Lgn_step
@@ -3183,3 +3336,193 @@ gn_sig:  .float 0.610, 0.753, 0.770, 0.637, 0.837, 0.720, 0.853           # afte
                                                                            # position + a step) / 60
 .set gn_q, sp_retry                 # the chain's share: sp_retry is free in this mode
 .skip 124, 0xcc                     # keeps the code of the files after this one a multiple of 256 bytes from where it was measured
+
+.pushsection .rodata
+.balign 16
+code_cal:
+    .float 0.09600000, 0.15300000, 0.26199999, 0.33300000, 0.46426176, 0.57464828, 0.62261494, 0.69926702, 0.76956475, 0.86478053, 0.92170351, 0.95920630, 0.99503850
+    .float 0.09200000, 0.18099999, 0.24300000, 0.33600000, 0.46681337, 0.54026619, 0.60962463, 0.68367454, 0.78073599, 0.86000810, 0.91735877, 0.96178414, 0.99503850
+    .float 0.09400000, 0.16500001, 0.27300000, 0.35900000, 0.48373153, 0.53779785, 0.59906441, 0.70173646, 0.79638468, 0.86382294, 0.92389796, 0.96706902, 0.99503850
+    .float 0.08200000, 0.15800001, 0.26199999, 0.35900000, 0.50467479, 0.55831267, 0.62667416, 0.70420815, 0.80960961, 0.87444756, 0.93057707, 0.97256061, 0.99503850
+.popsection
+
+.pushsection fbss,"aw",@nobits
+.balign 8
+ct_start: .zero 8
+ct_n: .zero 8
+ct_k: .zero 8
+ct_time: .zero 8
+ct_draft: .zero 8
+ct_count: .zero 8
+.popsection
+.text
+ct_now:
+    push rdx
+    lfence
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    pop rdx
+    ret
+# Per-request TSC moving means. V[n] verifies the anchor plus n drafts.
+# Compare marginal cost (V[n+1]-V[n]+draft) to time per committed token.
+.pushsection fbss,"aw",@nobits
+.balign 8
+ct_verify: .zero 36
+ct_step: .zero 4
+ct_unit: .zero 4
+.popsection
+.pushsection .rodata
+.balign 4
+ct_prior: .float 124200000,145800000,164700000,199800000,234900000,261900000,299700000,324000000,364500000
+          .float 4455000,55350000
+ct_rate: .float 0.125
+ct_lo: .float 0.36
+ct_hi: .float 0.85
+ct_blend: .float 0.50
+.popsection
+.text
+ct_record:
+    cmp dword ptr [rip+code_active],0
+    je .Lct_ret
+    mov rax,[rip+ct_n]
+    cmp rax,8
+    ja .Lct_ret
+    lea rdx,[rip+ct_verify]
+    vxorps xmm0,xmm0,xmm0
+    vcvtsi2ss xmm1,xmm0,qword ptr [rip+ct_time]
+    vmovss xmm2,[rdx+rax*4]
+    vaddss xmm3,xmm2,xmm2
+    vucomiss xmm1,xmm3
+    ja .Lct_ret
+    vsubss xmm3,xmm1,xmm2
+    vmulss xmm3,xmm3,[rip+ct_rate]
+    vaddss xmm3,xmm3,xmm2
+    vmovss [rdx+rax*4],xmm3
+    mov rax,[rip+ct_count]
+    test rax,rax
+    jz .Lct_ret
+    vcvtsi2ss xmm2,xmm0,qword ptr [rip+ct_draft]
+    vcvtsi2ss xmm3,xmm0,rax
+    vdivss xmm3,xmm2,xmm3
+    vmovss xmm4,[rip+ct_step]
+    vsubss xmm3,xmm3,xmm4
+    vmulss xmm3,xmm3,[rip+ct_rate]
+    vaddss xmm3,xmm3,xmm4
+    vmovss [rip+ct_step],xmm3
+    mov rax,[rip+ct_k]
+    inc rax
+    vcvtsi2ss xmm3,xmm0,rax
+    vaddss xmm1,xmm1,xmm2
+    vdivss xmm1,xmm1,xmm3
+    vmovss xmm2,[rip+ct_unit]
+    vsubss xmm1,xmm1,xmm2
+    vmulss xmm1,xmm1,[rip+ct_rate]
+    vaddss xmm1,xmm1,xmm2
+    vmovss [rip+ct_unit],xmm1
+.Lct_ret:
+    ret
+
+# Optional trailer of the existing private -k snapshot. Persist committed
+# token ids only. Rebuild the four-token index instead of trusting offsets.
+.pushsection .rodata
+ng_tag: .ascii "q4ng0001"
+ng_saved: .asciz "q4asm: saved n-gram tokens: "
+ng_loaded: .asciz "q4asm: loaded n-gram tokens: "
+ng_bad: .asciz "q4asm: ignored invalid n-gram trailer\n"
+ng_lf: .asciz "\n"
+.popsection
+.text
+# rsi = ids, rcx = count. Return a rolling checksum, CF on invalid id.
+ng_sum:
+    mov eax, 2166136261
+1:  test rcx, rcx
+    jz 2f
+    mov edx, [rsi]
+    cmp rdx, [rip+n_vocab]
+    jae 3f
+    xor eax, edx
+    imul eax, eax, 16777619
+    add rsi, 4
+    dec rcx
+    jmp 1b
+2:  clc
+    ret
+3:  stc
+    ret
+ng_save:
+    sub rsp,24
+    mov rax,[rip+ng_tag]
+    mov [rsp],rax
+    mov rcx,[rip+corp_n]
+    mov [rsp+8],rcx
+    mov rsi,[rip+corp]
+    call ng_sum
+    jc 1f
+    mov [rsp+16],rax
+    mov rsi,rsp
+    mov edx,24
+    mov r10d,1
+    call keep_io
+    test rax,rax
+    jnz 1f
+    mov rsi,[rip+corp]
+    mov rdx,[rsp+8]
+    shl rdx,2
+    mov r10d,1
+    call keep_io
+    add rsp,24
+    ret
+1:  mov rax,-1
+    add rsp,24
+    ret
+ng_read:
+    sub rsp,24
+    mov rsi,rsp
+    mov edx,8
+    xor r10d,r10d
+    call keep_io
+    test rax,rax
+    jnz 9f                        # legacy file ends after the last sequence
+    mov rax,[rip+ng_tag]
+    cmp [rsp],rax
+    jne 8f
+    lea rsi,[rsp+8]
+    mov edx,16
+    xor r10d,r10d
+    call keep_io
+    test rax,rax
+    jnz 8f
+    mov rdx,[rsp+8]
+    cmp rdx,1<<CORP_BITS
+    ja 8f
+    shl rdx,2
+    mov rsi,[rip+corp]
+    xor r10d,r10d
+    call keep_io
+    test rax,rax
+    jnz 8f
+    mov rsi,[rip+corp]
+    mov rcx,[rsp+8]
+    call ng_sum
+    jc 8f
+    cmp rax,[rsp+16]
+    jne 8f
+    mov rsi,[rip+corp]
+    mov rcx,[rsp+8]
+    call corp_add
+    lea rsi,[rip+ng_loaded]
+    call ng_print
+    jmp 9f
+8:  lea rsi,[rip+ng_bad]
+    call out_cstr
+    call out_flush
+9:  add rsp,24
+    ret
+ng_print:
+    call out_cstr
+    mov rax,[rip+corp_n]
+    call out_u64
+    lea rsi,[rip+ng_lf]
+    call out_cstr
+    jmp out_flush

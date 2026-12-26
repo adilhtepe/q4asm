@@ -3462,6 +3462,79 @@ and the state of `gen` against the build of `84d3c8f`, T-ISA with the model, T-C
 T-BATCH, T-TWO, T-SPEC and T-SRV. It takes the machine while it runs and waits for the
 owner's word.
 
+<a id="d91"></a>**D91 - The engine of the development server is part of `main` (2026-12-25, on request: work on the open items, every trial on the server).**
+
+**What was found.** The service on the server had run a build since 2026-12-21 whose sources
+were in no branch on GitHub: one commit that was never pushed (`5b1bd41`, 2026-12-20) and,
+on top of it, changes in nine files that were never committed. D87 and D89 had merged every
+branch and could not see them. They are now a commit as they stood, and that commit, built
+on the server under `en_US.UTF-8`, gives the installed binary bit for bit (sha256
+`5c0134e7...`); under `C` it does not. So the order in which the server's builds were
+linked, which D87 left open, is that of `en_US.UTF-8`.
+
+**What it brings.** `-s code` and `-s hermes`, drafting thresholds for greedy code with an
+adapter, the second weighed against what drafts and verification cost in the request that
+runs; draft rows for Rust, Go and JavaScript when the last message names the language; a
+checkpoint at the exact place where conversations part (it was 128 tokens before,
+[D50](#d50)); the logits of a prompt's end kept with a parked conversation; a long prompt
+that gives way to a short request, up to eight times, where [D35](#d35) had taken that out;
+n-gram tokens in the file of kept conversations; no output layer for the parts of a prompt
+that are not its last; kernels that take two to eight activations a pass; `reasoning` as
+Hermes Agent sends it, and `max` and `ultra` as names for `xhigh`; a shorter path for
+adapters of rank 16 and 32. [usage.md](usage.md#options-before-the-command-in-this-order) and
+[architecture.md](architecture.md) describe them. No measurement of these changes against
+the build before them was written down in this repository; the experiments that came after
+them on the server (57 to 67 in its `build/`) were not installed and are not part of this.
+
+**The merge.** Four files had conflicts. In `src/http.s` D90 had marked the rest of the old
+ten-second quantum as dead; the server's work uses it again, so its code stands and the
+marks are gone. In `src/main.s` the two values of `-s` went into the reader of options that
+D90 wrote, and into the usage text.
+
+**Placement.** The layout to keep is now the one of the installed build, since that is the
+one that ran. Against it, 234 code symbols lie where they were, 172 behind `src/main.s` a
+whole page on, and every constant and every variable of it in the same place of its page;
+only 14 symbols inside `gguf.s`, `main.s` and `tok.s` moved otherwise. Two
+things had to be done for that. The `.skip` of `src/main.s` have new sizes. And ld begins
+the variables at a page only where that takes fewer pages than beginning them where the
+constants end; the merged program was on the wrong side of that rule, so that every
+variable lay 872 bytes further into its page on the server and 920 on the laptop, whose
+tools add a note of 48 bytes. 3,000 unused bytes at the end of the program (`src/zzio.s`)
+bring it back on both.
+
+**What a review of the merge found.** Two defects that neither side had alone, both
+corrected through a call in the place of an instruction of the same length, so that nothing
+measured moved (`src/zzhook.s`):
+
+- `hc_mix` normalizes and quantizes in one pass since the server's work, and then always
+  put the activation into the order that the AVX kernel for Q8_0 rows reads. The kernels
+  for AVX2 and AVX-VNNI ([D87](#d87)) read it in the order of the file, so on every machine
+  but the server each hyper-connection product was wrong: on a written matrix the values
+  were off by as much as the largest of them. The server, which has AVX only, was not
+  affected. No check without the model ran that code; T-HC, new, does, and fails with the
+  code before the correction.
+- A long prompt gave way to a short request although the second fiber was free to take it,
+  which cost two copies of the conversation's state and left the long prompt on the fiber
+  that cannot give way. It gives way now only when both have a request.
+
+Two smaller findings are left open in [plan.md](plan.md#open).
+
+**Checks corrected.** `tools/elf2macho.py` refused a program whose constants and variables
+share a page of the ELF file; it writes every segment to pages of its own now, and
+T-MACHO compares by address. T-MACHO finds a versioned `llvm-objdump`, as Ubuntu has it.
+
+**Verified on the server**, with the service running and at the lowest priority:
+`make check-nomodel` (the first run there of the checks of D90: with the build of `b4b5e11`
+all passed but T-MACHO, for the name of the tool), T-TOK with 34 texts of 34 as in llama.cpp,
+the two beyond 65,536 bytes among them, and T-CHAT. `make check-nomodel` was run again, with
+T-HC, after the two corrections above, and all three once more on 2026-12-26 with the tree
+that was merged into `main`, whose binary is the same as after the corrections (sha256
+`922e2432...`).
+
+**Not verified.** Nothing has loaded the weights with this build. The service holds 60 GB
+and leaves no room for a second engine, so T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV, T-AGAIN
+and the measurement against the installed build wait until it may be stopped.
+
 <a id="d92"></a>**D92 - Kernels for AVX-512 with VNNI (2026-12-26, on request: optimize for the server's processor, a Ryzen 9 7950X).** Zen 4 has `vpdpbusd` in the EVEX form only.
 The program looked for AVX-VNNI and gave this processor the AVX2 kernels. `src/zenv.s`
 now knows a fourth level, `avx512` (F, DQ, BW, VL, VNNI and a system that keeps the zmm
@@ -3522,3 +3595,29 @@ system does not tell the cpus, the thresholds are the first ones again, as the n
 not known there. T-ARGS asks the system and not the program for the shape of the machine,
 T-ISA asks that a level the processor lacks is refused, and T-PLACE follows `zk_zen4.s`
 (its lines are new in `tests/place.txt`; no other place changed).
+
+<a id="d94"></a>**D94 - The AVX-512 kernels beside the engine of the development server (2026-12-26, on request).**
+The branch of [D92](#d92) and [D93](#d93) began before [D91](#d91) was in `main`; `main` is merged
+into it.
+
+One defect that neither side had alone: `hc_mix` quantizes its activation itself since D91 and
+`hc_order` (`src/zzhook.s`) knew two orders, that of the AVX kernels and that of the file. The
+kernels of `src/zk_zen4.s` read a third, eight blocks in turn, so with AVX-512 every
+hyper-connection product was wrong, by up to 0.96 of the largest value. `hc_order` calls
+`zk_tr8` at that level now, and T-HC, which came with D91, fails without it.
+
+`gn_hook` has the thresholds of `-s code` and `-s hermes` on top of the table of the machine
+(`gn_taup`, `gn_sigp`). Their factors, 1.15 and 0.78, now multiply the thresholds of the machine, and
+the costs `-s hermes` begins with (`ct_prior`; `-s code` does not use them) stay those of the server;
+neither has been measured with AVX-512.
+
+The kernels for AVX2, AVX and AVX-VNNI lie one page further on than in `main`, as D92 has it, and
+`zk_zen4.s` is new in `tests/place.txt`; nothing else lies elsewhere than in `main`.
+
+On the Ryzen 9 7950X, `-t 8 -s gain`, the two sets of nine requests of D93: 38.6 tokens a second
+with the build of D93 and 40.1 with this one, 42.1 and 42.7; the answers are those of D93, byte
+for byte. With 80 and 130 million cycles a token in place of 105, the first set gives 39.0 and
+38.7, so the thresholds stay.
+
+Reviewed before the commit by agents that had not made the merge: every way of an activation to a
+kernel, and both parents against the result. They found nothing in the code.

@@ -106,7 +106,7 @@ usage += [SCALED[:1], SCALED[:2], SCALED, [o for option in VALUED[:9] for o in o
 # A value that is not what the option takes.
 for option, values in [("-t", ["x", "2x", "", "-1", "4294967296"]),
                        ("-b", ["0", "129", "x", "2x", "", "18446744073709551617"]),
-                       ("-s", ["x", "1x", "", "autox", "gains"]),
+                       ("-s", ["x", "1x", "", "autox", "gains", "codex", "cod", "hermesx", "herme"]),
                        ("-q", ["7", "3", "x", "6x", ""]),
                        ("-K", ["x", "9x", "", "2147484"])]:
     usage += [[option, value] + EXP for value in values]
@@ -162,11 +162,11 @@ with tempfile.TemporaryDirectory() as empty:
 complete = [EXP, FLAGS + EXP, ["-t", "2", "-b", "2", "-l", "-P", "-G"] + EXP]
 complete += [[flag] + EXP for flag in FLAGS]
 complete += [option + EXP for option in VALUED] + [SCALED + EXP]
-# The ends of the limits, and the three kinds of -s.
+# The ends of the limits, and the kinds of -s.
 complete += [[option, value] + EXP for option, value in
              [("-t", "1"), ("-t", "48"), ("-b", "1"), ("-b", "128"), ("-b", "0128"), ("-q", "4"),
               ("-q", "6"), ("-K", "0"), ("-K", "2147483"), ("-s", "1"), ("-s", "4"), ("-s", "9"),
-              ("-s", "auto"), ("-s", "gain")]]
+              ("-s", "auto"), ("-s", "gain"), ("-s", "code"), ("-s", "hermes")]]
 # Other orders: all options from the last to the first, every option before the one that
 # docs/usage.md lists above it, the adapters among the others, and as many adapters as fit.
 groups = VALUED[:9] + [[flag] for flag in FLAGS]

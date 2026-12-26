@@ -20,22 +20,16 @@ h_mode: .space 8                    # handle: 0 = read and answer, 1 = side door
                                     # is not run, rax = 1), 2 = the bytes are there (h_len)
 .balign 8
 h_len: .space 8                     # bytes of the request handle found to be a chat request
-# The next three and pq_y are what is left of the ten-second quantum: a prompt that had
-# been processed for ten seconds while a request waited stopped in feed_check (yielded =
-# 1), went to the end of the queue and was run again.  D35 took that out of feed_check
-# when the second fiber came.  Since then yielded is never anything but 0, cur_y and t_run
-# are written and never read, and pq_y is only copied (up the queue and into cur_y).  The
-# instructions that still write and test them (marked "quantum" in serve, f1_main and
-# side_door, and at .Lgone of chat.s) change nothing, and stay with the variables: without
-# them the code and the variables behind them would move, and their place is kept
-# (docs/agent-engineering.md, Code placement).  They can go with a change after which
-# the speed is measured anew.
+# The next three and pq_y let a long prompt give way to a short request (feed_check): the
+# prompt that is processed on the first fiber stops (yielded = 1), goes back into the queue
+# right behind the short request, and is run again, where it finds what it has done among
+# the kept sequences.
 .balign 8
-cur_y: .space 8                     # quantum: written, never read (the request may give way)
+cur_y: .space 8                     # how many times the request that runs may still give way
 .balign 8
-t_run: .space 8                     # quantum: written, never read (now_ms when it started)
+t_run: .space 8                     # now_ms when it started
 .balign 8
-yielded: .space 8                   # quantum: always 0 (the request stopped to let another go first)
+yielded: .space 8                   # not 0: the request stopped to let another go first
 .bss
 .balign 64
 .lcomm lfd, 8
@@ -43,11 +37,12 @@ yielded: .space 8                   # quantum: always 0 (the request stopped to 
 .lcomm main_tid, 8
 .lcomm quit, 8                      # SIGTERM or SIGINT came: end after keeping the conversations
 .equ PQ_N, 8                        # chat requests that can wait
-.equ QUANTUM, 10000                 # quantum, see cur_y: used nowhere (it was the ten seconds, in ms)
+.equ QUANTUM, 10000                 # initial prefill time slice, milliseconds
+.equ Y_BUDGET, 8                    # maximum interruptions of a single prefill
 .lcomm pq_fd, PQ_N*8                # the queue, the oldest first: connection,
 .lcomm pq_buf, PQ_N*8               # request bytes,
 .lcomm pq_len, PQ_N*8               # their number,
-.lcomm pq_y, PQ_N*8                 # (quantum, see cur_y: written and copied, never used)
+.lcomm pq_y, PQ_N*8                 # and its remaining yield budget
 .lcomm pq_n, 8
 .lcomm bf, (PQ_N+3)*8               # request buffers not in use
 .lcomm bf_n, 8
@@ -321,7 +316,7 @@ serve:
     mov [rip+req], rax
     mov rax, [rip+pq_len]
     mov [rip+h_len], rax
-    mov rax, [rip+pq_y]             # quantum: does nothing, see cur_y
+    mov rax, [rip+pq_y]
     mov [rip+cur_y], rax
     mov rcx, [rip+pq_n]
     dec rcx
@@ -338,7 +333,7 @@ serve:
     lea rdx, [rip+pq_len]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
-    lea rdx, [rip+pq_y]             # quantum: does nothing, see cur_y
+    lea rdx, [rip+pq_y]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
     inc rax
@@ -383,20 +378,32 @@ serve:
     jmp 1b
 31: mov [rip+cfd], rax
     mov qword ptr [rip+h_mode], 0
-    mov qword ptr [rip+cur_y], 1    # quantum: does nothing, see cur_y
+    mov qword ptr [rip+cur_y], Y_BUDGET
 4:  mov qword ptr [rip+client_gone], 0
-    mov qword ptr [rip+yielded], 0  # quantum: it is 0 already
+    mov qword ptr [rip+yielded], 0
     mov rdi, [rip+cfd]              # 30 s to receive, 30 s for a send to make progress
     mov esi, 30
     call sock_timeouts
-    call now_ms                     # quantum: only for t_run, which is not read
+    call now_ms
     mov [rip+t_run], rax
     call handle
     mov qword ptr [rip+cur_logits], 0   # the workspaces they lie in are the other fiber's too
-    cmp qword ptr [rip+yielded], 0  # quantum: always 0, so always to 5; what follows, up
-    je 5f                           # to the jump before 5, is never reached (see cur_y).  It was:
-    mov rax, [rip+pq_n]             # it let another go first: to the end of the queue, and
-    lea rcx, [rip+pq_fd]            # it does not give way again
+    cmp qword ptr [rip+yielded], 0
+    je 5f
+    # feed_check made room. Resume immediately after the short request.
+    mov rax, [rip+pq_n]
+.Lq_open:
+    cmp rax, 1
+    jbe .Lq_slot
+    .irp field, fd, buf, len, y
+    lea rcx, [rip+pq_\field]
+    mov rdx, [rcx+rax*8-8]
+    mov [rcx+rax*8], rdx
+    .endr
+    dec rax
+    jmp .Lq_open
+.Lq_slot:
+    lea rcx, [rip+pq_fd]
     mov rdx, [rip+cfd]
     mov [rcx+rax*8], rdx
     lea rcx, [rip+pq_buf]
@@ -406,9 +413,10 @@ serve:
     mov rdx, [rip+h_len]
     mov [rcx+rax*8], rdx
     lea rcx, [rip+pq_y]
-    mov qword ptr [rcx+rax*8], 0
-    inc rax
-    mov [rip+pq_n], rax
+    mov rdx, [rip+cur_y]
+    dec rdx
+    mov [rcx+rax*8], rdx
+    inc qword ptr [rip+pq_n]
     jmp 1b
 5:  mov eax, 3                      # close
     mov rdi, [rip+cfd]
@@ -470,20 +478,20 @@ f1_main:
     lea rdx, [rip+pq_len]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
-    lea rdx, [rip+pq_y]             # quantum: does nothing, see cur_y
+    lea rdx, [rip+pq_y]
     mov rsi, [rdx+rax*8+8]
     mov [rdx+rax*8], rsi
     inc rax
     jmp 2b
 3:  mov qword ptr [rip+h_mode], 2
-    mov qword ptr [rip+cur_y], 0    # quantum: does nothing, see cur_y
+    mov qword ptr [rip+cur_y], 0    # the second fiber does not give way
     mov qword ptr [rip+client_gone], 0
-    mov qword ptr [rip+yielded], 0  # quantum: it is 0 already
+    mov qword ptr [rip+yielded], 0
     mov qword ptr [rip+head_last], 0
     mov rdi, [rip+cfd]
     mov esi, 30
     call sock_timeouts
-    call now_ms                     # quantum: only for t_run, which is not read
+    call now_ms
     mov [rip+t_run], rax
     call handle
     mov eax, 3                      # close
@@ -767,8 +775,8 @@ side_door:
     mov [rcx+rax*8], rsi
     lea rcx, [rip+pq_len]
     mov [rcx+rax*8], rdx
-    lea rcx, [rip+pq_y]             # quantum: does nothing, see cur_y
-    mov qword ptr [rcx+rax*8], 1
+    lea rcx, [rip+pq_y]
+    mov qword ptr [rcx+rax*8], Y_BUDGET
     inc rax
     mov [rip+pq_n], rax
     jmp 2f
@@ -790,15 +798,54 @@ side_door:
     pop rbx
 9:  ret
 
-# feed_hook of the server (called before every batch of a prompt): client_check, which
-# also reads a connection that waits.  -> rax != 0: stop (the client left, or the server
-# is to end).  Clobbers all caller-saved registers.
-# Until D35 a prompt also stopped here after ten seconds to let a waiting request go
-# first (see cur_y); the test and label 8 stood around that and stay so that nothing moves.
+# Only fiber zero may yield, up to Y_BUDGET times. Move the first small
+# queued request to the front. Keep the rest in order, with one free slot
+# for the paused request. No fiber switch between selection and reinsertion.
 feed_check:
     call client_check
     test rax, rax
     jnz 9f
+    cmp qword ptr [rip+cur_y], 0
+    je 8f
+    cmp qword ptr [rip+h_len], 65536
+    jb 8f
+    call pq_wait                    # rcx = pq_n, 0 while the second fiber is free (zzhook.s)
+    .skip 2, 0x90                   # as long as the load it replaced
+    test rcx, rcx
+    jz 8f
+    cmp rcx, PQ_N
+    jae 8f
+    call now_ms
+    sub rax, [rip+t_run]
+    mov edx, QUANTUM
+    cmp qword ptr [rip+cur_y], Y_BUDGET
+    je .Lq_time
+    mov edx, QUANTUM*3              # longer slices on resumption to bound overhead
+.Lq_time:
+    cmp rax, rdx
+    jb 8f
+    xor ecx, ecx
+    lea rdi, [rip+pq_len]
+1:  cmp qword ptr [rdi+rcx*8], 32768
+    jbe 2f
+    inc rcx
+    cmp rcx, [rip+pq_n]
+    jb 1b
+    jmp 8f
+2:  test rcx, rcx
+    jz 3f
+    .irp field, fd, buf, len, y
+    lea rdi, [rip+pq_\field]
+    mov rax, [rdi+rcx*8]
+    mov rdx, [rdi+rcx*8-8]
+    mov [rdi+rcx*8-8], rax
+    mov [rdi+rcx*8], rdx
+    .endr
+    dec rcx
+    jmp 2b
+3:  mov qword ptr [rip+yielded], 1
+    mov eax, 1
+    ret
 8:  xor eax, eax
 9:  ret
 

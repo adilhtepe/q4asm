@@ -134,12 +134,14 @@ Points worth knowing:
   the last six prompts (an agent framework may go back a few turns,
   [D52](decisions.md#d52)), and the others spread over the whole sequence, so that a new conversation that begins like an earlier
   long one (the same system prompt and tools) goes back to a checkpoint near the end of
-  what they share ([D49](decisions.md#d49)). When a new conversation parts from the one it
-  shares its beginning with, a checkpoint 128 tokens before the parting point is taken and
-  pinned: it does not give way while the conversation grows, and the next new conversation,
-  which may part a few tokens earlier or later (a date or an id), goes back to it
-  (`ck_pin`, [D50](decisions.md#d50)); when the cache went back to a checkpoint already
-  inside those 128 tokens, that one is pinned ([D53](decisions.md#d53)). The server's log line gives, per request, the
+  what they share ([D49](decisions.md#d49)).
+  A long shared prefix (at least 1,024 tokens) can now be checkpointed at the
+  exact divergence. Otherwise the first message boundary at or beyond token 256
+  is a candidate before generation. An existing nearby pin can stay. Token IDs
+  must still match before reuse. This updates the earlier 128-token margin
+  ([D50](decisions.md#d50), [D53](decisions.md#d53)). Intermediate prefill
+  chunks skip the output projection. Only a final chunk exposes logits.
+  The server's log line gives, per request, the
   tokens taken from the cache and the tokens the prompt shared with the sequence it went
   on from.
 - **Several conversations.** A prompt that would overwrite 256 tokens or more of the
@@ -503,3 +505,13 @@ standard output ends in `out_write` (`zzio.s`), which writes all of the bytes or
 program with a message and exit status 1. The command `serve` drops them and goes on.
 Where the code does not meet the rule,
 [plan.md](plan.md#open-items) lists it.
+
+### Short requests during long prefill
+
+When both fibers are busy, the primary fiber may yield after 10 s of
+prefill for a request of at least 64 KiB. The first queued request of at most
+32 KiB moves to the front if a spare queue slot is available. The suspended
+request follows it, with its normal token-prefix check on resumption.
+Wire bytes are a scheduling heuristic. Neither generation nor the secondary
+fiber is preempted. Up to seven more yields are allowed, each after at least
+30 s of resumed prefill. See tests/latency_queue.py (fresh server, port argument).

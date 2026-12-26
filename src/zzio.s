@@ -73,3 +73,11 @@ out_write:
 die_flush:
     mov qword ptr [rip+out_dying], 1
     jmp out_flush
+
+# ld begins the variables at a page only where that takes fewer pages than beginning them
+# where the constants end; elsewhere every variable lies in another place of its page than
+# in the build that was measured.  These bytes, the last of the program and never touched,
+# make it so: the variables then end shortly before the end of a page (T-PLACE compares
+# where .data begins).
+.section zvars,"aw",@nobits
+.skip 3000

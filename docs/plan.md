@@ -314,9 +314,6 @@ two memory nodes. The rules of the machine:
 
 Robustness:
 
-- The order of the files in the link is the locale's and is not fixed in the Makefile:
-  which order the server's builds had has to be read there first
-  ([D87](decisions.md#d87)).
 - With two groups of cpus each takes half the threads whatever its size, so a mask that
   leaves two cpus of one node and twelve of the other puts seven threads on the two;
   nothing is announced ([usage.md](usage.md#the-machine)).
@@ -339,32 +336,28 @@ Engine code:
 - Generation with copy drafts is 0.4% slower since the larger activation slots of
   batches of 128; no place for the slots was found that gets it back
   ([D48](decisions.md#d48)).
-- The dead instructions of the ten-second quantum that [D35](decisions.md#d35) removed are
-  still in [`src/http.s`](../src/http.s) and [`src/chat.s`](../src/chat.s), marked as such:
-  a few stores and a call of `now_ms` a request, and a branch that is never taken. Taking
-  them out moves the code and the variables behind them, so it goes with a change after
-  which the speed is measured anew ([D90](decisions.md#d90)).
+- `-s hermes` weighs drafts by the cycles that passes take, from fixed starting values
+  measured on the server; a pass that takes more than twice the value of the moment is left
+  out of the mean. Where every pass takes that long, the starting values stay for the whole
+  request and the weighing is wrong there. Speed only; found by reading
+  ([D91](decisions.md#d91)).
+- A long prompt that has given way is accounted wrongly when it goes on: with `-L` the same
+  request is saved again each time, and what it had computed itself is reported to the
+  client as cached tokens ([D91](decisions.md#d91)).
 - Nothing deletes the requests the service saves with `-L`, about 100 MB a day at the
   traffic of 2026-12-10
   ([machines/dl360p.md](machines/dl360p.md#rules-for-working-on-this-machine)).
 
 Checks:
 
-- `make check` with the build of `main`. With the build of [D89](decisions.md#d89) its
-  checks have run on the laptop only, where three parts cannot run: T-TOK and T-FWD* (no
-  llama.cpp tree), the step of T-BATCH with `-P` (11 GiB), and the model with a private
-  copy of every matrix; with the build of [D90](decisions.md#d90) only those without the
-  model have run ([D87](decisions.md#d87),
-  [machines/laptop.md](machines/laptop.md#what-is-verified)).
-- `make check` begins with `make check-nomodel` since [D90](decisions.md#d90). None
-  of the checks new in it has run on the server. Three depend on its tools: T-PLACE,
-  whose list was written with binutils 2.47 where the server has 2.46; T-ABS, which reads
-  the output of `objdump`; and T-MACHO, which needs `llvm-objdump`; whether the server
-  has that is not on record.
-- The two texts T-TOK gained in D90, pieces beyond 65,536 bytes, have not been compared
-  with llama.cpp ([D90](decisions.md#d90)).
-- T-SRV and T-AGAIN with that build, on any machine; T-AGAIN needs a file with a draft
-  block ([D89](decisions.md#d89)).
+- `make check` with the build of `main`. On the server the build of
+  [D91](decisions.md#d91) has passed what loads no weights: `make check-nomodel`, T-TOK and
+  T-CHAT. What loads them needs the service stopped and has not run with it: T-ISA with
+  the model, T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN.
+- The changes that came with [D91](decisions.md#d91) have no checks of their own in
+  `make check`: a long prompt that gives way (`tests/latency_queue.py`) and the reuse of a
+  system prompt (`tests/prefix_latency.py`) are run by hand, and nothing checks the n-gram
+  tokens in the file of kept conversations.
 - `make check` on the server runs the `-M` cases of T-SPEC and T-AGAIN with the
   downloaded draft block, the `MTP` of its `local.mk`. With the block the service serves
   they have run twice on record: alone before it was installed on 2026-12-18 (100 lines,
@@ -396,7 +389,8 @@ Checks:
 
 Measurements:
 
-- The build of `main` against the build of `74a29ad`, in turn: what `d279755`, D87, D89
+- The build of `main` against the build the service runs (`5c0134e7`, [D91](decisions.md#d91)),
+  with its options, and against the build of `74a29ad`, in turn: what `d279755`, D87, D89
   and D90 (which moved the constants and variables by a page) cost or gain together, and
   whether the padding behind `src/main.s` is worth keeping ([D89](decisions.md#d89),
   [D90](decisions.md#d90)).
@@ -424,8 +418,6 @@ Measurements:
 
 Documents:
 
-- The lines `q4asm env` prints on the server are derived from the rules and not printed
-  there yet ([usage.md](usage.md#the-machine)).
 - The state of the hardware prefetchers was not read from the processors; that both are
   on is taken from measurements ([machines/dl360p.md](machines/dl360p.md#hardware)).
 - The rows of a measurement with `tests/bench_live.py` in the repository, and a test

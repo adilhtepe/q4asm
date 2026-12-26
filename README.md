@@ -4,9 +4,9 @@
 written entirely in x86-64 assembly.**
 
 q4asm runs Qwen4-35B-A3B (a 35-billion-parameter mixture-of-experts model, GGUF
-architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 29,400 lines of GNU
+architecture `qwen4exp`) on a two-socket Xeon server from 2013. It is 30,600 lines of GNU
 assembler (the port to AArch64 begun under `a64/` is 6,800 more), links to nothing, and
-builds into a static binary of 300 KB. On that server it
+builds into a static binary of 350 KB. On that server it
 generated text 1.4 to 2 times as fast as llama.cpp with the same model file when the two
 were measured back to back (2026-12-07), it has become faster since ([Results](#results)),
 and it produces text of the same quality.
@@ -220,7 +220,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 28 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI, the fourth, `zk_zen4.s`, has the kernels for AVX-512; `macos.s` is the system-call layer of the macOS build |
+| `src/` | The engine: 29 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI, the fourth, `zk_zen4.s`, has the kernels for AVX-512; `macos.s` is the system-call layer of the macOS build |
 | `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests; the benchmarks (`bench_requests.py`, `bench_long.py`, `bench_live.py`); `darwin_emu.s`, a stand-in for the macOS kernel |
 | `data/` | `draft-ids.txt`, the tokens the draft head covers first (`-F`), and the prompts it was made from |
@@ -243,7 +243,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D93) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D94) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/arm64.md](docs/arm64.md) | The AArch64 port: plan, conventions, milestones A1 to A8 and what is checked |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |
@@ -285,9 +285,11 @@ The engine does what it was built for and runs as a service on its target server
 speed on this page are of the builds up to 2026-12-20 ([D86](docs/decisions.md#d86)). The
 build of `main` since the merges of 2026-12-24 ([D87](docs/decisions.md#d87),
 [D89](docs/decisions.md#d89)) was checked on the laptop only, and what was added on
-2026-12-25 ([D90](docs/decisions.md#d90)) there without the model; `make check` on the server
-and a measurement there against the build measured last are open, so that the server's
-speed is what it was is expected, not measured. By design it serves one model, two
+2026-12-25 without the model: [D90](docs/decisions.md#d90), and the engine the service had
+run since 2026-12-21, which was in no branch until then ([D91](docs/decisions.md#d91)). On
+the server the checks that load no weights pass; the others and a measurement against the
+build the service runs are open, so that the server's speed is what it was is expected,
+not measured. By design it serves one model, two
 requests at a time, on the loopback interface. Not implemented: `n`, `logprobs`, JSON schemas beyond the type of a value, images. The context is limited to 131,072 tokens. Details: [docs/usage.md](docs/usage.md#limits).
 
 ## How it was built
