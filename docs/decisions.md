@@ -3542,3 +3542,115 @@ T-SPEC, 21 T-SRV) are not a measurement.
 
 **Not verified.** The speed against the installed build. The kernels for AVX2 and AVX-VNNI
 with the model since the merge, which this processor cannot run.
+
+<a id="d92"></a>**D92 - Requests that wait: signs of life, no second reading, no lost counts (2026-12-26, on request: look for optimizations and build them in).**
+
+**What was found**, in the log of six days on the development server (2,426 requests; numbers
+of tokens and times only). 13.9 million prompt tokens were read; with every token kept that
+had been read once it would have been 8.7 million. 1.2 million of the difference went to
+requests that began like one which was being read at that moment on the other fiber: only a
+finished sequence could be continued. 210 requests ended without an answer, 50 of them after
+290 to 310 s of reading, 39 after 890 to 910 and 20 near 610. That these are limits of
+clients on the time without a byte is an inference.
+
+**What was built** (`src/zserve.s`; the code before it calls it through instructions of the
+same length, and none of it moved, T-PLACE).
+- A stream gets its head and a chunk with an empty `delta` after 10 s of reading and about
+  every 10 s from then on.
+- A request with the same beginning waits for the other's reading when that saves 1,024
+  tokens, and goes on from a copy at a checkpoint.
+- A request whose client left while it was in the queue is not begun.
+- A long prompt that gave way is saved once by `-L`, and its counts and its time are those
+  of its first start; open since [D91](#d91).
+
+**Cost.** The copy passes through the spare place of the kept conversations. Without `-k` that
+memory was never used before; now a copy takes it, about 22 KB a token, and it stays in use.
+
+**Verified** with a stub in the place of the model (T-STUB): the answers byte for byte, with
+either request cut, with a short request during the wait and with every place taken. An
+independent review found no fault in the code, but faults put into it that the check did not
+see; it sees them now. **Not verified:** the copy of the real caches, its time, and what the chunks do to
+the clients' limits. None of it has run with the model.
+
+<a id="d93"></a>**D93 - Short conversations give way first, and `-c` says how many are kept (2026-12-26, with [D92](#d92)).**
+
+**What was found.** Of the 5.2 million tokens that were read twice in those six days, 3.2
+belonged to conversations that had been pushed out of the four places or had no checkpoint
+left. Requests of a few hundred tokens that come once (a title, a summary) take a place like
+any other: the oldest gave way whatever its length. And when a kept conversation came back while all
+places were taken, the oldest of the others was dropped for the current one, though the one
+that came back left a place.
+
+**What was built** (`src/zpark.s`).
+- The oldest conversation below 4,096 tokens gives way, and the oldest of all only when there
+  is none. One that comes back changes places with the current one.
+- `-c <n>` keeps 1 to 16 conversations, 4 without it.
+- At the end the server does not write the file of `-k` when no chat request ran since it was
+  read or written.
+- `-q` enters the identity of that file: states computed with coarser weights are not those
+  of the model.
+- The large part of a checkpoint is copied on all threads.
+
+**What it gives**, by `tools/keep_sim.py` on 2,247 saved prompts of 121.7 million tokens.
+Tokens read, in millions:
+
+| Rule | 4 places | 5 | 6 | 8 |
+|---|---|---|---|---|
+| before | 12.15 | 10.80 | 10.28 | 9.55 |
+| oldest gives way, places change | 11.21 | 10.46 | 9.90 | 9.53 |
+| short ones first (the engine) | 10.32 | 9.94 | 9.70 | 9.32 |
+| a short current one is not kept either | 10.32 | 9.94 | 9.61 | 9.24 |
+
+15% less with four places, by a model that leaves out the answers, restarts and requests at
+the same time; it compares rules and does not foretell a server. The last row is not built:
+it gains nothing with four places. More places gain less than the rule does, and the
+development server has no memory for them beside its model.
+
+**Verified** without the model (T-KEEP; a file written by the build before is read). **Not
+verified:** anything with the weights; the gain on a server.
+
+**Found when D92 and D93 were merged.** D92 kept the current conversation with `park_save`,
+which looks through all 16 places, and those beyond `-c` have no memory any more. The two
+branches merged without a conflict there, and each passed its checks alone. Together the
+server ended with a segmentation fault as soon as a fifth conversation was to be kept for a
+copy. D92 calls `park_keep` now, and T-STUB, which links both, fails with the old call.
+
+<a id="d94"></a>**D94 - An installer that fits the service to the machine (2026-12-26, on request).**
+`deploy/install` asks the engine (`env`, `list`, `render`) instead of repeating its rules
+where it can, prints every choice with its number, and changes nothing unless told. The
+memory decides whether the lookup tables are copied and how many conversations are kept; the
+size of the file of `-k` decides how long systemd waits at a stop.
+
+A running service is stopped only with `--restart`. A server that ends is taken back; one
+that is slow is not, since a model may take minutes to load. Every unit that is replaced is
+kept under a name of its own, since `rollback` knows one unit only and one written by hand is
+nowhere else. It refuses while a drop-in file replaces the command line, because a new unit
+would then change nothing.
+
+Left out: uninstalling, and removing old files. `TimeoutStopSec` of the two units in the
+repository went from 120 to 300 s: five conversations of 111,000 tokens are 21 GB, for which
+120 s were computed to be just enough.
+
+**Verified** with stand-ins for systemd (T-INSTALL), and `plan` on the development server with
+its real model and service. **Not verified:** `apply` and `rollback` against a real systemd.
+
+<a id="d95"></a>**D95 - The conversion of BF16 matrices is an explicit file (2026-12-26).** The
+matrices of the served model were converted by a script outside the repository
+([machines/dl360p.md](machines/dl360p.md#the-served-model-since-2026-12-25)); prompts are read
+18 to 20% faster since. `tools/q8_convert.py` does it for any model file. By default it writes
+an overlay, a small file with the converted matrices alone that is given before the model.
+
+Chosen over a conversion inside the engine at load: the precision that is lost is then in a
+file someone named, and the engine did not have to change. Chosen over a whole file as the
+default: no second copy of 51 GB, and the model file stays as published. Costs: the order of
+the arguments matters and a wrong order is silent; the originals are copied into memory too
+and count in the engine's memory decision. A whole file (`--whole`) has neither.
+
+Not converted: the indexer and the router, because their results choose cells and experts; the
+output layer, because the draft head copies its rows.
+
+**Verified.** T-Q8CONVERT, and a run on the published model file: the 198 matrices of the
+record, byte for byte those of the file that is served. The first run on that file converted
+nothing: it gives every tensor four dimensions, the test's files had two. The tool takes
+trailing dimensions of 1 now and the test writes them. **Not verified:** the model with an
+overlay in place of the whole file.

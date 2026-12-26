@@ -336,19 +336,43 @@ Engine code:
   out of the mean. Where every pass takes that long, the starting values stay for the whole
   request and the weighing is wrong there. Speed only; found by reading
   ([D91](decisions.md#d91)).
-- A long prompt that has given way is accounted wrongly when it goes on: with `-L` the same
-  request is saved again each time, and what it had computed itself is reported to the
-  client as cached tokens ([D91](decisions.md#d91)).
-- Nothing deletes the requests the service saves with `-L`, about 100 MB a day at the
+- The copy for a request that waited ([D92](decisions.md#d92)) moves the caches twice, through
+  the spare place. A direct copy between the caches of the two fibers would need neither the
+  second pass nor that memory; the stub model of T-STUB cannot check it.
+- A request in the queue gets no sign of life, nor does a stream while it has given way. A
+  request that waits on the second fiber does not give way to short ones
+  ([D92](decisions.md#d92)).
+- Kernels, each worth at most 1 to 2% by its share of the time, found by reading
+  (2026-12-26) and not tried: Q6_K experts through `kern_head_quad`; the pooled keys of the
+  indexer, the routers and the indexer's projections in shorter types; fewer candidates
+  before the choice of the pool.
+- Nothing deletes the requests the service saves with `-L`, nor old releases or unused files
+  of `-k` (`deploy/install plan` names the last); the requests are about 100 MB a day at the
   traffic of 2026-12-10
   ([machines/dl360p.md](machines/dl360p.md#rules-for-working-on-this-machine)).
 
 Checks:
 
-- The changes that came with [D91](decisions.md#d91) have no checks of their own in
-  `make check`: a long prompt that gives way (`tests/latency_queue.py`) and the reuse of a
-  system prompt (`tests/prefix_latency.py`) are run by hand, and nothing checks the n-gram
-  tokens in the file of kept conversations.
+- The builds of [D92](decisions.md#d92) and [D93](decisions.md#d93) have not loaded the
+  weights: T-ISA with the model, T-FWD*, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN. Beside
+  them: two long prompts with a common beginning at temperature 0, each against its answer
+  alone (a fault in the copy would give wrong text without an error); the time of the copy
+  and the memory it takes; the parallel copy of a checkpoint.
+- The first real `deploy/install apply` (T-INSTALL uses stand-ins for systemd). On the
+  development server four drop-ins replace the unit's command line and must be moved away
+  first, by a decision of the owner; then `apply`, `status`, `rollback --restart` and a
+  server made to fail, with the times and the memory of the process beside the numbers
+  `plan` printed. The speeds behind its two timeouts (75 MB/s written, 200 MB/s read) are
+  guesses ([D94](decisions.md#d94)).
+- `gen` with an overlay of `tools/q8_convert.py` against the converted whole file (same ids
+  and state checksum), and a perplexity comparison as in [D14](decisions.md#d14) before the
+  conversion is recommended for other models ([D95](decisions.md#d95)).
+- With the real model the changes that came with [D91](decisions.md#d91) are checked by hand
+  only: a long prompt that gives way (`tests/latency_queue.py`; with a stub model T-STUB) and
+  the reuse of a system prompt (`tests/prefix_latency.py`). Nothing checks the n-gram tokens
+  in the file of kept conversations.
+- T-SRV has no case for a stop after an idle write, when the file must keep its time
+  ([D93](decisions.md#d93)).
 - `make check` on the server runs the `-M` cases of T-SPEC and T-AGAIN with the
   downloaded draft block, the `MTP` of its `local.mk`. With the block the service serves
   they have run twice on record: alone before it was installed on 2026-12-18 (100 lines,
@@ -380,6 +404,8 @@ Checks:
 
 Measurements:
 
+- What the empty chunks do to the requests that end without an answer
+  ([D92](decisions.md#d92)): before, 210 of 2,426 in six days.
 - The build of `main` against the build the service runs (`5c0134e7`, [D91](decisions.md#d91)),
   with its options, and against the build of `74a29ad`, in turn: what `d279755`, D87, D89
   and D90 (which moved the constants and variables by a page) cost or gain together, and
@@ -568,7 +594,8 @@ Engine code:
   2026-12-10. T-KFILE checks the bits without the model; the gain has to be measured
   ([hardware.md](hardware.md#running-it-on-another-machine),
   [machines/laptop.md](machines/laptop.md#not-done)).
-- Checkpoints, kept conversations and kept prompt ends are fixed numbers (16, 4 and 6):
+- Checkpoints and kept prompt ends are fixed numbers (16 and 6), kept conversations a choice
+  since `-c` ([D93](decisions.md#d93)):
   a machine with little memory keeps more state than it would choose
   ([D87](decisions.md#d87), [hardware.md](hardware.md#running-it-on-another-machine)).
 - A prompt batch is 128 tokens on every machine. The laptop's branch ran 256, and a
@@ -622,8 +649,7 @@ Checks:
   ([`tests/serve_check.py`](../tests/serve_check.py)).
 - No check fills the queue of eight waiting requests ([usage.md](usage.md#limits),
   `PQ_N` in [`src/http.s`](../src/http.s)).
-- No check gives `-k`, `-M` or `-F` a file that does not fit, or a damaged file of kept
-  conversations ([usage.md](usage.md#options-before-the-command-in-this-order)).
+- No check gives `-M` or `-F` a file that does not fit ([usage.md](usage.md#options-before-the-command-in-this-order)).
 - SIGINT is in no saved check; the checks end the server with SIGTERM. It was tried by
   hand ([machines/mbp2019.md](machines/mbp2019.md#what-is-verified)).
 - T-SRV judges some cases by what the model answers, so another model file can fail

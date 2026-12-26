@@ -274,7 +274,7 @@ former branches for the laptop and the MacBook: they have the methods the engine
 2026-12-10 and not the later ones for a round of drafts and for prompt batches
 ([D68](decisions.md#d68) to [D76](decisions.md#d76)), which were worked out on the
 server's processor and are not carried over. Limits are the server's too: 128 tokens a
-batch, 16 checkpoints of the state and 4 kept conversations, which is more memory than a
+batch, 16 checkpoints of the state and 4 kept conversations (`-c`), which is more memory than a
 machine with 8 GB has to give.
 
 | Machine | What it would still gain |
@@ -282,6 +282,6 @@ machine with 8 GB has to give.
 | AVX2 or AVX-VNNI | The methods of D68 to D76 in 256-bit kernels: weights loaded once for two and four activations, the float part of a step moved behind the next. Measured there, not assumed |
 | AVX-512 with VNNI | 512-bit kernels; none are written |
 | More than two memory nodes | The matrices are split in two parts; nodes after the first share the second |
-| Little memory | Fewer checkpoints and kept conversations (`N_CK`, `N_PARK` in `src/gen.s`), which are fixed sizes |
+| Little memory | Fewer checkpoints (`N_CK` in `src/gen.s`), a fixed number. `-c 1` keeps one conversation instead of four; `deploy/install` chooses it by the memory it finds |
 | Faster memory, or more channels | Nothing; this is where the engine gains most |
 | Another model | The forward pass in `src/model.s` follows one architecture ([SPEC.md](../SPEC.md)), with its sizes as constants of the source; a file whose metadata states other numbers is refused when it is loaded (`src/zhparam.s`, [D90](decisions.md#d90)). The kernels, the thread pool, the tokenizer and the server are general |

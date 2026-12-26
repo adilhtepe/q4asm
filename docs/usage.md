@@ -121,14 +121,83 @@ five minutes in that trial; since [D75](decisions.md#d75) a prompt of 17327 toke
 174 s on the development server (99.5 tokens/s), so about two minutes are to be expected for
 OpenClaw's (OpenClaw itself was not run again for this measurement).
 
-As a service: `deploy/q4asm.service` is a systemd user unit for port 8189; put the paths
-of the binary and of the model files into it, copy it to `~/.config/systemd/user/` and
-enable it (`systemctl --user enable --now q4asm`; state: `systemctl --user status q4asm`,
-log: `journalctl --user -u q4asm`; `systemctl --user disable --now q4asm` removes it). On
-the development server it runs this way since 2026-12-07. The server
-holds about 11 GB of memory while it runs (22 GB with `-P`) and uses no processor time between requests.
-Two q4asm servers at once do not fit the memory of the first processor socket and both
-get slower.
+**Requests that wait** ([D92](decisions.md#d92)). While the prompt of a request with
+`"stream": true` is read, the server sends the head of the response and a chunk with an
+empty `delta` after about 10 s, and another about every 10 s (it looks before every batch
+of the prompt), so that a client that waits a limited time for the next byte does not give
+up. These chunks carry the `id`, `created` and `model` of the later ones. A request without
+`stream` gets nothing before its answer is complete. A request that waits in the queue gets
+nothing either, nor does a stream while it lies there again because it let a short request
+go first.
+
+A request that begins like the one that is being read at that moment waits for it when that
+saves 1,024 tokens or more of reading, and then goes on from a copy. The log says so:
+`q4asm: went on from P tokens that were read for another request, after a wait of W ms`.
+Those P tokens are in its `cached_tokens`.
+
+A request whose client left while it was in the queue is not begun: `q4asm: a request that
+waited was dropped, its client had left (N bytes)`. This is also the only line of a long
+request that let a short one go first and whose client left before its next turn. The log
+line of a long request that let short ones go first counts the time of its prompt from its
+first start, with the pauses; its cached and shared tokens are those it found then.
+
+### As a service
+
+`deploy/install` installs q4asm as a systemd user service fitted to the machine (Python 3.9
+or later, nothing else; [D94](decisions.md#d94)). It has run with stand-ins for systemd and,
+as `plan`, on the development server; `apply` has not yet met a real systemd.
+
+```bash
+make
+./deploy/install plan  --model /path/to/model.gguf    # shows everything, changes nothing
+./deploy/install apply --model /path/to/model.gguf
+./deploy/install status
+./deploy/install rollback --restart
+```
+
+`plan` asks the binary what the machine has (`q4asm env`) and what the model holds
+(`q4asm list`) and prints every choice with its reason: whether the lookup tables fit into
+memory (`-P`), how many conversations are kept (`-c`), the file of `-k`, the two timeouts,
+the unit's text and what would change. Each choice has a flag (`deploy/install --help`). Of
+a split model one file is enough, also behind a file of converted matrices. `-s gain` is
+chosen only with `--draft-block` and a draft list on the `avx` kernels, where it was
+measured; `-s code` and `-s hermes` only when they are named. Requests are not saved unless
+`--save-requests` is given.
+
+`apply` does what `plan` shows. It refuses when another q4asm runs, when the port is taken,
+when a drop-in file replaces the unit's command line (also one that systemd has not loaded
+yet), when the unit is masked, and when memory (`--force-memory` overrides this) or disk
+space does not suffice. It has the engine read the files (`render`) before it touches the
+unit, writes binary and draft list to `~/.local/lib/q4asm/releases/<hash>/`, keeps the unit
+before, and waits for the server. A server that ends, or is not the new one, is taken back
+by itself. One that is still loading when the time runs out is reported and left alone. A
+service that runs is stopped only with `--restart`; without it `apply` writes the release
+and prints the command to give. `rollback` puts the unit before back, byte for byte; a
+second one returns. Every unit that is replaced also stays as
+`~/.local/lib/q4asm/previous/<hash>.service`, so one written by hand is not lost after
+several installations.
+
+Each set of model, draft block and adapters gets a file of kept conversations of its own,
+since the engine reads such a file only with the files it was written with. The installer
+does not take over an older file (`plan` names the one in use; `--kept-file` goes on with
+it) and deletes neither such files nor old releases. There is no command that uninstalls:
+`systemctl --user disable --now q4asm` ends the service. Its state is `systemctl --user
+status q4asm`, its log `journalctl --user -u q4asm`. It runs without a login only with
+`loginctl enable-linger`, which `plan` tells when it is off.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | done |
+| 1 | `apply`, `rollback`: the new server failed and the unit before is back; `status`: no answer |
+| 2 | wrong usage |
+| 3 | refused, nothing changed but for the installer's lock file (`plan`: `apply` would refuse) |
+| 4 | the engine does not take the files, a file could not be written, or it was interrupted; service and unit untouched |
+| 5 | no answer in time, the process lives; nothing was undone |
+| 6 | the way back failed, or a change of the unit was cut off (`status` shows what is in place) |
+
+`deploy/q4asm.service` is an example of such a unit, to be filled in by hand. The server
+uses no processor time between requests. Two q4asm servers at once do not fit the memory of
+the first processor socket of the development server and both get slower.
 
 <a id="options-before-the-command-in-this-order"></a>
 
@@ -152,8 +221,9 @@ command and every option of this page.
 | `-s hermes` | Same drafting policy as `-s code`. For a chat request with explicit top-level `reasoning_effort` set to `"none"` and thinking disabled, an omitted numeric temperature defaults to 0. Explicit numeric temperatures and requests with other efforts retain normal sampling. | off |
 | `-q <6, 5 or 4>` | experimental and lossy: store the Q8_0 tensors with that many bits | off |
 | `-l` | dump files hold the logits only | off |
-| `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start | off |
+| `-k <file>` | `serve`: when the server is told to end (SIGTERM, SIGINT) it writes the conversations it keeps to this file, and reads them at the next start. When no chat request ran since the start, or since `-K` wrote the file, it is not written again and the log says so | off |
 | `-K <seconds>` | `serve`, with `-k`: also write the file when no connection came for that long after a request, so that a server that is killed or crashes loses only what came after. At most 2,147,483 (the server waits in milliseconds, in 31 bits) | off |
+| `-c <n>` | `serve`: how many conversations are kept besides the current one, 1 to 16. Memory is taken as they are used, about 2.2 GB for one of 48,000 tokens, and the file of `-k` grows with them ([D93](decisions.md#d93)) | 4 |
 | `-M <file>` | take the draft block (the tensors `blk.40.*`) from this GGUF file instead of from the model; the text is the same, only the drafts change ([D39](decisions.md#d39)); when the file has the key `q4asm.gain.cal`, its 52 numbers are the table of `-s gain` for that block ([D85](decisions.md#d85)) | the model's own |
 | `-F <file>` | token ids the draft head covers first: the numbers in the file, in order; the rest of its 32,768 rows are the lowest ids not listed. The text is the same, only the drafts change ([D41](decisions.md#d41)) | the first 32,768 ids |
 | `-L <directory>` | `serve`: every chat request is saved to the directory (which must exist) in two files named by the wall clock in milliseconds: `<ms>.json`, the request document as it came, and `<ms>.ids`, the token ids of its prompt (a little-endian u32 each). The files are readable by their owner only; nothing deletes them. A file that cannot be written is named on stderr and the request goes on | off |
@@ -229,6 +299,39 @@ words of a conversation can be drafted in its answers ([D57](decisions.md#d57)).
 kept conversations stays valid. Another list can be made from other texts with
 `python3 tools/draft_ids.py ./q4asm <model files> -- <text files> > ids.txt`.
 
+## Converting BF16 matrices to Q8_0
+
+Some model files hold the matrices of the hyper-connections and of the state-space part in
+BF16. The engine multiplies BF16 with its float kernel; Q8_0 rows whose length is a multiple
+of 256 go through the faster integer kernel. `tools/q8_convert.py` (Python with NumPy)
+converts them ([D95](decisions.md#d95)):
+
+```bash
+python3 tools/q8_convert.py plan MODEL...              # what would change, sizes, errors; writes nothing
+python3 tools/q8_convert.py write OVERLAY MODEL...     # a small file with the converted matrices alone
+./q4asm serve 8189 OVERLAY MODEL...                    # the overlay goes BEFORE the model
+python3 tools/q8_convert.py verify OVERLAY MODEL...
+```
+
+The engine takes the first tensor of a name, so an overlay behind the model changes no
+result, and no message says so. MODEL... are all files of a split model, in their order.
+`--whole` writes a complete model instead (of a split model every file, as
+`OUT-00001-of-0000N.gguf`); `--floats` converts F16 and F32 matrices too; `write
+--max-error P` refuses a matrix with a relative error above P per cent (2). The tool replaces
+no file, writes to `NAME.part` and compares the result before it gets its name. A file with
+a key or a tensor that is there twice is refused.
+
+With an overlay the original matrices are still copied into memory when the model is loaded,
+though no product reads them, and they count when the engine decides whether the memory is
+enough for a copy of the experts; a whole file avoids both. With `-M` the draft block comes
+from the file of `-M`, whatever the overlay holds. `-q` stores Q8_0 matrices in fewer bits,
+the converted ones too. Another overlay, or one written again, makes the server read kept
+conversations anew, as another model file does.
+
+The conversion loses precision. What was measured and tested is in
+[machines/dl360p.md](machines/dl360p.md#the-served-model-since-2026-12-25), for one model
+and one machine; on AVX2, AVX-VNNI and ARM the gain has not been measured.
+
 ## Other commands
 
 | Command | Use |
@@ -294,18 +397,25 @@ disk or a journal that restarts does not end it.
 - A prompt that does not continue the previous one goes back to the last state checkpoint
   inside the common part (one every 256 tokens of a prompt and one at its end, the 16 most
   recent are kept), else to the start. The same prompt again costs nothing.
-- Up to four conversations besides the current one are kept with all they have in the
+- Up to four conversations besides the current one (`-c`: 1 to 16) are kept with all they have in the
   model ([D25](decisions.md#d25)): a prompt that continues one of them brings it back and
   processes only what is new. A kept conversation of 48,000 tokens holds about 2.2 GB;
   leaving one of 65,000 tokens for another of that size takes less than half a second
-  ([D58](decisions.md#d58)).
+  ([D58](decisions.md#d58)). When every place is taken, the oldest one below 4,096 tokens
+  gives way, and the oldest of all when there is none. One that comes back changes places
+  with the current one ([D93](decisions.md#d93)).
   With `-k <file>` they outlive the server: it writes them to the file when it gets
   SIGTERM or SIGINT (a request that is running ends as if its client had left) and reads
   them at the next start. A file written for other model files or by a build with another
-  state layout is not used. With `-K <seconds>` it also writes the file whenever it has
+  state layout is not used, nor one written with another value of `-q`. Of a file with more
+  conversations than `-c` allows the newest are read; a build from before `-c` refuses a
+  file with more than five. With `-K <seconds>` it also writes the file whenever it has
   been idle that long after a request ([D30](decisions.md#d30)); then a server that was
   killed or crashed starts with the conversations of that moment. Without `-K` it
   starts with those of its last orderly end, without `-k` empty.
+  A copy from a request that is being read ([D92](decisions.md#d92)) goes through the memory
+  that `-k` uses to write the current conversation. Without `-k` that memory is first used
+  by such a copy, about 22 KB per copied token, and stays in use.
   The snapshot also stores up to 1,048,576 generated token IDs across requests
   for n-gram proposals. These IDs can reveal response content. Restrict access
   to the file and use separate servers for different trust domains. On startup

@@ -17,7 +17,7 @@ Start with the [README](../README.md) of the repository. From there:
 | Document | What it holds |
 |---|---|
 | [usage.md](usage.md) | Building, the server and its routes, options, commands, limits |
-| [../deploy/q4asm.service](../deploy/q4asm.service) | A systemd user unit |
+| [../deploy/install](../deploy/install) | The installer of the systemd user service ([usage.md](usage.md#as-a-service)); [../deploy/q4asm.service](../deploy/q4asm.service) is such a unit as an example |
 | [machines/](machines/) | The machines the engine has run on, one record each: [dl360p.md](machines/dl360p.md) (the development server), [laptop.md](machines/laptop.md), [mbp2019.md](machines/mbp2019.md) (the macOS build) |
 
 ## The record
@@ -27,7 +27,7 @@ These are the authoritative sources. The overviews above explain and link to the
 | Document | What it owns |
 |---|---|
 | [../SPEC.md](../SPEC.md) | The mathematics of the forward pass, read from llama.cpp's implementation, with what could not be determined (section 14) |
-| [decisions.md](decisions.md) | Decisions D1 to D91: what was chosen, why, and what was measured, including what was tried and rejected |
+| [decisions.md](decisions.md) | Decisions D1 to D95: what was chosen, why, and what was measured, including what was tried and rejected |
 | [plan.md](plan.md) | Milestones M1 to M9, measured results, acceptance criteria of the forward pass, open items |
 | [standards.md](standards.md) | Engineering rules R1 to R6 |
 | [agent-engineering.md](agent-engineering.md) | The map of sources for work on the code: code map, test identities, environment, workflow |

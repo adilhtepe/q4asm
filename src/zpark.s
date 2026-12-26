@@ -18,10 +18,9 @@
 # once, between the turns of conversations of 60,000 tokens.  With "the oldest gives way"
 # they push out the long ones, whose reading costs minutes, while a short one is read again
 # in less than a minute.  So the oldest one below KEEP_SHORT tokens goes first, and the
-# oldest of all only when there is none.  In a simulation over the prompts a server got in
-# six days a rule by length read a tenth fewer tokens than the oldest of all giving way, with
-# a limit of 4,096 as with 8,192 tokens; with 24,576 it gained less.  (tools/keep_sim.py plays
-# saved requests so; its rule "drop" is the one of that simulation, "short" the one here.)
+# oldest of all only when there is none.  tools/keep_sim.py plays saved requests through such
+# rules: of 2,247 prompts of six days this one, its "short", reads 10.3 million tokens where
+# the engine before it read 12.1 (D93).
 .include "defs.inc"
 
 .equ KEEP_SHORT, 4096               # tokens: a kept sequence below this gives way first
