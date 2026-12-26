@@ -28,8 +28,9 @@ values, magnitudes over the whole range. Then:
   tensor is added or missing;
 - `write` refuses, with a message and exit status 1 and without leaving a file: values
   that are not finite, scales that are not, an error above the limit, a file that exists,
-  a .part that exists, too little disk space, damaged files, one file of a split model or
-  the two in the wrong order, and a model with nothing to convert.
+  a .part that exists, too little disk space, damaged files, a key or a tensor that is
+  there twice, one file of a split model or the two in the wrong order, a second file that
+  cannot get its name, and a model with nothing to convert.
 
 No model needed.  gguf-py from GGUF_PY or an installed gguf package; without it the
 comparisons with it are left out, and the last line says so.
@@ -274,11 +275,57 @@ def read(path):
         return f.read()
 
 
+Parsed = namedtuple("Parsed", "raw keys metadata align tensors data")
+
+
+def parse(path):
+    """The parts of a file, read without the tool: its bytes, the names of its keys, the
+    bytes of the metadata, the alignment, (name, kind, dims, offset) of every tensor and
+    where the data begins."""
+    raw, at = read(path), 24
+    sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+    def take(form):
+        nonlocal at
+        values = struct.unpack_from("<" + form, raw, at)
+        at += struct.calcsize("<" + form)
+        return values if len(values) > 1 else values[0]
+
+    def word():
+        nonlocal at
+        n = take("Q")
+        at += n
+        return raw[at - n:at].decode()
+    count, n_keys = struct.unpack_from("<QQ", raw, 8)
+    keys, align, infos = [], 32, []
+    for _ in range(n_keys):
+        keys.append(word())
+        kind = take("I")
+        if keys[-1] == "general.alignment":
+            align = struct.unpack_from("<I", raw, at)[0]
+        kind, n = take("IQ") if kind == 9 else (kind, 1)
+        for _ in range(n):
+            if kind == 8:
+                word()
+            else:
+                at += sizes[kind]
+    metadata = raw[24:at]
+    for _ in range(count):
+        name, n = word(), take("I")
+        dims = struct.unpack_from(f"<{n}Q", raw, at)
+        at += 8 * n
+        infos.append((name, take("I"), dims, take("Q")))
+    return Parsed(raw, keys, metadata, align, infos, at + -at % align)
+
+
 def table(path):
-    """name -> (kind, dims, bytes) of a file, with a reader of its own for the parts needed."""
-    m = tool.Model(path)
-    raw = read(path)
-    return {t.name.decode(): (t.kind, t.dims, raw[t.at:t.at + t.size]) for t in m.tensors}
+    """name -> (kind, dims, bytes) of a file."""
+    p, result = parse(path), {}
+    for name, kind, dims, offset in p.tensors:
+        elems, size = ELEMS[kind]
+        start = p.data + offset
+        result[name] = kind, dims, p.raw[start:start + int(np.prod(dims, dtype=int)) // elems * size]
+    return result
 
 
 # ---- The parts of the check
@@ -416,16 +463,15 @@ def check_whole(sources, results, model, names):
         for name in a:
             if name not in names and a[name] != b[name]:
                 fault(f"{label}: {name} is not the model's")
-        old, new = tool.Model(source), tool.Model(result)
-        if old.map[24:old.infos] != new.map[24:new.infos]:
+        new, offset = parse(result), 0
+        if parse(source).metadata != new.metadata:
             fault(f"{label}: the metadata is not the model's")
-        offset = 0
-        for t in new.tensors:
-            if t.offset != offset:
-                fault(f"{label}: {t.name} at {t.offset}, not {offset}")
-            offset += t.size + -t.size % new.align
-        if new.length != new.data + offset:
-            fault(f"{label}: {new.length} bytes, not {new.data + offset}")
+        for name, _, _, at in new.tensors:
+            if at != offset:
+                fault(f"{label}: {name} at {at}, not {offset}")
+            offset += len(b[name][2]) + -len(b[name][2]) % new.align
+        if len(new.raw) != new.data + offset:
+            fault(f"{label}: {len(new.raw)} bytes, not {new.data + offset}")
         if GGUFReader:
             ra, rb = GGUFReader(source), GGUFReader(result)
             fields = [{k: (f.types, [bytes(p) for p in f.parts[3:]]) for k, f in r.fields.items()
@@ -540,12 +586,24 @@ def check_refusals(tmp, model, plain, split):
             refused(label, "broken.gguf", [broken], *options)
     twice = [t for t in model if t.name == "output_hc_up.weight"]
     refused("a name twice", "twice", [gguf(broken, twice * 2)])
+    keys = [kv("general.alignment", 4, struct.pack("<I", 32))]  # the data lies as the last one says, and the
+    refused("two alignments", "twice", [gguf(broken, twice, keys, 4096)])                  # engine reads it so
     refused("an alignment that is no power of two", "alignment", [gguf(broken, twice, align=48)])
     refused("no such file", "none.gguf", [os.path.join(tmp, "none.gguf")])
     for options in ((), ("--whole",)):
         refused("one file of two", "all are needed", split[:1], *options)
         refused("two files in the wrong order", "all are needed", split[::-1], *options)
     refused("two models as one", "one model", [plain, split[0], split[1]], "--whole")
+
+    link = tool.os.link                                 # the second file of two cannot get its name
+
+    def failing(a, b):
+        if "00002-of" in b:
+            raise OSError(5, "no link", b)
+        link(a, b)
+    tool.os.link = failing
+    refused("a failure between the names of two files", "no link", split, "--whole")
+    tool.os.link = link
 
     usage = tool.shutil.disk_usage                      # a disk with one byte too few, then enough
     for spare in (-1, 0):
@@ -591,10 +649,18 @@ def main():
         check_rule(model, whole, CONVERTED)
         if set(table(overlay)) != CONVERTED:
             fault(f"the overlay holds {sorted(set(table(overlay)) ^ CONVERTED)} too much or not")
+        if parse(overlay).keys != ["general.architecture", "general.quantization_version", "q4asm.q8.rule",
+                                   "q4asm.q8.source.names", "q4asm.q8.source.sizes"]:
+            fault(f"the overlay has the keys {parse(overlay).keys}: the engine would take them for the model's")
         check_whole([plain], [whole], model, CONVERTED)
         for name in (overlay, whole):
             if os.stat(name).st_mode & 0o222:
                 fault(f"{os.path.basename(name)} can be written to")
+        before = os.umask(0o077)
+        good("write", path("mine.gguf"), plain)
+        os.umask(before)
+        if os.stat(path("mine.gguf")).st_mode & 0o777 != 0o400:
+            fault("the umask does not hold for the file written")
         good("write", "--whole", path("halves.gguf"), *split)
         halves = [path(f"halves-0000{i}-of-00002.gguf") for i in (1, 2)]
         check_whole(split, halves, model, CONVERTED)

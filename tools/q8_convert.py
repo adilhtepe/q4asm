@@ -31,9 +31,10 @@ plan writes nothing: it lists what would be converted, with the relative error o
 matrix (the root of the sum of the squared differences over that of the squared values),
 what stays and why, and the sizes. write converts, reads the result back as verify does
 and only then gives it its name: until then it is OUT.part. It never replaces a file, and
-stops when the disk has too little room. verify compares a result with the model: what is
-not converted byte for byte, and what is with a second calculation, in double precision
-and integers. All three read and write in pieces of 1 MiB.
+stops when the disk has too little room. Of a split model all files get their names or
+none. verify compares a result with the model: what is not converted byte for byte, and
+what is with a second calculation, in double precision and integers. All three read and
+write in pieces of 1 MiB.
 
 What is converted: matrices (two dimensions) in BF16, with --floats in F16 and F32 too,
 whose rows are a multiple of 256 and at most 8,192 long, and whose name is one of
@@ -131,7 +132,9 @@ class Model:
             kind = self.take("<I")
             at = self.cursor
             self.skip(kind)
-            self.keys.setdefault(key, (kind, at, self.cursor))
+            if key in self.keys:        # of two alignments the engine takes the last, of other keys the first
+                self.stop(f"the key {text(key)} is in the file twice")
+            self.keys[key] = (kind, at, self.cursor)
         self.infos = self.cursor    # the metadata ends here
         self.align = self.number(b"general.alignment", 32)
         if self.keys.get(b"general.alignment", (4,))[0] != 4 or self.align == 0 or self.align & (self.align - 1):
@@ -508,7 +511,7 @@ class Output:
     """A file that has the name <path>.part until it is finished."""
 
     def __init__(self, path):
-        self.path, self.part = path, path + ".part"
+        self.path, self.part, self.named = path, path + ".part", False
         try:
             self.fd = os.open(self.part, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         except FileExistsError:
@@ -523,7 +526,7 @@ class Output:
 
     def close(self):
         os.fsync(self.fd)
-        os.fchmod(self.fd, 0o444)
+        os.fchmod(self.fd, os.fstat(self.fd).st_mode & 0o444)     # (what the umask left, without writing)
         os.close(self.fd)
         self.fd = None
 
@@ -539,6 +542,7 @@ class Output:
             if os.path.lexists(self.path):      # a file system without links
                 raise Refused(f"{self.path} exists")
             os.rename(self.part, self.path)
+        self.named = True
         self.drop()
 
     def drop(self):
@@ -589,12 +593,20 @@ def write(args, models, tensors):
             raise Refused("the file read back is not what it should be:\n  " + "\n  ".join(faults))
         for out in outputs:
             out.finish()
+    except BaseException:
+        for out in outputs:             # no part of a split model under its final name
+            if out.named:
+                os.unlink(out.path)
+        raise
     finally:
         for out in outputs:
             out.drop()
     before, after = sum(t.size for t in tensors), sum(map(q8_size, tensors))
     print(f"{len(tensors)} matrices, {before:,} bytes, are {after:,} in Q8_0; "
           f"largest relative error {worst[0]:.2%} ({text(worst[1])}); read back and compared")
+    untried = sum(MEASURED.fullmatch(t.name) is None for t in tensors)
+    if untried:
+        print(f"{untried} of them are not among the matrices that were measured (plan names them)")
     for path, _, total, _, _ in jobs:
         print(f"{path}: {total:,} bytes")
     if not args.whole:
