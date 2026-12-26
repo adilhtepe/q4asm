@@ -364,7 +364,9 @@ Two sources of drafts, both checked the same way ([D13](decisions.md#d13),
   probability (`gn_cal`), multiplied along the chain, and a draft joins the round while
   that share is worth what its position adds to the cost of the pass (`gn_tau`); the
   next draft step is computed only while that can still be expected (`gn_sig`), and
-  drafting never pauses ([D84](decisions.md#d84)). The table is the engine's unless the
+  drafting never pauses ([D84](decisions.md#d84)). With AVX-512 and one memory node both
+  come from `env_tau` and `env_sig` in `src/zenv.s`, for a machine where a further
+  position is cheap beside the pass ([D92](decisions.md#d92)). The table is the engine's unless the
   file of `-M` brings one for its block (the key `q4asm.gain.cal`; `gn_calp` then points
   into the mapped file, [D85](decisions.md#d85)).
 - **Copy drafts.** When the last four tokens occurred earlier in the sequence and the

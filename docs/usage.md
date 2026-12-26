@@ -39,7 +39,7 @@ order that was fixed in the source before (not printed there yet).
 | `memory`, `weights` | The memory is what Linux tells with `sysinfo` and macOS with `hw.memsize`. When a model is loaded: with memory of 1.5 times the private copy of all weights (34 GiB for the 22.7 GiB of this model) and a use for the copy (the private K forms of the `avx` kernels, or a second memory node), every matrix is copied. Otherwise the expert stacks (20.4 GiB) stay in the mapped file and the copy is 2.3 GiB. With memory below the copy plus 4 GiB, the experts a pass has chosen are also read ahead (`madvise`) |
 | `nodes` | 1, or 2 when the cpus lie on more than one memory node. With 2, the first half of the threads and of every matrix belongs to the first node |
 | `threads` | The default of `-t`: the cores, without the second hardware thread of a core and without low-power cores (the cores of a Core Ultra that have no third-level cache), 48 at most |
-| `cpus` | Thread i runs on the i-th cpu of this list; after a bar, the cpus of the second half of the threads. Only cpus the process may run on are used (`taskset`, control groups). On macOS threads are not pinned |
+| `cpus` | Thread i runs on the i-th cpu of this list; after a bar, the cpus of the second half of the threads (the second node, or the second chiplet of a Ryzen that has two). Only cpus the process may run on are used (`taskset`, control groups). On macOS threads are not pinned |
 
 What the program does not adjust to, and does not announce: with two groups each takes half
 the threads whatever its size, so a mask that leaves two cpus of one node and twelve of

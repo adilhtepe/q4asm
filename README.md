@@ -202,7 +202,7 @@ machines it has run on, each with its record:
 | HP ProLiant DL360p Gen8: 2 x Xeon E5-2697 v2 (AVX), 128 GB on two nodes. The machine the engine was written, tuned and measured on | [docs/machines/dl360p.md](docs/machines/dl360p.md): hardware as the system reports it, settings, paths, services and the rules for working next to them, every constant chosen by a measurement there; its `local.mk` and service unit are in [`deploy/dl360p/`](deploy/dl360p/) |
 | A laptop: Core Ultra 5 225H (AVX2, AVX-VNNI), 32 GB, Arc 130T | [docs/machines/laptop.md](docs/machines/laptop.md): what the build chooses there, and `gpu/q4g`, a program of its own that runs prompt batches on the integrated GPU |
 | MacBook Pro 13-inch 2019: Core i5-8279U (AVX2), 8 GB, macOS 10.14.6 | [docs/machines/mbp2019.md](docs/machines/mbp2019.md): a second build target, `make q4asm-macos` (made on Linux), the same engine as a static Mach-O program whose system calls go through `src/macos.s`. Not run on the MacBook yet |
-| A shared server: Ryzen 9 7950X (AVX-512 with VNNI), 64 GB | [docs/machines/ryzen7950x.md](docs/machines/ryzen7950x.md): the AVX-512 kernels and what they gain |
+| A shared server: Ryzen 9 7950X (AVX-512 with VNNI), 64 GB | [docs/machines/ryzen7950x.md](docs/machines/ryzen7950x.md): the AVX-512 kernels, threads on both chiplets, drafts by this machine's costs, and what they gain |
 
 The speed of the engine was worked out on the server only; what was taken into account
 for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
@@ -243,7 +243,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D91) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D92) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/arm64.md](docs/arm64.md) | The AArch64 port: plan, conventions, milestones A1 to A8 and what is checked |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |

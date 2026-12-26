@@ -45,6 +45,7 @@
 .equ R_KEY, 8                       # its core,
 .equ R_CLASS, 12                    # 0: a core, 1: an efficiency core, 2: a low-power core,
 .equ R_SIB, 13                      # 1: a second hardware thread of a core seen before
+.equ R_L3, 14                       # its third-level cache (AMD; 0 on others)
 
 # The variables lie in a section of their own, after those of the other files, and the
 # strings in .text: .rodata, .data and .bss keep the sizes they had, so nothing in them
@@ -456,7 +457,8 @@ env_topo:
     cmp r14d, 16
     jb 3b
 31: mov byte ptr [rbp+R_CLASS], 2
-4:  xor ecx, ecx                    # a record before it with the same core?
+4:  call env_l3
+    xor ecx, ecx                    # a record before it with the same core?
 5:  cmp rcx, r13
     jae 6f
     lea rax, [rip+env_rec]
@@ -517,6 +519,7 @@ env_topo:
     inc rcx
     cmp rcx, r13
     jb 1b
+    call env_ccd
     # Twelve passes over the records: group, then first or second hardware thread, then
     # class.  A pass appends the cpus of its kind in their order.
     xor r9d, r9d
@@ -568,6 +571,7 @@ env_topo:
     test r11, r11
     setnz cl
     movzx ecx, cl
+    sub ecx, [rsp+40]               # (two caches on one node are one node)
     add eax, ecx
     mov [rip+env_nnode], rax
     test r14, r14
@@ -598,7 +602,18 @@ env_topo:
     test eax, eax
     jz .Lt_thr
     mov r14d, eax
+    # Where a pass is dear and a position cheap, more drafts pay (gn_tau of gen.s, D92).
 .Lt_thr:
+    lea rax, [rip+gn_tau]
+    lea rdx, [rip+gn_sig]
+    cmp qword ptr [rip+env_hw], 3
+    jne 1f
+    cmp qword ptr [rip+env_nnode], 1
+    jne 1f
+    lea rax, [rip+env_tau]
+    lea rdx, [rip+env_sig]
+1:  mov [rip+gn_taup], rax
+    mov [rip+gn_sigp], rdx
     mov eax, MAXTHR
     cmp r14, rax
     cmova r14, rax
@@ -611,6 +626,97 @@ env_topo:
     pop rbp
     pop rbx
     ret
+
+# The third-level cache of the cpu this runs on, into the record at rbp: the x2APIC id
+# without the bits of the cpus that share the cache (AMD: leaf 0x8000001D).  r15d = 1: leaf
+# 0xB is there.  Clobbers rax, rbx, rcx, rdx, r14.
+env_l3:
+    mov word ptr [rbp+R_L3], 0
+    test r15d, r15d
+    jz 9f
+    mov eax, 0x80000000
+    cpuid
+    cmp eax, 0x8000001d
+    jb 9f
+    mov eax, 0x80000001
+    cpuid
+    test ecx, 1<<22                 # the leaf is there (TOPOEXT)
+    jz 9f
+    mov eax, 0x8000001d
+    mov ecx, 3
+    cpuid
+    mov ecx, eax
+    and ecx, 0xe0
+    cmp ecx, 3<<5                   # a cache of the third level
+    jne 9f
+    shr eax, 14
+    and eax, 0xfff                  # cpus that share it, less one
+    xor r14d, r14d
+    test eax, eax
+    jz 1f
+    bsr r14d, eax
+    inc r14d
+1:  mov eax, 0xb
+    xor ecx, ecx
+    cpuid
+    mov ecx, r14d
+    shr edx, cl
+    mov [rbp+R_L3], dx
+9:  ret
+
+# One memory node, but two third-level caches with as many cpus each (a Ryzen of two
+# chiplets): each chiplet has its own way to the memory, so half the threads go to each, as
+# they do with two nodes.  Then the caches stand in the records in place of the nodes, r8d
+# is the lower one and the dword at 40 of env_topo's frame is 1.  Other shapes stay as
+# they are.  r8d = the lowest node, r13 = records.  Clobbers rax, rcx, rdx, rsi, rdi, r9, r10.
+env_ccd:
+    mov dword ptr [rsp+48], 0       # (48: behind the return address)
+    lea rsi, [rip+env_rec]
+    mov r9d, -1                     # the lowest cache
+    xor ecx, ecx
+    mov rdx, rsi
+1:  cmp [rdx+R_NODE], r8d
+    jne 9f
+    movzx eax, word ptr [rdx+R_L3]
+    cmp eax, r9d
+    cmovb r9d, eax
+    add rdx, 16
+    inc rcx
+    cmp rcx, r13
+    jb 1b
+    xor r10d, r10d                  # cpus of the lower cache less those of the next
+    xor ecx, ecx
+    mov rdx, rsi
+2:  movzx eax, word ptr [rdx+R_L3]
+    sub eax, r9d
+    cmp eax, 1
+    ja 9f
+    lea r10d, [r10+rax*2-1]
+    add rdx, 16
+    inc rcx
+    cmp rcx, r13
+    jb 2b
+    test r10d, r10d
+    jnz 9f
+    mov r8d, r9d
+    mov dword ptr [rsp+48], 1
+    xor ecx, ecx
+3:  movzx eax, word ptr [rsi+R_L3]
+    mov [rsi+R_NODE], eax
+    add rsi, 16
+    inc rcx
+    cmp rcx, r13
+    jb 3b
+9:  ret
+
+# -s gain on a processor with AVX-512 and one memory node.  Measured on a Ryzen 9 7950X with
+# two channels of DDR5: a pass costs 212 million cycles without drafts and 242, 268, 292,
+# 339, 382 with 1, 2, 3, 5, 7, a draft step about 5, a token is worth 105.  The memory is
+# what a pass waits for, and a further position reads little of it (D92).
+.balign 4
+env_tau: .float 0.286, 0.252, 0.223, 0.229, 0.229, 0.205, 0.205, 0.205
+         .float 0.205, 0.205, 0.205, 0.205, 0.205, 0.205, 0.205
+env_sig: .float 0.400, 0.361, 0.368, 0.368, 0.337, 0.337, 0.337
 
 # `q4asm env`: what was found.
 env_report:
@@ -1040,4 +1146,4 @@ exp_ahead:
 
 # What AVX-512 added above fills a page, so that the kernels behind this file keep their
 # places within a page (T-PLACE).
-    .skip 4096-320
+    .skip 4096-768

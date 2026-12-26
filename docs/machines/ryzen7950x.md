@@ -1,7 +1,7 @@
 # The Ryzen 9 7950X
 
 The record of the machine the AVX-512 kernels were written and measured on (2026-12-26,
-[D91](../decisions.md#d91)). It owns the numbers it quotes.
+[D91](../decisions.md#d91), [D92](../decisions.md#d92)). It owns the numbers it quotes.
 
 ## The machine
 
@@ -15,7 +15,7 @@ The record of the machine the AVX-512 kernels were written and measured on (2026
 ## What the program takes
 
 `./q4asm env`: `processor: AVX2 and AVX-512 with VNNI`, `kernels: avx512 (zk_zen4.s,
-kfile.inc)`, 16 threads. The expert stacks stay in the mapped file.
+kfile.inc)`, 16 threads, `cpus: 0 .. 7 16 .. 23 | 8 .. 15 24 .. 31`: a half on each chiplet. The expert stacks stay in the mapped file.
 
 ## Measured
 
@@ -32,13 +32,26 @@ the prompt is 512 random token ids, `-b 64 fwd`; three rounds, the middle one.
 The first form of the Q8_0 kernel, on rows in the order of the file, needed 8,673 for the
 rows and 20,135 for the prompt with 8 threads; storing eight blocks in turn gave the rest.
 
+Generation (D92), `-t 8 -s gain -F data/draft-ids.txt serve`, temperature 0, 140 tokens a
+request, the server's own figures in tokens a second; the answers are the same in all rows:
+
+| | Turkish | code | English | JSON | all |
+|---|---|---|---|---|---|
+| Eight cores of one chiplet (before) | 28.4 | 38.2 | 34.1 | 44.2 | 32.7 |
+| Four of each | 32.6 | 43.6 | 39.0 | 51.5 | 37.6 |
+| and the thresholds of this machine | 33.8 | 48.3 | 42.2 | 53.9 | 39.7 |
+| Eight other requests, before | 34.1 | 38.9 | 28.7 | 37.7 | 35.0 |
+| the same, after | 39.1 | 48.1 | 34.1 | 46.8 | 41.5 |
+
+The memory gives 69 to 71 GB/s to 8, 12 or 16 threads (`tools/membw.c`), with and without
+2 MB pages. A prompt of 512 tokens with `-b 128`: 16,296 with 8 threads, 11,691 with 12,
+9,577 with 16.
+
 ## Checks
 
-On this machine, 2026-12-26: T-PLACE (list renewed), T-ARGS, T-GGUF, T-LIST, T-DEQUANT,
-T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-IO, T-ABS, T-MAKE, T-MACENV, T-ISA with the
-model (the logits of 48 tokens the same with avx, avx2 and avx512), T-CHAT, T-BATCH, T-TWO,
-T-SPEC and T-SRV pass.
-Not run: the
-checks against llama.cpp (T-TOK, T-FWD), which is not installed here, T-MACHO
-(`llvm-objdump` is missing), and T-MACEMU as a whole; T-AGAIN skipped itself (no
-file with a draft block).
+On this machine, 2026-12-26, on the build of D92: T-PLACE (list as D91 left it), T-ARGS,
+T-GGUF, T-LIST, T-DEQUANT, T-EXP, T-MATH, T-LINEAR, T-LORA, T-KFILE, T-TOKFILE, T-IO,
+T-ABS, T-MAKE, T-MACENV, T-ISA with the model (the logits of 48 tokens the same with avx,
+avx2 and avx512), T-CHAT, T-BATCH, T-TWO, T-SPEC, T-SRV and T-AGAIN pass; with the macOS
+stand-in T-ARGS and T-KFILE. Not run: the checks against llama.cpp (T-TOK, T-FWD), which is
+not installed here, T-MACHO (`llvm-objdump` is missing), and T-MACEMU as a whole.

@@ -3056,7 +3056,7 @@ gn_hook:
 45: test r12, r12
     jz 5f
     vmulss xmm1, xmm1, [rip+gn_q]   # and of the chain up to it
-5:  lea rcx, [rip+gn_tau]
+5:  mov rcx, [rip+gn_taup]
     vucomiss xmm1, [rcx+r12*4]
     jae 6f
     test r12, r12                   # not worth its position
@@ -3072,7 +3072,7 @@ gn_hook:
     je 7f                           # while the earlier place agrees, the next step is worth it
     cmp r12, 8                      # (to 15 drafts, as a copy has; by itself a chain has 8)
     jae .Lgn_pass
-    lea rcx, [rip+gn_sig]
+    mov rcx, [rip+gn_sigp]
     vucomiss xmm1, [rcx+r12*4-4]
     jb .Lgn_pass
 7:  mov edi, eax
@@ -3167,8 +3167,10 @@ gn_same: .float 0.97
 .set gn_cp, sp_chain                # set at 504 for one round (sp_chain is loaded anew for each)
 gn_edge: .float 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.995
 .pushsection calvars,"aw",@nobits   # after tabvars: nothing there moves
-.globl gn_calp, gn_cal
+.globl gn_calp, gn_cal, gn_tau, gn_sig, gn_taup, gn_sigp
 gn_calp: .space 8                   # -> the table: gn_cal (load_files), or the one a draft block file brings (mtp_merge)
+gn_taup: .space 8                   # -> gn_tau and gn_sig, or those env_topo (zenv.s) has for the machine
+gn_sigp: .space 8
 .popsection
 gn_cal:  .float 0.006, 0.085, 0.151, 0.186, 0.290, 0.388, 0.441, 0.515, 0.631, 0.751, 0.827, 0.893, 0.985
          .float 0.032, 0.046, 0.095, 0.193, 0.243, 0.357, 0.390, 0.496, 0.555, 0.672, 0.750, 0.839, 0.976
