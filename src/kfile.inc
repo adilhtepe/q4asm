@@ -5,6 +5,8 @@
 #   (no symbol)  AVX2 and AVX-VNNI: the Q8_0 rows through vpdpbusd, the K blocks 32 weights
 #                a step.  Measured on a Core Ultra 5 225H (docs/machines/laptop.md).
 #   NOVNNI       AVX2 without AVX-VNNI: the Q8_0 rows through vpmaddubsw on 32 bytes.
+#   KF_512       AVX-512 with VNNI: the macros the kernels of zk_zen4.s share with these, no
+#                kernel.
 #   KF_AVX       AVX: the K kernels only, for a machine without AVX2 whose memory does not
 #                hold a private copy of the expert weights (Q8_0 rows stay with qdot.s).
 #
@@ -47,6 +49,7 @@ k_bw:       .byte 0,1,0,1,0,1,0,1,0,1,0,1,0,1,0,1       # pshufb: broadcast word
 
 .balign 64
 .ifndef KF_AVX
+.ifndef KF_512
 # One Q8_0 block of 32 weights against 32 activation bytes, to eight dwords in \dst whose
 # sum is the sum of the block.
 #
@@ -280,9 +283,11 @@ kf_q8r_g:
     add rsp, 24
     ret
 .endif
+.endif
 
 # ---- K-quant weights as the file holds them: activation with one scale per block of 256 ----
 
+.ifndef KF_512
 # Common entry of the K-quant kernels.
 # Leaves r14 = row pointer, r15 = y, rbx = blocks of 256 per row.
 .macro KJOB_ENTER
@@ -605,6 +610,8 @@ kf_q6k:
     jb 1b
     ret
 
+.endif
+
 # ---- K-quant kernels for a segment with several activations ----
 # The single kernels above unpack a weight row once per activation.  These unpack every
 # block of 256 once, into bytes and widened scales on the stack, and then run the integer
@@ -713,6 +720,7 @@ kf_q6k:
     vpmovzxbw xmm2, xmm2
 .endm
 
+.ifndef KF_512
 # Head of a Q4_K / Q5_K block for all its activations: scales widened, mins, d, dmin.
 .macro KM45_HEAD
     K45_UNPACK
@@ -980,4 +988,4 @@ kf_q6k_m:
     jb 1b
     add rsp, KM_FRAME
     ret
-
+.endif

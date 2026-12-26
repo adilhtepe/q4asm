@@ -12,7 +12,8 @@ engine for AArch64, under the same rule with that processor's assembly
 <a id="r2"></a>**R2 - AVX and F16C only.** No AVX2, FMA or AVX-512 instructions. 256-bit
 registers are for floating-point operations; integer vector work stays in 128-bit registers.
 One exception since [D87](decisions.md#d87): the kernels of `src/kfile.inc` that
-`src/zk_avx2.s` and `src/zk_vnni.s` assemble may use AVX2 and AVX-VNNI. The program runs
+`src/zk_avx2.s` and `src/zk_vnni.s` assemble may use AVX2 and AVX-VNNI, and since
+[D91](decisions.md#d91) those of `src/zk_zen4.s` AVX-512 with VNNI. The program runs
 them only on a processor that reports those instructions (`src/zenv.s`), and they compute
 what the AVX kernels compute, bit for bit on this model (test T-ISA; the exceptions,
 which it does not meet, are in [usage.md](usage.md#the-machine)). Every other file keeps to the

@@ -3461,3 +3461,26 @@ the gap named above, on the laptop, is under "Needs the model": the logits of 48
 and the state of `gen` against the build of `84d3c8f`, T-ISA with the model, T-CHAT,
 T-BATCH, T-TWO, T-SPEC and T-SRV. It takes the machine while it runs and waits for the
 owner's word.
+
+<a id="d91"></a>**D91 - Kernels for AVX-512 with VNNI (2026-12-26, on request: optimize for the server's processor, a Ryzen 9 7950X).** Zen 4 has `vpdpbusd` in the EVEX form only.
+The program looked for AVX-VNNI and gave this processor the AVX2 kernels. `src/zenv.s`
+now knows a fourth level, `avx512` (F, DQ, BW, VL, VNNI and a system that keeps the zmm
+registers), and `src/zk_zen4.s` holds its kernels:
+
+- K blocks: a block of 256 is unpacked once into four zmm registers and its scales into
+  four more; every activation of the segment is multiplied from there. The kernel of one
+  activation is the kernel of several with a segment of one.
+- Q8_0 rows: the values of eight blocks are stored in turn, four of each, in the private
+  copy and in the activation (`zk_tr8`), as `kern_q8r` does with four blocks. A block adds
+  up in one dword, so no sum is moved across a register. Lossless.
+
+The integer sums, the float operations and their order are those of the other levels, so
+the results are the same bit for bit (T-KFILE, T-ISA, also with the model). A prompt is
+processed 1.51 times as fast with 8 threads and 1.43 times with 16; generation without
+drafts is not faster, the memory is the limit there
+([machines/ryzen7950x.md](machines/ryzen7950x.md)).
+
+`Q4ASM_ISA=vnni` is refused on a processor with AVX-512 but without AVX-VNNI. The code of
+the `zk_*.s` files behind `src/zenv.s` moved by one page, filled on purpose; `tests/place.txt`
+was renewed for that and nothing else. **Not done:** the float kernel, the vector functions
+and the quantization of the activations stay with AVX.

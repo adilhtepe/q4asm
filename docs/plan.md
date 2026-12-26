@@ -716,8 +716,8 @@ Engine code:
   ([D30](decisions.md#d30)).
 - More than two memory nodes: the nodes after the first share the second half of the
   threads and of every matrix ([hardware.md](hardware.md#running-it-on-another-machine)).
-- 512-bit kernels for AVX-512 with VNNI: none are written
-  ([hardware.md](hardware.md#running-it-on-another-machine)).
+- 512-bit versions of the float kernel and the vector functions: the integer kernels have
+  them ([D91](decisions.md#d91)), these do not.
 - The GPU program: the engine neither starts `q4g` nor chooses it
   ([machines/laptop.md](machines/laptop.md#the-gpu-program), [D87](decisions.md#d87)).
 - The GPU program processes prompts only (one token a pass runs at 5 tokens/s) and has

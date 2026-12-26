@@ -13,7 +13,7 @@ and it produces text of the same quality.
 
 The server is the machine the engine was written and measured on, and every number of
 speed on this page is from it. The same build also runs elsewhere: when it starts it asks the processor
-and the system what they are (AVX, AVX2 or AVX-VNNI; cores and memory nodes; memory) and
+and the system what they are (AVX, AVX2, AVX-VNNI or AVX-512; cores and memory nodes; memory) and
 takes the kernels, the threads and the form of the weights that fit
 ([Machines](#machines)).
 
@@ -104,7 +104,7 @@ There is no layer the project does not own. `zenv.s` finds the machine at the st
 `http.s` reads the request, `json.s` parses
 it, `chat.s` renders the chat template and handles tools and sampling, `gen.s` drives
 speculative decoding, `model.s` is the forward pass, `qdot.s` and `blas.s` are the
-kernels (`kfile.inc` holds those for AVX2 and AVX-VNNI), `thread.s` is the thread pool, `fiber.s` runs two requests at a time. The program talks to Linux through system calls
+kernels (`kfile.inc` holds those for AVX2 and AVX-VNNI, `zk_zen4.s` those for AVX-512), `thread.s` is the thread pool, `fiber.s` runs two requests at a time. The program talks to Linux through system calls
 only. [docs/architecture.md](docs/architecture.md) walks through all of it.
 
 ### The model
@@ -185,6 +185,7 @@ machine itself when it starts (`src/zenv.s`; `q4asm env` prints what it found):
 |---|---|
 | AVX | The kernels the engine was written with, on private forms of the weights (`src/qdot.s`); with too little memory for those, AVX kernels on the experts as the file holds them |
 | AVX2, or AVX2 with AVX-VNNI | Kernels of 256 bits on the weights in the order of the file (`src/kfile.inc`): Q8_0 rows through `vpdpbusd` where the processor has it |
+| AVX-512 with VNNI | Kernels of 512 bits on the same weights (`src/zk_zen4.s`, [D91](docs/decisions.md#d91)) |
 | Memory of 1.5 times the weights or more, and a use for it | A private copy of every matrix, each half on the memory node that reads it |
 | Less memory | The expert stacks, nine tenths of the bytes, stay in the mapped file; where the model does not fit into memory at all, the experts a pass has chosen are read ahead |
 | Cores, their hardware threads and their kind | One thread per core that is not a low-power core, each on a cpu of its own, the cores of a memory node together (`-t` sets the number) |
@@ -201,6 +202,7 @@ machines it has run on, each with its record:
 | HP ProLiant DL360p Gen8: 2 x Xeon E5-2697 v2 (AVX), 128 GB on two nodes. The machine the engine was written, tuned and measured on | [docs/machines/dl360p.md](docs/machines/dl360p.md): hardware as the system reports it, settings, paths, services and the rules for working next to them, every constant chosen by a measurement there; its `local.mk` and service unit are in [`deploy/dl360p/`](deploy/dl360p/) |
 | A laptop: Core Ultra 5 225H (AVX2, AVX-VNNI), 32 GB, Arc 130T | [docs/machines/laptop.md](docs/machines/laptop.md): what the build chooses there, and `gpu/q4g`, a program of its own that runs prompt batches on the integrated GPU |
 | MacBook Pro 13-inch 2019: Core i5-8279U (AVX2), 8 GB, macOS 10.14.6 | [docs/machines/mbp2019.md](docs/machines/mbp2019.md): a second build target, `make q4asm-macos` (made on Linux), the same engine as a static Mach-O program whose system calls go through `src/macos.s`. Not run on the MacBook yet |
+| A shared server: Ryzen 9 7950X (AVX-512 with VNNI), 64 GB | [docs/machines/ryzen7950x.md](docs/machines/ryzen7950x.md): the AVX-512 kernels and what they gain |
 
 The speed of the engine was worked out on the server only; what was taken into account
 for it, and what the other machines get of it, is in [docs/hardware.md](docs/hardware.md).
@@ -218,7 +220,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 
 | Path | What is there |
 |---|---|
-| `src/` | The engine: 27 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
+| `src/` | The engine: 28 assembly files, their shared definitions (`defs.inc`), the kernels for weights as the file holds them (`kfile.inc`) and the character classes of the tokenizer (`unitab.inc`, generated). `zenv.s` finds the machine; the three `zk_*.s` files assemble `kfile.inc` for AVX, AVX2 and AVX-VNNI; `macos.s` is the system-call layer of the macOS build |
 | `a64/` | The AArch64 port, as far as it goes: assembly for GNU as, the files named as those of `src/` they follow ([docs/arm64.md](docs/arm64.md)) |
 | `tests/` | The checks, in Python and C++: reference tool for llama.cpp, comparisons, server tests; the benchmarks (`bench_requests.py`, `bench_long.py`, `bench_live.py`); `darwin_emu.s`, a stand-in for the macOS kernel |
 | `data/` | `draft-ids.txt`, the tokens the draft head covers first (`-F`), and the prompts it was made from |
@@ -241,7 +243,7 @@ processor. Plan, conventions and what is checked: [docs/arm64.md](docs/arm64.md)
 | [docs/testing.md](docs/testing.md) | How correctness is established against llama.cpp |
 | [docs/usage.md](docs/usage.md) | Commands, options, routes, limits |
 | [SPEC.md](SPEC.md) | The exact forward pass, section by section |
-| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D90) |
+| [docs/decisions.md](docs/decisions.md) | Every decision with its reason and its measurement (D1 to D91) |
 | [docs/plan.md](docs/plan.md) | Milestones, measured results, open items |
 | [docs/arm64.md](docs/arm64.md) | The AArch64 port: plan, conventions, milestones A1 to A8 and what is checked |
 | [docs/standards.md](docs/standards.md) | The six engineering rules of the code |

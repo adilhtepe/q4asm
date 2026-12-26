@@ -34,8 +34,8 @@ order that was fixed in the source before (not printed there yet).
 
 | Line | What it is, and what follows |
 |---|---|
-| `processor` | The highest of AVX, AVX2, AVX2 and AVX-VNNI that the processor and the system support. Without AVX and F16C the program ends with a message |
-| `kernels` | The kernels that go with it: `avx` are those of `src/qdot.s`, on Q8_0 rows and K blocks in private forms (where the experts stay in the file, the AVX kernels of `src/kfile.inc` for the K blocks); `avx2` and `vnni` are those of `src/kfile.inc`, on the weights in the order of the file. All give the same results, bit for bit, on this model. Two exceptions that it does not meet: a block of an activation with a NaN, an infinity or no value above 4e-37 is multiplied differently by `vpdpbusd`; and a stack of experts in Q8_0 (this model's are K types) is summed in another order when it stays in the file than when it is copied, so its last bits differ between the two. The timers that some commands print count Q8_0 rows in the order of the file as type 8, the rows of `qdot.s` as type 31 |
+| `processor` | The highest of AVX, AVX2, AVX2 and AVX-VNNI, AVX2 and AVX-512 with VNNI that the processor and the system support. Without AVX and F16C the program ends with a message |
+| `kernels` | The kernels that go with it: `avx` are those of `src/qdot.s`, on Q8_0 rows and K blocks in private forms (where the experts stay in the file, the AVX kernels of `src/kfile.inc` for the K blocks); `avx2` and `vnni` are those of `src/kfile.inc`, on the weights in the order of the file, `avx512` those of `src/zk_zen4.s` on the same. All give the same results, bit for bit, on this model. Two exceptions that it does not meet: a block of an activation with a NaN, an infinity or no value above 4e-37 is multiplied differently by `vpdpbusd`; and a stack of experts in Q8_0 (this model's are K types) is summed in another order when it stays in the file than when it is copied, so its last bits differ between the two. The timers that some commands print count Q8_0 rows in the order of the file as type 8, the rows of `qdot.s` as type 31 |
 | `memory`, `weights` | The memory is what Linux tells with `sysinfo` and macOS with `hw.memsize`. When a model is loaded: with memory of 1.5 times the private copy of all weights (34 GiB for the 22.7 GiB of this model) and a use for the copy (the private K forms of the `avx` kernels, or a second memory node), every matrix is copied. Otherwise the expert stacks (20.4 GiB) stay in the mapped file and the copy is 2.3 GiB. With memory below the copy plus 4 GiB, the experts a pass has chosen are also read ahead (`madvise`) |
 | `nodes` | 1, or 2 when the cpus lie on more than one memory node. With 2, the first half of the threads and of every matrix belongs to the first node |
 | `threads` | The default of `-t`: the cores, without the second hardware thread of a core and without low-power cores (the cores of a Core Ultra that have no third-level cache), 48 at most |
@@ -54,7 +54,7 @@ Three variables of the environment are for tests and measurements:
 
 | Variable | Effect |
 |---|---|
-| `Q4ASM_ISA=avx`, `avx2` or `vnni` | The kernels of that level instead of the highest. A level the processor does not have is refused |
+| `Q4ASM_ISA=avx`, `avx2`, `vnni` or `avx512` | The kernels of that level instead of the highest. A level the processor does not have is refused |
 | `Q4ASM_MEM=copy` or `file` | Every matrix in the private copy, or the expert stacks in the mapped file, whatever the memory |
 | `Q4ASM_TEST=localize` | `test-linear` and `test-linear-at` place the weights as a model run does before they compute (tests T-ISA, T-KFILE) |
 

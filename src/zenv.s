@@ -8,6 +8,7 @@
 #   kernels   AVX: those of qdot.s, on the private forms of model_localize (as on main).
 #             AVX2, or AVX2 with AVX-VNNI: those of kfile.inc, on Q8_0 rows in the order of
 #             the file and on K blocks as the file holds them (as on the two branches).
+#             AVX-512 with VNNI (Zen 4 has it without AVX-VNNI): zk_zen4.s, the same forms.
 #   weights   The private copy holds every matrix when memory is 1.5 times its size or
 #             more and the copy has a use (the private K forms of the AVX kernels; a place
 #             on the memory node that reads it).  Otherwise the expert stacks, nine tenths
@@ -18,7 +19,7 @@
 #             thread i runs on the i-th cpu of an order that takes the cores of a memory
 #             node first and their second hardware threads last.
 #
-# Q4ASM_ISA=avx|avx2|vnni and Q4ASM_MEM=copy|file in the environment take the choice of
+# Q4ASM_ISA=avx|avx2|vnni|avx512 and Q4ASM_MEM=copy|file in the environment take the choice of
 # kernels and of the copy away from this file (a level the processor does not have is
 # refused).  `q4asm env` prints what was found.  Q4ASM_TEST=localize is for the checks:
 # test-linear and test-linear-at then place the weights as a model run does, without the
@@ -50,9 +51,10 @@
 # moves within its page or its cache line either.
 .section zvars,"aw",@nobits
 .balign 16
-env_xmask:  .skip 16                # what env_q8copy adds to a Q8_0 value: 128 with AVX-VNNI
-env_isa:    .skip 8                 # the kernels: 0 AVX, 1 AVX2, 2 AVX2 and AVX-VNNI
+env_xmask:  .skip 16                # what env_q8copy adds to a Q8_0 value: 128 with vpdpbusd
+env_isa:    .skip 8                 # the kernels: 0 AVX, 1 AVX2, 2 AVX2 and AVX-VNNI, 3 AVX-512
 env_hw:     .skip 8                 # the same for what the processor has
+env_vnni:   .skip 8                 # 1: the processor has AVX-VNNI (level 3 does not say so)
 env_fisa:   .skip 8                 # Q4ASM_ISA: the level + 1, or 0
 env_fmem:   .skip 8                 # Q4ASM_MEM: 1 file, 2 copy, or 0
 env_test:   .skip 8                 # Q4ASM_TEST=localize
@@ -88,22 +90,26 @@ e_test:     .asciz "q4asm: Q4ASM_TEST must be localize\n"
 s_avx:      .asciz "avx"
 s_avx2:     .asciz "avx2"
 s_vnni:     .asciz "vnni"
+s_avx512:   .asciz "avx512"
 s_file:     .asciz "file"
 s_copy:     .asciz "copy"
 s_env:      .asciz "env"
 s_opt_t:    .asciz "-t"
 e_cpu:      .asciz "q4asm: this processor or system has no AVX with F16C\n"
-e_isa:      .asciz "q4asm: Q4ASM_ISA must be avx, avx2 or vnni\n"
+e_isa:      .asciz "q4asm: Q4ASM_ISA must be avx, avx2, vnni or avx512\n"
 e_isahw:    .asciz "q4asm: Q4ASM_ISA asks for instructions this processor does not have\n"
 e_mem:      .asciz "q4asm: Q4ASM_MEM must be copy or file\n"
 r_proc:     .asciz "processor: "
 r_p0:       .asciz "AVX"
 r_p1:       .asciz "AVX2"
 r_p2:       .asciz "AVX2 and AVX-VNNI"
+r_p3:       .asciz "AVX2 and AVX-512 with VNNI"
+r_p4:       .asciz "AVX2, AVX-VNNI and AVX-512 with VNNI"
 r_kern:     .asciz "\nkernels:   "
 r_k0:       .asciz "avx (qdot.s; kfile.inc for the K blocks if the experts stay in the file)"
 r_k1:       .asciz "avx2 (kfile.inc)"
 r_k2:       .asciz "vnni (kfile.inc)"
+r_k3:       .asciz "avx512 (zk_zen4.s, kfile.inc)"
 r_mem:      .asciz "\nmemory:    "
 r_mib:      .asciz " MiB"
 r_unk:      .asciz "not known"
@@ -148,14 +154,28 @@ env_start:
     test ebx, 1<<5                  # AVX2
     jz 1f
     mov r13d, 1
+    mov r8d, ebx
+    mov r9d, ecx
     cmp r12d, 1
-    jb 1f
+    jb 11f
     mov eax, 7
     mov ecx, 1
     cpuid
     test eax, 1<<4                  # AVX-VNNI
-    jz 1f
+    jz 11f
     mov r13d, 2
+    mov qword ptr [rip+env_vnni], 1
+11: and r8d, (1<<16)|(1<<17)|(1<<30)|(1<<31)    # AVX-512 F, DQ, BW, VL
+    cmp r8d, (1<<16)|(1<<17)|(1<<30)|(1<<31)
+    jne 1f
+    test r9d, 1<<11                 # and VNNI
+    jz 1f
+    xor ecx, ecx                    # and a system that keeps the mask and zmm registers
+    xgetbv
+    and eax, 0xe6
+    cmp eax, 0xe6
+    jne 1f
+    mov r13d, 3
 1:  mov [rip+env_hw], r13
     mov rbx, [r15]                  # argc
     lea r12, [r15+rbx*8+16]         # the environment
@@ -178,6 +198,10 @@ env_start:
     je 21f
     mov ecx, 3
     lea rdi, [rip+s_vnni]
+    call env_eq
+    je 21f
+    mov ecx, 4
+    lea rdi, [rip+s_avx512]
     call env_eq
     je 21f
     lea rsi, [rip+e_isa]
@@ -219,13 +243,17 @@ env_start:
     jz 6f
     dec rax
     cmp rax, r13
-    jbe 61f
-    lea rsi, [rip+e_isahw]
+    ja 62f
+    cmp rax, 2
+    jne 61f
+    cmp qword ptr [rip+env_vnni], 0
+    jne 61f
+62: lea rsi, [rip+e_isahw]
     jmp die
 61: mov r13, rax
 6:  mov [rip+env_isa], r13
-    cmp r13, 2                      # AVX-VNNI multiplies unsigned bytes: the Q8_0 values
-    jne 7f                          # are stored plus 128
+    cmp r13, 2                      # vpdpbusd multiplies unsigned bytes: the Q8_0 values
+    jb 7f                           # are stored plus 128
     mov rax, 0x8080808080808080
     mov [rip+env_xmask], rax
     mov [rip+env_xmask+8], rax
@@ -596,6 +624,12 @@ env_report:
     lea rdx, [rip+r_p2]
     cmp rax, 2
     cmove rsi, rdx
+    lea rdx, [rip+r_p3]
+    lea rcx, [rip+r_p4]
+    cmp qword ptr [rip+env_vnni], 0
+    cmovne rdx, rcx
+    cmp rax, 3
+    cmove rsi, rdx
     call out_cstr
     lea rsi, [rip+r_kern]
     call out_cstr
@@ -606,6 +640,9 @@ env_report:
     cmove rsi, rdx
     lea rdx, [rip+r_k2]
     cmp rax, 2
+    cmove rsi, rdx
+    lea rdx, [rip+r_k3]
+    cmp rax, 3
     cmove rsi, rdx
     call out_cstr
     lea rsi, [rip+r_mem]
@@ -780,6 +817,9 @@ env_policy:
     lea rsi, [rip+kf_tab_vnni]
     cmp rdx, 2
     cmove rcx, rsi
+    lea rsi, [rip+kf_tab_avx512]
+    cmp rdx, 3
+    cmove rcx, rsi
 6:  mov [rip+env_kf], rcx
     test rax, rax                   # experts in the file and a model that does not fit
     jnz 7f                          # into memory beside 4 GiB for the rest: read ahead
@@ -857,7 +897,14 @@ env_q8copy:
     inc rcx
     cmp rcx, r8
     jb 2b
-    add rdi, [rsp+24]
+    cmp qword ptr [rip+env_isa], 3
+    jne 3f
+    push rdi                        # the kernels of zk_zen4.s: eight blocks in turn
+    lea rdi, [rdi+r8*2]
+    shr rcx, 3
+    call zk_tr8
+    pop rdi
+3:  add rdi, [rsp+24]
     dec rdx
     jnz 1b
     jmp loc_next
@@ -901,12 +948,21 @@ env_act:
     test r9, r9
     jz act_q8kp
     cmp rax, [r9]
-    je act_q8                       # Q8_0 rows in the order of the file
+    je 1f                           # Q8_0 rows
     mov r9, [rip+mv_type]
     sub r9, GT_Q4_K
     cmp r9, GT_Q6_K-GT_Q4_K
     jbe act_q8k                     # K blocks as the file holds them
     jmp act_q8kp
+1:  cmp qword ptr [rip+env_isa], 3
+    jne act_q8                      # in the order of the file
+    push rdi
+    push rcx
+    call act_q8
+    pop rcx
+    pop rdi
+    shr rcx, 8
+    jmp zk_tr8                      # eight blocks in turn, as env_q8copy stores the rows
 
 # From test-linear and test-linear-at (main.s), in the place of their call of find_tensor
 # (rsi = the name, [rbp+16] too), and from the end of model_localize in the place of its
@@ -981,3 +1037,7 @@ exp_ahead:
     pop r12
     pop rbx
     ret
+
+# What AVX-512 added above fills a page, so that the kernels behind this file keep their
+# places within a page (T-PLACE).
+    .skip 4096-320

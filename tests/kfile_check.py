@@ -135,7 +135,7 @@ def choices(binary):
     if report.returncode or line is None:
         return [("", clean, tuple(TYPES))]
     found = [("", clean, ("q8",))]
-    for level, word in (("avx", ""), ("avx2", "AVX2"), ("vnni", "VNNI")):
+    for level, word in (("avx", ""), ("avx2", "AVX2"), ("vnni", "AVX-VNNI"), ("avx512", "AVX-512")):
         if word not in line:
             continue
         env = {**clean, "Q4ASM_TEST": "localize", "Q4ASM_MEM": "file", "Q4ASM_ISA": level}

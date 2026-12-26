@@ -3,7 +3,7 @@
 The engine chooses its kernels and the form of its weights when it starts (src/zenv.s).
 This check makes a small model file with one matrix of every integer type (Q8_0, Q4_K,
 Q5_K, Q6_K) and a stack of experts, asks `q4asm test-linear` for W x with every choice
-that the processor allows (Q4ASM_ISA = avx, avx2, vnni; Q4ASM_MEM = copy, file) and with
+that the processor allows (Q4ASM_ISA = avx, avx2, vnni, avx512; Q4ASM_MEM = copy, file) and with
 Q4ASM_TEST=localize, which places the weights as a model run does, and compares:
 
 - with an independent calculation in NumPy: the blocks decoded as the GGML formats define
@@ -176,8 +176,10 @@ def levels(binary):
     found = ["avx"]
     if "AVX2" in line:
         found.append("avx2")
-    if "VNNI" in line:
+    if "AVX-VNNI" in line:
         found.append("vnni")
+    if "AVX-512" in line:
+        found.append("avx512")
     for level in found:                             # the level asked for is the level taken
         asked = subprocess.run([binary, "env"], capture_output=True,
                                env={**clean(), "Q4ASM_ISA": level}).stdout.decode()
