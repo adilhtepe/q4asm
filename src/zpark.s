@@ -33,14 +33,15 @@
 n_park:     .skip 8                 # -c: the places in use, 1 .. N_PARK; 0 = not given, until
                                     # gen_init makes it KEEP_N
 # Of every place, 0 .. n_park-1, and of place N_PARK, which holds a sequence only inside
-# keep_write (the copy of the current one) and between park_leave and park_load:
-park_n:     .skip N_PARK*8+8        # length of the sequence, 0 = none (always 0 from n_park on)
+# keep_write (the copy of the current one) and between park_leave and park_load.  (Its
+# length stays after keep_write; only keep_write looks at it, and sets it anew first.)
+park_n:     .skip N_PARK*8+8        # length of the sequence, 0 = none (always 0 from n_park to N_PARK-1)
 park_age:   .skip N_PARK*8+8        # ck_clock when it was kept
 park_mem:   .skip N_PARK*8+8        # its memory, see PK_IDS in gen.s
 parked_pos: .skip N_PARK*8+8        # the prompt end its logits belong to, 0 = none
 
 .text
-s_current:  .asciz "q4asm: no request since the kept conversations were read or written: their file stays as it is\n"
+s_current:  .asciz "q4asm: no chat request since the start or the last writing: the file of kept conversations is not written\n"
 
 .balign 16
 .globl park_alloc, park_keep, park_leave, park_head, keep_stop, lossy_id, set_copy
@@ -181,8 +182,10 @@ park_head:
     ret
 
 # From http.s when the server ends: keep_write, but not when no chat request ran since the
-# file was read or, by -K, written (keep_dirty = 0): the file then has all there is, and a
-# stop need not wait for some gigabytes.  Clobbers all caller-saved registers.
+# start or, by -K, since the file was written (keep_dirty = 0): the server then has nothing
+# that the file lacks, and a stop need not wait for some gigabytes.  A file that keep_read
+# refused (another model, another -q) stays too, and where there is none none is made.
+# Clobbers all caller-saved registers.
 keep_stop:
     cmp qword ptr [rip+keep_dirty], 0
     jne keep_write

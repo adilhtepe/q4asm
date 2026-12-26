@@ -374,6 +374,15 @@ def files(binary, rng, tmp):
         for n in (0, MAX_CTX + 1, 2 ** 40, 2 ** 63, NONE):
             reads(f"a length of {n} in the {what} conversation", data[:at] + struct.pack("<Q", n) + data[at + 8:],
                   None, [], REFUSED)
+    # (Both kinds of file above end early and would be refused for that too: that nothing was
+    # read for such a length shows in the memory of the place.)
+    for n in (MAX_CTX, MAX_CTX + 1, 2 ** 40):
+        for count, which in ((None, 1), (16, 0)):       # passed over: place N_PARK; else place 0
+            path.write_bytes(head(5) + struct.pack("<Q", n) + struct.pack("<I", 77) * (2 * MAX_CTX))
+            done = run(binary, ["-k", path] + ([] if count is None else ["-c", count]), [read, struct.pack("<Q", 10)])
+            got = struct.unpack("<2Q", done.stderr) if len(done.stderr) == 16 else None
+            want = tuple(77 if i == which and n <= MAX_CTX else 0 for i in (0, 1))
+            case(f"a length of {n}: its ids are read only up to MAX_CTX", done.returncode == 0 and got == want, f"{got}, expected {want}")
     reads("a damaged end leaves the conversations", data + TRAILER[:20], None, many[1:5], b"ignored invalid n-gram trailer")
     path.unlink()
     done = run(binary, ["-k", path], [read, dump])
@@ -384,11 +393,18 @@ def files(binary, rng, tmp):
     for dirty in (0, 1):
         path.write_bytes(b"as it was")
         done = run(binary, ["-k", path], [c.order(), struct.pack("<2Q", 7, dirty)])
-        same, said = path.read_bytes() == b"as it was", b"their file stays as it is" in done.stdout
+        same, said = path.read_bytes() == b"as it was", b"the file of kept conversations is not written" in done.stdout
         case(f"the end with keep_dirty = {dirty}", done.returncode == 0 and same == said == (not dirty), repr(done))
     done = run(binary, [], [c.order(), struct.pack("<4Q", 7, 0, 7, 1)])
     case("the end without -k", done.returncode == 0 and not done.stdout, repr(done))
     path.unlink()
+
+
+def connected(objects):
+    """The two routines whose callers the driver does not run: serve and hp_check need a model."""
+    for name, routine in (("http.o", "keep_stop"), ("zhparam.o", "lossy_id")):
+        out = subprocess.run(["objdump", "-r", str(objects / name)], capture_output=True, text=True, check=True).stdout
+        case(f"{name} calls {routine}", any(routine in line for line in out.splitlines()), "no such call")
 
 
 def main():
@@ -398,6 +414,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         binary = build(Path(sys.argv[1]), tmp)
+        connected(Path(sys.argv[1]))
         named(binary, rng)
         back = sum(orders_at_random(binary, rng, count, steps)
                    for count, steps in ((None, 300), (1, 150), (2, 150), (16, 400)))

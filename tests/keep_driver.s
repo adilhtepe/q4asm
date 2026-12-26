@@ -18,6 +18,8 @@
 #   8 id                 gguf_id = id, then lossy_id; writes gguf_id
 #   9                    state_save and state_restore of model.s; writes 1 when both copied
 #                        every byte
+#   10                   writes the first id in the memory of place 0 and of place N_PARK,
+#                        whether a sequence is there or not
 .include "defs.inc"
 .equ N_CK, 16
 .equ STATE, 4096                    # state_size here
@@ -86,6 +88,8 @@ next:
     je ident
     cmp rax, 9
     je copies
+    cmp rax, 10
+    je touched
 bad:
     mov edi, 3
     mov eax, SYS_exit
@@ -154,6 +158,14 @@ ident:
     lea rsi, [rip+gguf_id]
     mov edx, 8
     call put
+    jmp next
+
+touched:
+    .irp p, 0, N_PARK*8
+    mov rcx, [rip+park_mem+\p]
+    mov eax, [rcx]
+    call put_rax
+    .endr
     jmp next
 
 # n_park, then of the places 0 .. N_PARK: the lengths, the ages, the prompt ends, the first
