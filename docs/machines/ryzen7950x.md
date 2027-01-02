@@ -857,6 +857,13 @@ give 1.8 to 2.4% in every pair ([D193](../decisions.md#d193)).
 *The trial of `-w` in the service*, from 10:24 on 2027-01-01 to 00:19, a sample every 30 s, 1,666 of them: no request reached the service, so it says nothing of what `-w` gives in busy hours. On the quiet machine 23,651 MiB were locked at the start and 13.8 to 15.3 GiB
 could be had (14.4 in the middle). Nothing was written to the swap, which held 47 GiB of other times, and 1.2 GiB came back from it; no sample shows a program waiting for memory, and the service was not started again.
 
+*The second trial of `-w` in the service*, with the build of [D193](../decisions.md#d193), from 06:46 to 19:44 on 2027-01-02, 1,554 samples. It was to last until 2027-01-04, 18:00, so that a working day is in it, and ended before by a limit of the script that watched it.
+**One request reached the service**: 1,564 tokens of prompt in 4.7 s and 320 written at 57.2 tokens/s, in a quiet ten minutes. So the busy hours are still not measured.
+The other programs had 13.5 GiB in the middle and 5.3 at the least; the longest wait for memory of all programs together was 4.3% of five minutes, and none of the service's own in any sample. About 4.1 GiB were written to the swap and 2.7 came back.
+
+The limit was "a program was ended for want of memory", and it was drawn too wide. The script read `oom_kill` of `/proc/vmstat`, which also counts a program that is ended at the limit of its own container or session. The count went from 3 to 6 by 19:48. In both groups that hold the six (`memory.events` of the system's services and of
+the user's session) `oom` is not below `oom_kill`, which is how ends at a group's own limit look; when the whole machine has no memory left, `oom` does not rise. 13.4 GiB could be had in the sample that ended the trial, 5.3 in the one before. Which programs they were cannot be read without the rights of the administrator. The service went back to running without `-w` at 19:45:29, healthy.
+
 ## Checks
 
 On 2027-01-02, with the service stopped, the build of [D192](../decisions.md#d192) and [D193](../decisions.md#d193) with `BATCH=256` (`3b528f4efc18a262`) and the trained draft block: T-BATCH, T-AGAIN (16), T-TWO (5), T-DECIDE (35), T-ISA, T-SPEC (95) and T-SRV (128, with `CHECK_SLOW=5`) pass,

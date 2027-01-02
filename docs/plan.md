@@ -610,7 +610,7 @@ To be measured:
   weights that are read from the mapped file, and reads them from the disk again ([the record](machines/ryzen7950x.md#where-the-service-loses-its-time)).
   Option `-w` ([D159](decisions.md#d159)), off, keeps them there. With the whole model it works there and gives nothing in a quiet hour
   ([the record](machines/ryzen7950x.md#option--w-with-the-whole-model-2027-01-01)). Open: the busy hours. The service had it
-  as a trial from 10:24 on 2027-01-01 to 00:20 that night, and no request came in that time, so this stays open
+  as a trial from 10:24 on 2027-01-01 to 00:20 that night, and no request came in that time, and again from 06:46 to 19:44 on 2027-01-02, with one request, so this stays open
   ([the record](machines/ryzen7950x.md#the-ninth-time-2027-01-02-d192-d193)). The service does not have it now: its container may lock 8 MiB, so it would need another limit too, and the experts, 20.4 GiB, are taken from the other programs of that machine. Its limit of 32 GiB
   does not hold them beside the 15.7 GB that 8 conversations took, so it would need a higher one or a smaller `-c`.
   To be measured then: the slow requests of the busy hours, and how those programs do. The other way, not tried either: `INFERASM_MEM=copy`,
